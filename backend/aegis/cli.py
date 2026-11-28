@@ -330,6 +330,46 @@ HOOK_TOOL_MAP = {
 }
 
 
+def _register_managed_agent(engine: AegisEngine) -> None:
+    """Record the agent runtime running this hook as 'managed' (informational only).
+
+    Never used to lower severity: any process can pipe JSON into `aegis hook-guard`.
+    Uses libproc / procfs (no fork) so the per-tool-call overhead stays negligible.
+    """
+    try:
+        from aegis.deception import _WRAPPER_BINARIES
+        from aegis.telemetry import _proc_api, process_start_time
+
+        api = _proc_api()
+        if not api:
+            return
+        pid, cmd = os.getppid(), ""
+        for _ in range(6):
+            if pid <= 1:
+                return
+            cmd = api.command(pid)
+            first = cmd.split()[0:1]
+            name = os.path.basename(first[0]).lstrip("-") if first else ""
+            if name and name not in _WRAPPER_BINARIES:
+                break
+            info = api.info(pid)
+            if not info:
+                return
+            pid = info["ppid"]
+        else:
+            return
+        if any(i["value"].startswith(f"{pid}:") for i in engine.store.list_indicators("managed_agent")):
+            return
+        start = process_start_time(pid)
+        if start:
+            engine.store.add_indicator(
+                "managed_agent", f"{pid}:{start}", label=cmd[:200],
+                reason="runs under the AegisAgent PreToolUse hook (informational)",
+            )
+    except Exception:
+        pass
+
+
 @main.command("hook-guard")
 @click.option("--profile", default="balanced", type=click.Choice(["strict", "balanced", "permissive"]))
 def hook_guard(profile: str) -> None:
@@ -378,6 +418,7 @@ def hook_guard(profile: str) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - any engine failure must fail closed
         _fail(f"inspection error: {type(exc).__name__}: {exc}")
+    _register_managed_agent(engine)
 
     if res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}:
         msg = {
@@ -519,6 +560,65 @@ def honeypot_deploy(target_dir: str | None) -> None:
     for h in deployed:
         table.add_row(h["id"], h["label"], h["path"], h["status"])
     console.print(table)
+
+
+@main.group("agents")
+def agents_group() -> None:
+    """AI-agent inventory and trust (talks to the running server's authenticated API)."""
+
+
+def _agents_api(method: str, path: str, url: str, token: str | None, body: dict | None = None) -> dict:
+    import httpx
+
+    tok = token or click.prompt("AegisAgent admin token", hide_input=True)
+    resp = httpx.request(method, url.rstrip("/") + path, json=body, headers={"X-Aegis-Token": tok}, timeout=10)
+    if resp.status_code == 401:
+        console.print("[bold red]Unauthorized: wrong or expired admin token[/bold red]")
+        sys.exit(1)
+    resp.raise_for_status()
+    return resp.json()
+
+
+_url_opt = click.option("--url", default="http://127.0.0.1:8765", show_default=True)
+_tok_opt = click.option("--token", default=None, help="Admin token (prompted if omitted; never stored).")
+
+
+@agents_group.command("list")
+@_url_opt
+@_tok_opt
+def agents_list(url: str, token: str | None) -> None:
+    data = _agents_api("GET", "/api/agents", url, token)
+    table = Table(title=f"AI agents (sources: {', '.join(data['sources'])}; idle runtimes: {data.get('idle_ai_runtimes', 0)})")
+    for col in ("PID", "Level", "Trust", "Framework", "LLM", "Churn", "Discovery", "Command"):
+        table.add_column(col)
+    for a in data["agents"]:
+        table.add_row(
+            str(a["pid"]), a["level"], a["trust"], a["framework"] or "-",
+            ",".join(sorted({l["endpoint"] for l in a["llm_links"]})) or "-",
+            str(a["churn"]), ",".join(a["categories"]) or "-", (a["command"] or "")[:60],
+        )
+    console.print(table)
+    if data.get("coverage_note"):
+        console.print(f"[dim]{data['coverage_note']}[/dim]")
+
+
+@agents_group.command("allow")
+@click.argument("pid", type=int)
+@click.option("--note", default="", help="Why this agent is trusted.")
+@_url_opt
+@_tok_opt
+def agents_allow(pid: int, note: str, url: str, token: str | None) -> None:
+    res = _agents_api("POST", "/api/agents/allow", url, token, {"pid": pid, "note": note})
+    console.print(f"[green]Allowlisted pid {res['pid']} (started {res['start']})[/green]")
+
+
+@agents_group.command("revoke")
+@click.argument("pid", type=int)
+@_url_opt
+@_tok_opt
+def agents_revoke(pid: int, url: str, token: str | None) -> None:
+    res = _agents_api("POST", "/api/agents/revoke", url, token, {"pid": pid})
+    console.print(f"revoked={res['revoked']}")
 
 
 if __name__ == "__main__":

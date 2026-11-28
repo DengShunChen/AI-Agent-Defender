@@ -78,6 +78,7 @@ class BlueTeamPatrol:
         self.deception = deception or DeceptionGrid(engine)
         self.deception.on_contain = self.contain_indicator
         self._seen_deception_seq = self.deception.status()["interaction_seq"]
+        self.behavior: Optional[Any] = None  # set by create_app (Phase 2 BehaviorEngine)
         self.interval_seconds = max(10.0, interval_seconds)
         self.auto_contain = auto_contain
 
@@ -520,7 +521,22 @@ class BlueTeamPatrol:
             for h in new_dec
         ]
 
-        all_hits = proc_hits + net_hits + pers_hits + ht_hits + session_hits + deception_hits
+        behavior_hits: List[Dict[str, Any]] = []
+        if self.behavior is not None:
+            for a in self.behavior.status()["agents"]:
+                if a["level"] in {"high", "critical"} and a["trust"] != "allowlisted":
+                    behavior_hits.append(
+                        {
+                            "rule_id": "BHV-AGENT-03" if a["level"] == "critical" else "BHV-AGENT-02",
+                            "mitre": "TA0007 / Agentic",
+                            "module": "behavior_engine",
+                            "severity": "critical" if a["level"] == "critical" else "high",
+                            "title": f"Autonomous AI agent activity (pid {a['pid']}, trust={a['trust']})",
+                            "evidence": "; ".join(a["reasons"])[:200],
+                        }
+                    )
+
+        all_hits = proc_hits + net_hits + pers_hits + ht_hits + session_hits + deception_hits + behavior_hits
         crit_count = sum(1 for h in all_hits if h["severity"] == "critical")
         high_count = sum(1 for h in all_hits if h["severity"] == "high")
 
@@ -557,6 +573,10 @@ class BlueTeamPatrol:
                 "persistence_hunter": {"status": "ALERT" if pers_hits else "CLEAN", "count": len(pers_hits), "checked": pers_stats},
                 "honeytoken_trap": {"status": "TRIPPED" if ht_hits else ("ARMED" if self._honeytokens else "UNARMED"), "count": len(ht_hits)},
                 "session_hunter": {"status": "ALERT" if session_hits else "CLEAN", "count": len(session_hits)},
+                "behavior_engine": {
+                    "status": "ALERT" if behavior_hits else ("ACTIVE" if self.behavior is not None else "OFF"),
+                    "count": len(behavior_hits),
+                },
                 "deception_grid": {
                     "status": "TRIPPED" if deception_hits else ("ARMED" if dec_status["lures"] else "UNARMED"),
                     "count": len(deception_hits),

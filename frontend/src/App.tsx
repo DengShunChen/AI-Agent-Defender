@@ -18,6 +18,7 @@ import { api, AUTH_REQUIRED_EVENT, getToken, setToken } from './api';
 import { AuthGate } from './components/AuthGate';
 import { COPY, type Lang } from './i18n';
 import type {
+  AgentsStatus,
   ApprovalItem,
   BlueTeamStatus,
   CustomRule,
@@ -76,11 +77,12 @@ export default function App() {
   const [runningEdr, setRunningEdr] = useState(false);
   const [blueTeamStatus, setBlueTeamStatus] = useState<BlueTeamStatus | null>(null);
   const [runningBlueTeam, setRunningBlueTeam] = useState(false);
+  const [agentsStatus, setAgentsStatus] = useState<AgentsStatus | null>(null);
   const [blueTeamSim, setBlueTeamSim] = useState<Record<string, unknown> | null>(null);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [m, e, s, a, p, mcp, iso, edr, hs, bt] = await Promise.all([
+      const [m, e, s, a, p, mcp, iso, edr, hs, bt, ag] = await Promise.all([
         api.getMetrics(),
         api.getEvents({ limit: 120 }),
         api.getSessions(),
@@ -91,6 +93,7 @@ export default function App() {
         api.getEdrStatus(),
         api.getHookSnippet(),
         api.getBlueTeamStatus(),
+        api.getAgents(),
       ]);
       setMetrics(m);
       setEvents(e);
@@ -102,6 +105,7 @@ export default function App() {
       setEdrStatus(edr);
       setHookSnippet(hs);
       setBlueTeamStatus(bt);
+      setAgentsStatus(ag);
     } catch (err) {
       console.error('Failed to refresh SOC telemetry:', err);
     }
@@ -141,6 +145,11 @@ export default function App() {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'security_event' && msg.data) {
             setEvents((prev) => [msg.data as SecurityEvent, ...prev].slice(0, 150));
+            const et = (msg.data as SecurityEvent).event_type;
+            if (et === 'behavior_alert' || et === 'deception_hit') {
+              api.getAgents().then(setAgentsStatus).catch(() => {});
+              api.getBlueTeamStatus().then(setBlueTeamStatus).catch(() => {});
+            }
             api.getMetrics().then(setMetrics).catch(() => {});
             api.getSessions().then(setSessions).catch(() => {});
           } else if (msg.type === 'approval_created' || msg.type === 'approval_resolved') {
@@ -471,6 +480,9 @@ export default function App() {
             onDeployDeception={(dir) => runBlueTeamAction(() => api.deployDeception(dir))}
             onStartDeception={() => runBlueTeamAction(() => api.startDeception())}
             onStopDeception={() => runBlueTeamAction(() => api.stopDeception())}
+            agents={agentsStatus}
+            onAllowAgent={(pid, note) => runBlueTeamAction(() => api.allowAgent(pid, note))}
+            onRevokeAgent={(pid) => runBlueTeamAction(() => api.revokeAgent(pid))}
           />
         )}
         {tab === 'hostEdr' && (

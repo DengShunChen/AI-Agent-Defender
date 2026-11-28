@@ -1,4 +1,5 @@
 import type {
+  AgentsStatus,
   ApprovalItem,
   BlueTeamContainmentRecord,
   BlueTeamPatrolReport,
@@ -161,6 +162,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ target_dir: targetDir || null }),
     }),
+  getAgents: () => request<AgentsStatus>('/api/agents'),
+  allowAgent: (pid: number, note: string) =>
+    request<{ pid: number }>('/api/agents/allow', { method: 'POST', body: JSON.stringify({ pid, note }) }),
+  revokeAgent: (pid: number) =>
+    request<{ revoked: boolean }>('/api/agents/revoke', { method: 'POST', body: JSON.stringify({ pid }) }),
   startDeception: () => request<DeceptionStatus>('/api/deception/start', { method: 'POST' }),
   stopDeception: () => request<DeceptionStatus>('/api/deception/stop', { method: 'POST' }),
   containIndicator: (payload: { indicator: string; kind: string; reason: string }) =>

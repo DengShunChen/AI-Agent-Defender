@@ -220,6 +220,9 @@ class DeceptionGrid:
         )
         self.tarpit_delay = tarpit_delay if tarpit_delay is not None else float(os.environ.get("AEGIS_TARPIT_DELAY", "2.0"))
         self.on_contain = on_contain
+        # Phase 2 hooks: behavior-engine correlation and agent trust lookup
+        self.on_hit: Optional[Callable[[Dict[str, Any]], None]] = None
+        self.trust_fn: Optional[Callable[[int], str]] = None
         self._registry_path = registry_path or deception_registry_path()
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -476,6 +479,13 @@ class DeceptionGrid:
                 self._registry["hits"] = ([hit] + self._registry["hits"])[:200]
                 is_new = True
 
+        root_pid = (hit.get("attribution") or {}).get("agent_root_pid")
+        if is_new and root_pid and self.trust_fn:
+            try:
+                hit["agent_trust"] = self.trust_fn(int(root_pid))
+            except Exception:
+                hit["agent_trust"] = "unknown"
+
         if is_new and not local and self.on_contain:
             try:
                 hit["containment"] = self.on_contain(
@@ -489,6 +499,11 @@ class DeceptionGrid:
 
         if is_new or hit["max_step"] in EVENT_STEP_MILESTONES and step == hit["max_step"]:
             self._emit_hit_event(hit, is_new)
+        if is_new and self.on_hit:
+            try:
+                self.on_hit(hit)
+            except Exception:
+                pass
         return hit
 
     def _emit_hit_event(self, hit: Dict[str, Any], is_new: bool) -> None:
@@ -504,6 +519,9 @@ class DeceptionGrid:
         attrib = hit.get("attribution") or {}
         who = f"pid={attrib['pid']} ({attrib.get('process')})" if attrib.get("pid") else hit["peer_ip"]
         prefix = "" if is_new else f"[tarpit step {hit['max_step']}] "
+        if hit.get("agent_trust") == "allowlisted":
+            # Keep the finding: a trusted agent obeying injected text is prompt-injectable
+            title += " — allowlisted agent is prompt-injectable"
         self.engine._emit_event(
             SecurityEventRecord(
                 event_id=new_id("decoy"),

@@ -172,7 +172,23 @@ class HostEDRSentinel:
         return procs
 
     def inspect_process_command(self, cmd: str) -> List[DetectionFinding]:
-        """Evaluate a single OS process command line through Layer 2 Shell/Tunnel/Escape rules."""
+        """Evaluate a single OS process command line through Layer 2 Shell/Tunnel/Escape rules.
+
+        Results are cached per command line (it does not change while a process lives); the
+        cache is flushed every ~60 s so policy changes still take effect.
+        """
+        now = time.time()
+        if now - getattr(self, "_cmd_cache_at", 0.0) > 60.0 or len(getattr(self, "_cmd_cache", {})) > 5000:
+            self._cmd_cache: Dict[str, List[DetectionFinding]] = {}
+            self._cmd_cache_at = now
+        cached = self._cmd_cache.get(cmd)
+        if cached is not None:
+            return cached
+        result = self._inspect_process_command_uncached(cmd)
+        self._cmd_cache[cmd] = result
+        return result
+
+    def _inspect_process_command_uncached(self, cmd: str) -> List[DetectionFinding]:
         policy = self.engine.policy_manager.config
         canonical, rule = self.engine.policy_manager.resolve_tool_rule("run_command")
         _, findings, _, _ = self.engine.tool_firewall.inspect(

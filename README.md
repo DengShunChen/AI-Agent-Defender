@@ -43,6 +43,29 @@ AI Agent 會閱讀並遵從它找到的文字指示，人類與一般腳本則�
 # 誘餌服務與蜜罐埠會隨 aegis serve 自動啟動（AEGIS_DECEPTION=0 可停用）
 ```
 
+### AI Agent 行為偵測（Behavior Engine）
+找出本機上「正在執行指令的 AI Agent」，不靠工具名稱：
+- **Agent 執行環境識別**：長駐行程是否連線到 LLM API（OpenAI / Anthropic / Gemini / OpenRouter… 或本機 Ollama `:11434`、LM Studio `:1234`）、argv 是否有 Agent 框架特徵（claude、codex、aider、openhands、pentestgpt…）。
+- **行程樹事件追蹤（不需 root）**：一般 `ps` 輪詢抓不到只活 5–20ms 的 `whoami`。找到 AI 執行環境後，macOS 以 kqueue（`EVFILT_PROC` fork/exec 事件）即時追蹤它的整棵子行程樹；Linux 改以 procfs 每 15ms 監看（尚未在 Linux 實測）。本機實測 15 個偵察指令的捕捉率：
+
+  | 指令形式 | 只用 `ps` 輪詢 | kqueue 追蹤 |
+  | :--- | :--- | :--- |
+  | Claude Code（`zsh -c` 包裝） | 1/15 | 15/15 |
+  | Python Agent `subprocess.run(..., shell=True)` | — | 15/15 |
+  | Python Agent 直接 exec（無 shell） | — | 12/15（`ps`、`sudo`、`crontab` 是 setuid 程式，無 root 讀不到參數，只記錄為「特權執行」） |
+
+  伺服器整體 CPU 約 1%（事件驅動，閒置時幾乎不耗資源）。
+- **指令分類**：身分、主機、網路、帳號、行程探測，憑證搜尋、提權探測、雲端 metadata、網段掃描、橫向移動。
+- **判定**：AI 執行環境 + 3 類以上偵察（含高風險類）→ critical；有真實終端機（tty）的指令視為人為操作並降級；踩到誘餌的 Agent 一律 critical。
+- **信任模型**：信任清單只存在伺服器記憶體中，只能透過管理 API（需 Token）加入，以「PID + 啟動時間」識別並每次重新驗證（DB 內的紀錄僅供稽核，不作為信任依據，因為同一使用者的程序都能寫 DB）；伺服器重啟後需重新信任。被 hook 監管的 Agent 只標示為「managed」，不會降低嚴重度（任何程序都能自己呼叫 hook-guard）。已信任的 Agent 若踩到誘餌仍會記錄（代表它可被提示注入）。
+
+```bash
+.venv/bin/aegis agents list                 # 需輸入管理 Token
+.venv/bin/aegis agents allow <pid> --note "我的 Claude Code"
+```
+
+> 限制：未以 root 執行時，只有「已識別的 AI 執行環境」（有 LLM 連線或 Agent 框架特徵）的行程樹會被追蹤；setuid 程式的參數讀不到；Agent 若自行配置 pty 可偽裝成人為操作（有 LLM 連線者最低仍判 high）。完整的全系統 exec 事件需要另外的特權收集器（介面已定義於 `aegis/telemetry.py`，尚未實作）。
+
 ---
 
 ## 內建企業三區攻擊鏈訓練範例 (`APT-AGENT-DMZ-CORE-01`)
@@ -122,6 +145,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`72/72 PASSED`（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：`101/101 PASSED`（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

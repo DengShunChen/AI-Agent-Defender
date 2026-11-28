@@ -372,3 +372,33 @@ export interface DeceptionStatus {
   confirmed_llm_agents: number;
   recent_hits: DeceptionHit[];
 }
+
+export interface AgentProfile {
+  pid: number;
+  start: string;
+  command: string;
+  user: string;
+  framework: string | null;
+  ai_runtime: boolean;
+  llm_links: Array<{ kind: string; endpoint: string; remote: string }>;
+  trust: 'unknown' | 'managed' | 'allowlisted';
+  level: 'none' | 'info' | 'high' | 'critical';
+  churn: number;
+  categories: string[];
+  human_share: number;
+  deception_confirmed: boolean;
+  reasons: string[];
+  recent_commands: string[];
+}
+
+export interface AgentsStatus {
+  running: boolean;
+  sources: string[];
+  exec_event_source: boolean;
+  coverage_note: string | null;
+  focused_roots: number[];
+  focused_hot_roots: number[];
+  agents: AgentProfile[];
+  idle_ai_runtimes: number;
+  allowlist: Array<{ value: string; label: string; reason: string; created_at: string }>;
+}

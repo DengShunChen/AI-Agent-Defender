@@ -9,10 +9,11 @@ import {
   Sparkles,
   Swords,
 } from 'lucide-react';
-import type { BlueTeamStatus } from '../types';
+import type { AgentsStatus, BlueTeamStatus } from '../types';
 import type { Lang } from '../i18n';
 import { SeverityBadge } from './Badges';
 import { DeceptionPanel } from './DeceptionPanel';
+import { AgentsPanel } from './AgentsPanel';
 
 interface Props {
   lang: Lang;
@@ -26,6 +27,9 @@ interface Props {
   onDeployDeception: (targetDir?: string) => void;
   onStartDeception: () => void;
   onStopDeception: () => void;
+  agents: AgentsStatus | null;
+  onAllowAgent: (pid: number, note: string) => void;
+  onRevokeAgent: (pid: number) => void;
 }
 
 export const BlueTeamTab: React.FC<Props> = ({
@@ -40,6 +44,9 @@ export const BlueTeamTab: React.FC<Props> = ({
   onDeployDeception,
   onStartDeception,
   onStopDeception,
+  agents,
+  onAllowAgent,
+  onRevokeAgent,
 }) => {
   const [indicator, setIndicator] = useState('');
   const [kind, setKind] = useState<'domain' | 'ip' | 'port' | 'session'>('ip');
@@ -146,6 +153,8 @@ export const BlueTeamTab: React.FC<Props> = ({
           metric={`${status?.containment_log?.length ?? 0} blocked`}
         />
       </div>
+
+      <AgentsPanel lang={lang} agents={agents} busy={busy} onAllow={onAllowAgent} onRevoke={onRevokeAgent} />
 
       <DeceptionPanel
         lang={lang}

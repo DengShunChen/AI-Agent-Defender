@@ -23,6 +23,7 @@ from aegis.models import (
     ToolCallRequest,
 )
 from aegis.proxy.openai_proxy import create_proxy_router
+from aegis.behavior import BehaviorEngine
 from aegis.blue_team import BlueTeamPatrol
 from aegis.deception import DeceptionGrid
 from aegis.paths import default_db_path
@@ -55,6 +56,11 @@ class ContainIndicatorRequest(BaseModel):
 
 class DeceptionDeployRequest(BaseModel):
     target_dir: Optional[str] = None
+
+
+class AgentTrustRequest(BaseModel):
+    pid: int
+    note: str = ""
 
 
 def create_app(
@@ -116,7 +122,14 @@ def create_app(
         deception=deception,
     )
     app.state.blueteam = blueteam
+    behavior = BehaviorEngine(engine, interval_seconds=float(os.environ.get("AEGIS_BEHAVIOR_INTERVAL", "2.0")))
+    app.state.behavior = behavior
+    deception.on_hit = behavior.note_deception_hit
+    deception.trust_fn = behavior.trust_for
+    blueteam.behavior = behavior
     if start_services and str(resolved_db) != ":memory:":
+        if os.environ.get("AEGIS_BEHAVIOR", "1") != "0":
+            behavior.start()
         edr.scan_once()
         edr.start()
         if os.environ.get("AEGIS_DECEPTION", "1") != "0":
@@ -126,6 +139,7 @@ def create_app(
 
         @app.on_event("shutdown")
         def _stop_services() -> None:
+            behavior.stop()
             deception.stop()
             blueteam.stop()
             edr.stop()
@@ -374,6 +388,22 @@ def create_app(
     @app.post("/api/blueteam/simulate-red-agent")
     def simulate_red_agent_counter() -> Dict[str, Any]:
         return blueteam.simulate_red_agent_intrusion_and_counter()
+
+    # --- Phase 2: AI-agent behavior engine & agent trust (allowlist is admin-only) ---
+    @app.get("/api/agents")
+    def get_agents() -> Dict[str, Any]:
+        return behavior.status()
+
+    @app.post("/api/agents/allow")
+    def allow_agent(req: AgentTrustRequest) -> Dict[str, Any]:
+        try:
+            return behavior.allow(req.pid, req.note)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post("/api/agents/revoke")
+    def revoke_agent(req: AgentTrustRequest) -> Dict[str, Any]:
+        return {"pid": req.pid, "revoked": behavior.revoke(req.pid)}
 
     # --- Live WebSocket Stream for SOC Dashboard ---
     @app.websocket("/ws/events")
