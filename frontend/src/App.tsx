@@ -11,12 +11,14 @@ import {
   Shield,
   ShieldCheck,
   Sliders,
+  Swords,
   UserCheck,
 } from 'lucide-react';
 import { api } from './api';
 import { COPY, type Lang } from './i18n';
 import type {
   ApprovalItem,
+  BlueTeamStatus,
   CustomRule,
   HookSnippetResponse,
   HostEdrStatus,
@@ -31,6 +33,7 @@ import type {
   SessionState,
 } from './types';
 import { OverviewTab } from './components/OverviewTab';
+import { BlueTeamTab } from './components/BlueTeamTab';
 import { HostEdrTab } from './components/HostEdrTab';
 import { Iso27001Tab } from './components/Iso27001Tab';
 import { KillChainTab } from './components/KillChainTab';
@@ -40,7 +43,7 @@ import { RedTeamTab } from './components/RedTeamTab';
 import { PolicyTab } from './components/PolicyTab';
 import { McpTab } from './components/McpTab';
 
-type TabKey = 'overview' | 'hostEdr' | 'iso27001' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
+type TabKey = 'overview' | 'blueteam' | 'hostEdr' | 'iso27001' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
 
 export default function App() {
   const [lang, setLang] = useState<Lang>('zh');
@@ -62,10 +65,13 @@ export default function App() {
   const [edrStatus, setEdrStatus] = useState<HostEdrStatus | null>(null);
   const [hookSnippet, setHookSnippet] = useState<HookSnippetResponse | null>(null);
   const [runningEdr, setRunningEdr] = useState(false);
+  const [blueTeamStatus, setBlueTeamStatus] = useState<BlueTeamStatus | null>(null);
+  const [runningBlueTeam, setRunningBlueTeam] = useState(false);
+  const [blueTeamSim, setBlueTeamSim] = useState<Record<string, unknown> | null>(null);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [m, e, s, a, p, mcp, iso, edr, hs] = await Promise.all([
+      const [m, e, s, a, p, mcp, iso, edr, hs, bt] = await Promise.all([
         api.getMetrics(),
         api.getEvents({ limit: 120 }),
         api.getSessions(),
@@ -75,6 +81,7 @@ export default function App() {
         api.getIso27001(),
         api.getEdrStatus(),
         api.getHookSnippet(),
+        api.getBlueTeamStatus(),
       ]);
       setMetrics(m);
       setEvents(e);
@@ -85,6 +92,7 @@ export default function App() {
       setIsoReport(iso);
       setEdrStatus(edr);
       setHookSnippet(hs);
+      setBlueTeamStatus(bt);
     } catch (err) {
       console.error('Failed to refresh SOC telemetry:', err);
     }
@@ -198,6 +206,42 @@ export default function App() {
     setEdrStatus(st);
   };
 
+  const handleRunBlueTeamPatrol = async () => {
+    setRunningBlueTeam(true);
+    try {
+      await api.runBlueTeamPatrol(true);
+      await refreshAll();
+    } finally {
+      setRunningBlueTeam(false);
+    }
+  };
+
+  const handleDeployHoneypot = async () => {
+    setRunningBlueTeam(true);
+    try {
+      await api.deployHoneytokens();
+      await refreshAll();
+    } finally {
+      setRunningBlueTeam(false);
+    }
+  };
+
+  const handleSimulateRedAgent = async () => {
+    setRunningBlueTeam(true);
+    try {
+      const res = await api.simulateRedAgent();
+      setBlueTeamSim(res);
+      await refreshAll();
+    } finally {
+      setRunningBlueTeam(false);
+    }
+  };
+
+  const handleContainIndicator = async (indicator: string, kind: string, reason: string) => {
+    await api.containIndicator({ indicator, kind, reason });
+    await refreshAll();
+  };
+
   const handleClearEvents = async () => {
     await api.clearEvents();
     setRedteamReport(null);
@@ -258,6 +302,12 @@ export default function App() {
 
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode; badge?: number | string }> = [
     { key: 'overview', label: t.nav.overview, icon: <Shield className="w-4 h-4" /> },
+    {
+      key: 'blueteam',
+      label: t.nav.blueteam,
+      icon: <Swords className="w-4 h-4" />,
+      badge: blueTeamStatus?.latest_report?.posture || undefined,
+    },
     {
       key: 'hostEdr',
       label: t.nav.hostEdr,
@@ -365,6 +415,18 @@ export default function App() {
             onRunRedteam={handleRunRedteam}
             onClearEvents={handleClearEvents}
             onResetSession={handleResetSession}
+          />
+        )}
+        {tab === 'blueteam' && (
+          <BlueTeamTab
+            lang={lang}
+            status={blueTeamStatus}
+            busy={runningBlueTeam}
+            simResult={blueTeamSim}
+            onRunPatrol={handleRunBlueTeamPatrol}
+            onDeployHoneypot={handleDeployHoneypot}
+            onSimulateRedAgent={handleSimulateRedAgent}
+            onContain={handleContainIndicator}
           />
         )}
         {tab === 'hostEdr' && (

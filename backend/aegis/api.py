@@ -24,6 +24,7 @@ from aegis.models import (
     ToolCallRequest,
 )
 from aegis.proxy.openai_proxy import create_proxy_router
+from aegis.blue_team import BlueTeamPatrol
 from aegis.host_edr import HostEDRSentinel
 from aegis.iso27001 import IsoAuditReport, run_iso27001_audit
 from aegis.killchain import get_killchain_scenario, replay_killchain_training
@@ -42,6 +43,12 @@ class PolicyPatchRequest(BaseModel):
 class EdrConfigRequest(BaseModel):
     enabled: Optional[bool] = None
     mode: Optional[str] = None
+
+
+class ContainIndicatorRequest(BaseModel):
+    indicator: str
+    kind: str = "domain"  # domain | ip | port | session
+    reason: str = "Manual Blue-Team SOC Containment"
 
 
 def create_app(
@@ -82,9 +89,18 @@ def create_app(
         mode=os.environ.get("AEGIS_EDR_MODE", "monitor"),
     )
     app.state.edr = edr
+    blueteam = BlueTeamPatrol(
+        engine=engine,
+        edr=edr,
+        interval_seconds=float(os.environ.get("AEGIS_PATROL_INTERVAL", "30.0")),
+        auto_contain=True,
+    )
+    app.state.blueteam = blueteam
     if str(resolved_db) != ":memory:":
         edr.scan_once()
         edr.start()
+        blueteam.run_patrol(trigger="startup", auto_contain=False)
+        blueteam.start()
 
     # Mount OpenAI-compatible security reverse proxy
     app.include_router(create_proxy_router(engine))
@@ -287,6 +303,30 @@ def create_app(
             },
             "mcp_proxy_example": f"{aegis_bin}-mcp-proxy --server-name my-mcp -- python your_mcp_server.py",
         }
+
+    # --- Blue-Team Active Patrol, Honeytokens & SOAR Auto-Containment ---
+    @app.get("/api/blueteam/status")
+    def get_blueteam_status() -> Dict[str, Any]:
+        return blueteam.get_status()
+
+    @app.post("/api/blueteam/patrol")
+    def trigger_blueteam_patrol(auto_contain: bool = True) -> Dict[str, Any]:
+        return blueteam.run_patrol(trigger="manual", auto_contain=auto_contain)
+
+    @app.post("/api/blueteam/honeypot/deploy")
+    def deploy_blueteam_honeytokens() -> Dict[str, Any]:
+        deployed = blueteam.deploy_honeytokens()
+        return {"deployed_count": len(deployed), "honeytokens": deployed}
+
+    @app.post("/api/blueteam/contain")
+    def contain_blueteam_indicator(req: ContainIndicatorRequest) -> Dict[str, Any]:
+        if req.kind not in {"domain", "ip", "port", "session"}:
+            raise HTTPException(status_code=400, detail="kind must be domain, ip, port, or session")
+        return blueteam.contain_indicator(req.indicator, kind=req.kind, reason=req.reason)
+
+    @app.post("/api/blueteam/simulate-red-agent")
+    def simulate_red_agent_counter() -> Dict[str, Any]:
+        return blueteam.simulate_red_agent_intrusion_and_counter()
 
     # --- Live WebSocket Stream for SOC Dashboard ---
     @app.websocket("/ws/events")

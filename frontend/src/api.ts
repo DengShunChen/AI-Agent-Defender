@@ -1,5 +1,8 @@
 import type {
   ApprovalItem,
+  BlueTeamContainmentRecord,
+  BlueTeamPatrolReport,
+  BlueTeamStatus,
   CustomRule,
   HookSnippetResponse,
   HostEdrStatus,
@@ -99,4 +102,16 @@ export const api = {
   configEdr: (patch: { enabled?: boolean; mode?: 'monitor' | 'enforce' }) =>
     request<HostEdrStatus>('/api/edr/config', { method: 'POST', body: JSON.stringify(patch) }),
   getHookSnippet: () => request<HookSnippetResponse>('/api/edr/hook-snippet'),
+  getBlueTeamStatus: () => request<BlueTeamStatus>('/api/blueteam/status'),
+  runBlueTeamPatrol: (autoContain = true) =>
+    request<BlueTeamPatrolReport>(`/api/blueteam/patrol?auto_contain=${autoContain}`, { method: 'POST' }),
+  deployHoneytokens: () =>
+    request<{ deployed_count: number }>('/api/blueteam/honeypot/deploy', { method: 'POST' }),
+  containIndicator: (payload: { indicator: string; kind: string; reason: string }) =>
+    request<BlueTeamContainmentRecord>('/api/blueteam/contain', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  simulateRedAgent: () =>
+    request<Record<string, unknown>>('/api/blueteam/simulate-red-agent', { method: 'POST' }),
 };

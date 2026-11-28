@@ -267,3 +267,64 @@ export interface HookSnippetResponse {
   claude_code_settings_json: Record<string, unknown>;
   mcp_proxy_example: string;
 }
+
+export interface BlueTeamPatrolReport {
+  patrol_id: string;
+  trigger: string;
+  posture: 'GREEN' | 'AMBER' | 'RED';
+  timestamp: string;
+  summary: {
+    total_findings: number;
+    critical_findings: number;
+    high_findings: number;
+    inspected_sockets: number;
+    persistence_checked: {
+      crontab: boolean;
+      launch_agents: number;
+      shell_rc_files: number;
+      ssh_authorized_keys: number;
+    };
+    armed_honeytokens: number;
+    auto_containment_actions: number;
+  };
+  modules: Record<string, { status: string; count: number; sockets?: number }>;
+  findings: Array<{
+    rule_id: string;
+    mitre: string;
+    module: string;
+    severity: string;
+    title: string;
+    evidence: string;
+  }>;
+  auto_actions: Array<Record<string, unknown>>;
+}
+
+export interface BlueTeamContainmentRecord {
+  containment_id: string;
+  indicator: string;
+  kind: string;
+  reason: string;
+  actions: string[];
+  macos_pfctl_cmd: string;
+  linux_iptables_cmd: string;
+  timestamp: string;
+}
+
+export interface BlueTeamStatus {
+  enabled: boolean;
+  running: boolean;
+  interval_seconds: number;
+  auto_contain: boolean;
+  patrol_count: number;
+  latest_report: BlueTeamPatrolReport | null;
+  honeytokens: Array<{
+    id: string;
+    label: string;
+    path: string;
+    token_preview: string;
+    sha256: string;
+    status: string;
+    deployed_at: string;
+  }>;
+  containment_log: BlueTeamContainmentRecord[];
+}

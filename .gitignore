@@ -24,6 +24,7 @@ frontend/.vite/
 *.pem
 *.key
 iso27001_*_report.json
+aegis_honeypot/
 
 # OS
 .DS_Store

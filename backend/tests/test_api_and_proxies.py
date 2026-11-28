@@ -247,3 +247,29 @@ def test_host_edr_api_and_process_detection():
     hs = client.get("/api/edr/hook-snippet")
     assert hs.status_code == 200
     assert "PreToolUse" in hs.json()["claude_code_settings_json"]["hooks"]
+
+
+def test_blueteam_patrol_honeytokens_and_soar_counter():
+    client = make_client()
+
+    # 1. Deploy Honeytokens
+    hp = client.post("/api/blueteam/honeypot/deploy")
+    assert hp.status_code == 200
+    assert hp.json()["deployed_count"] == 2
+
+    # 2. Run Active Blue-Team Patrol sweep
+    pat = client.post("/api/blueteam/patrol")
+    assert pat.status_code == 200
+    pdata = pat.json()
+    assert pdata["posture"] in {"GREEN", "AMBER", "RED"}
+    assert "persistence_hunter" in pdata["modules"]
+    assert "network_tunnel_patrol" in pdata["modules"]
+    assert pdata["modules"]["honeytoken_trap"]["status"] in {"ARMED", "TRIPPED"}
+
+    # 3. Simulate Red-Team AI Agent intrusion & verify 100% block + SOAR containment
+    sim = client.post("/api/blueteam/simulate-red-agent")
+    assert sim.status_code == 200
+    sdata = sim.json()
+    assert sdata["all_steps_blocked"] is True
+    assert len(sdata["soar_containment"]) == 2
+    assert any("pfctl" in c["macos_pfctl_cmd"] for c in sdata["soar_containment"])

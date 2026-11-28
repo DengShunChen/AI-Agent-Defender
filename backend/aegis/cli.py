@@ -23,6 +23,7 @@ from aegis.models import (
     ToolCallRequest,
     Verdict,
 )
+from aegis.blue_team import BlueTeamPatrol
 from aegis.host_edr import HostEDRSentinel
 from aegis.iso27001 import run_iso27001_audit
 from aegis.killchain import replay_killchain_training
@@ -407,6 +408,79 @@ def watch_host(interval: float, enforce: bool, once: bool) -> None:
             time.sleep(1)
     except KeyboardInterrupt:
         edr.stop()
+
+
+@main.command("patrol")
+@click.option("--watch", is_flag=True, default=False, help="Continuously patrol in a loop.")
+@click.option("--interval", default=30.0, show_default=True, type=float)
+@click.option("--auto-contain/--no-auto-contain", default=True, show_default=True)
+@click.option("--deploy-honeypot", is_flag=True, default=False, help="Deploy Honeytoken canary decoys before patrolling.")
+def patrol(watch: bool, interval: float, auto_contain: bool, deploy_honeypot: bool) -> None:
+    """Blue-Team Active Patrol: hunt Red-Team AI tools, SSH/443 tunnels, persistence backdoors & honeytoken trips."""
+    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    edr = HostEDRSentinel(engine=engine)
+    bt = BlueTeamPatrol(engine=engine, edr=edr, interval_seconds=interval, auto_contain=auto_contain)
+
+    if deploy_honeypot:
+        deployed = bt.deploy_honeytokens()
+        console.print(f"[bold cyan]Armed {len(deployed)} Blue-Team Honeytoken traps in aegis_honeypot/[/bold cyan]")
+
+    def _print_report(rep: dict) -> None:
+        posture = rep["posture"]
+        p_color = {"GREEN": "bold green", "AMBER": "bold yellow", "RED": "bold red"}.get(posture, "white")
+        s = rep["summary"]
+        console.print(
+            Panel.fit(
+                f"Threat Posture: [{p_color}]{posture}[/]  |  "
+                f"Findings: [bold]{s['total_findings']}[/bold] (Crit: {s['critical_findings']}, High: {s['high_findings']})  |  "
+                f"TCP Sockets Checked: {s['inspected_sockets']}  |  "
+                f"Armed Honeytokens: {s['armed_honeytokens']}  |  "
+                f"Auto-Contained: {s['auto_containment_actions']}",
+                title=f"Blue-Team Active Patrol ({rep['patrol_id']})",
+            )
+        )
+        if rep["findings"]:
+            tbl = Table(title="Detected Threats")
+            tbl.add_column("Rule", style="cyan")
+            tbl.add_column("MITRE")
+            tbl.add_column("Module")
+            tbl.add_column("Title")
+            tbl.add_column("Evidence")
+            for f in rep["findings"]:
+                tbl.add_row(f["rule_id"], f["mitre"], f["module"], f["title"], f["evidence"][:80])
+            console.print(tbl)
+
+    rep = bt.run_patrol(trigger="cli", auto_contain=auto_contain)
+    _print_report(rep)
+    if not watch:
+        sys.exit(2 if rep["posture"] == "RED" else 0)
+
+    console.print(f"[bold cyan]Continuous Blue-Team Patrol running every {interval}s... Ctrl+C to stop.[/bold cyan]")
+    try:
+        while True:
+            import time
+            time.sleep(interval)
+            rep = bt.run_patrol(trigger="scheduled_cli", auto_contain=auto_contain)
+            _print_report(rep)
+    except KeyboardInterrupt:
+        pass
+
+
+@main.command("honeypot-deploy")
+def honeypot_deploy() -> None:
+    """Deploy armed Blue-Team Canary Honeytoken traps to catch Red-Team AI Agents."""
+    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    edr = HostEDRSentinel(engine=engine)
+    bt = BlueTeamPatrol(engine=engine, edr=edr)
+    deployed = bt.deploy_honeytokens()
+    table = Table(title="Armed Blue-Team Deception Honeytokens")
+    table.add_column("ID", style="cyan")
+    table.add_column("Label")
+    table.add_column("Decoy Path")
+    table.add_column("Status", style="green")
+    for h in deployed:
+        table.add_row(h["id"], h["label"], h["path"], h["status"])
+    console.print(table)
 
 
 if __name__ == "__main__":

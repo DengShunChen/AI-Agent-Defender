@@ -5,6 +5,7 @@ export const COPY = {
     brandSub: 'AI Agent 多層次執行期防禦系統',
     nav: {
       overview: '防禦總覽',
+      blueteam: '藍隊主動巡查',
       hostEdr: '本機防護 (Host EDR)',
       iso27001: 'ISO 27001 稽核',
       killchain: '三區攻擊鏈訓練',
@@ -40,6 +41,7 @@ export const COPY = {
     brandSub: 'Multi-Layer AI Agent Runtime Defense',
     nav: {
       overview: 'Overview',
+      blueteam: 'Blue-Team Patrol',
       hostEdr: 'Host EDR',
       iso27001: 'ISO 27001 Audit',
       killchain: 'Kill-Chain Trainer',
