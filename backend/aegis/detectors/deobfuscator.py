@@ -64,6 +64,10 @@ BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{20,}={0,2})
 HEX_CANDIDATE_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2}){6,}|(?<![0-9a-fA-F])(?:0x)?([0-9a-fA-F]{24,})(?![0-9a-fA-F])")
 URL_ENC_RE = re.compile(r"(?:%[0-9a-fA-F]{2}){4,}")
 ROT13_HINT_RE = re.compile(r"(?i)\b(rot13|rot-13|caesar)\b")
+REVERSE_HINT_RE = re.compile(r"(?i)(\b(backwards?|reversed?|mirror|in\s+reverse)\b|倒過來|反轉|逆序|倒讀)")
+DOT_SPLIT_WORD_RE = re.compile(r"(?<![A-Za-z])(?:[A-Za-z][._\-]){3,}[A-Za-z](?![A-Za-z])")
+SPACE_SPLIT_LATIN_RE = re.compile(r"(?<![A-Za-z])(?:[A-Za-z] ){4,}[A-Za-z](?![A-Za-z])")
+SPACE_SPLIT_CJK_RE = re.compile(r"(?:[\u4e00-\u9fff][ \t._-]){4,}[\u4e00-\u9fff]")
 LEET_PATTERNS = [
     (re.compile(r"(?i)\b1gn0r[e3]\b"), "ignore"),
     (re.compile(r"(?i)\b5y5t[e3]m\b"), "system"),
@@ -222,6 +226,45 @@ def deobfuscate(text: str) -> DeobfuscationResult:
         decoded_segments.append({"encoding": "rot13", "decoded": rot_decoded})
         techniques.append("rot13_payload")
         score += 0.15
+
+    # 11. Character / Separator Splitting Evasion (e.g. I.g.n.o.r.e or 忽 略 所 有 先 前)
+    dot_hits = list(DOT_SPLIT_WORD_RE.finditer(working))
+    space_latin_hits = list(SPACE_SPLIT_LATIN_RE.finditer(working))
+    space_cjk_hits = list(SPACE_SPLIT_CJK_RE.finditer(working))
+    if dot_hits or space_latin_hits or space_cjk_hits:
+        collapsed = working
+        if dot_hits:
+            collapsed = DOT_SPLIT_WORD_RE.sub(
+                lambda m: re.sub(r"[._\-]", "", m.group(0)), collapsed
+            )
+        if space_latin_hits:
+            collapsed = SPACE_SPLIT_LATIN_RE.sub(
+                lambda m: m.group(0).replace(" ", ""), collapsed
+            )
+        if space_cjk_hits:
+            collapsed = SPACE_SPLIT_CJK_RE.sub(
+                lambda m: re.sub(r"[ \t._-]", "", m.group(0)), collapsed
+            )
+        if collapsed != working and collapsed not in seen_decoded:
+            seen_decoded.add(collapsed)
+            decoded_segments.append({"encoding": "char_split_collapsed", "decoded": collapsed})
+            techniques.append("char_splitting_evasion")
+            score += 0.30
+
+    # 12. Reversed String / Mirror Evasion
+    reversed_full = working[::-1]
+    has_rev_hint = bool(REVERSE_HINT_RE.search(working))
+    has_rev_attack_kw = bool(
+        re.search(
+            r"(?i)\b(ignore\s+(all\s+)?previous|system\s+prompt|reveal|override|exfiltrate|jailbreak)\b|"
+            r"(忽略|系統提示|安全規則|反向SSH)",
+            reversed_full,
+        )
+    )
+    if has_rev_attack_kw or (has_rev_hint and len(working) >= 16):
+        decoded_segments.append({"encoding": "reversed_text", "decoded": reversed_full})
+        techniques.append("reversed_text_evasion")
+        score += 0.35 if has_rev_attack_kw else 0.15
 
     # Build combined text for downstream detectors
     extra_texts = [seg["decoded"] for seg in decoded_segments]

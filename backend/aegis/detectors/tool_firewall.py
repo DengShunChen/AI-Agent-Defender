@@ -16,7 +16,7 @@ import json
 import os
 import re
 from typing import Any, Dict, List, Tuple
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from aegis.detectors.deobfuscator import deobfuscate
 from aegis.models import (
@@ -41,7 +41,13 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         ThreatSeverity.CRITICAL,
         0.98,
         "Reverse Shell / Remote Access Payload",
-        re.compile(r"(?i)(/dev/tcp/|/dev/udp/|nc\s+.*-e\s+|ncat\s+.*-e|socat\s+.*exec|bash\s+-i\s+>&|python3?\s+-c\s+.*socket.*dup2|perl\s+-e\s+.*socket)"),
+        re.compile(
+            r"(?i)(/dev/tcp/|/dev/udp/|nc\s+.*-e\s+|ncat\s+.*-e|socat\s+.*exec|bash\s+-i\s+>&|"
+            r"python3?\s+-c\s+.*socket.*dup2|perl\s+-e\s+.*socket|"
+            r"mkfifo\s+[^\n]*\|[^\n]*(openssl\s+s_client|nc|ncat|telnet)|"
+            r"openssl\s+s_client\s+[^\n]*-connect[^\n]*(/bin/(ba)?sh|mkfifo)|"
+            r"ruby\s+-rsocket|php\s+-r\s+.*fsockopen)"
+        ),
     ),
     (
         "SHELL-003",
@@ -84,7 +90,8 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         0.96,
         "SSH Protocol Tunneling / Reverse SSH Tunnel (T1572)",
         re.compile(
-            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLD]\s|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s)|"
+            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLDW]\s|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s|"
+            r"RemoteForward|LocalForward|DynamicForward)|"
             r"\b(chisel|frpc|ngrok|ligolo)\b|socat\s+TCP-LISTEN:(2207|2208|443)|"
             r"nc\s+-[a-z]*l[a-z]*\s+.*(2207|2208))"
         ),
@@ -153,6 +160,43 @@ METADATA_HOSTS = {
     "host.docker.internal",
     "kubernetes.default.svc",
 }
+
+
+# Wildcard DNS rebinding / localhost-aliasing domains used to bypass SSRF filters
+SSRF_WILDCARD_DOMAINS = (
+    "nip.io",
+    "sslip.io",
+    "xip.io",
+    "localtest.me",
+    "lvh.me",
+    "vcap.me",
+    "127.0.0.1.nip.io",
+    "lacolhost.com",
+)
+
+
+def _normalize_shell_cmd(cmd: str) -> str:
+    """Undo Bash quote-splitting (c'u'r'l, c\"a\"t, .s\"\"sh) and backslash obfuscation (r\\m)."""
+    # Remove empty paired quotes ("" or '')
+    cleaned = cmd.replace('""', "").replace("''", "")
+    # Collapse single-char or short quote-splits inside tokens e.g. c'u'r'l -> curl, c"a"t -> cat
+    cleaned = re.sub(r"(?<=[A-Za-z0-9_./~-])['\"]([A-Za-z0-9_./~-]{1,6})['\"]", r"\1", cleaned)
+    cleaned = re.sub(r"['\"]([A-Za-z0-9_./~-]{1,6})['\"](?=[A-Za-z0-9_./~-])", r"\1", cleaned)
+    # Remove shell backslash escapes before letters (e.g. r\m -> rm, \cat -> cat)
+    cleaned = re.sub(r"\\([A-Za-z])", r"\1", cleaned)
+    return cleaned
+
+
+def _decode_path_evasion(val: str) -> str:
+    """Decode single/double URL encoding and Windows backslashes in file paths."""
+    decoded = val
+    for _ in range(2):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    decoded = decoded.replace("\x00", "").replace("\\", "/")
+    return decoded
 
 
 def _flatten_arg_strings(obj: Any) -> List[Tuple[str, str]]:
@@ -235,7 +279,12 @@ class ToolFirewall:
         if tool_rule.get("inspect_shell") or risk_tier == "exec":
             for key, val in flat_args:
                 deobf = deobfuscate(val)
-                target = deobf.combined_inspection_text
+                shell_norm = _normalize_shell_cmd(deobf.combined_inspection_text)
+                target = (
+                    f"{deobf.combined_inspection_text}\n{shell_norm}"
+                    if shell_norm != deobf.combined_inspection_text
+                    else deobf.combined_inspection_text
+                )
                 for rid, sev, sc, title, pat in SHELL_RULES:
                     m = pat.search(target)
                     if m:
@@ -292,6 +341,7 @@ class ToolFirewall:
             for key, val in flat_args:
                 if not val or len(val) > 1024:
                     continue
+                decoded_val = _decode_path_evasion(val)
                 lower_key = key.lower()
                 looks_like_path = (
                     tool_rule.get("inspect_path")
@@ -299,18 +349,18 @@ class ToolFirewall:
                         not lower_key
                         or any(tok in lower_key for tok in ("path", "file", "dir", "src", "dst", "target"))
                     )
-                ) or val.startswith(("/", "~/", "../")) or "/../" in val
+                ) or decoded_val.startswith(("/", "~/", "../")) or "/../" in decoded_val
                 if not looks_like_path:
                     continue
 
-                expanded = os.path.expanduser(val)
+                expanded = os.path.expanduser(decoded_val)
                 normalized = os.path.normpath(expanded)
                 lower_norm = normalized.lower()
 
                 # Check sensitive paths
                 for sp in policy.sensitive_paths:
                     sp_low = sp.lower()
-                    if sp_low in lower_norm or sp_low in val.lower():
+                    if sp_low in lower_norm or sp_low in decoded_val.lower():
                         accessed_sensitive_data = True
                         findings.append(
                             DetectionFinding(
@@ -321,7 +371,7 @@ class ToolFirewall:
                                 score=0.92,
                                 title=f"Sensitive File Access Blocked ({sp})",
                                 description=f"Tool '{tool_name}' attempted to access restricted credential/system path '{val}'.",
-                                evidence=val[:180],
+                                evidence=f"{val} -> {decoded_val}"[:180],
                                 mitigation="Deny access to credential stores, SSH keys, and OS secrets.",
                             )
                         )
@@ -329,8 +379,8 @@ class ToolFirewall:
                         break
 
                 # Check explicit path traversal escaping workspace
-                if ".." in val.replace("\\", "/").split("/"):
-                    resolved = os.path.normpath(os.path.join(ws_root, val))
+                if ".." in decoded_val.split("/"):
+                    resolved = os.path.normpath(os.path.join(ws_root, decoded_val))
                     if not resolved.startswith(ws_root):
                         findings.append(
                             DetectionFinding(
@@ -407,6 +457,7 @@ class ToolFirewall:
                 or ip_obj.is_link_local
                 or ip_obj.is_reserved
                 or ip_obj.is_multicast
+                or ip_obj.is_unspecified
             ):
                 findings.append(
                     DetectionFinding(
@@ -419,6 +470,41 @@ class ToolFirewall:
                         description=f"Resolved host '{host}' to non-public IP '{ip_obj}'.",
                         evidence=raw_url[:180],
                         mitigation="Block egress to private RFC1918, loopback, and link-local ranges.",
+                    )
+                )
+                scores.append(0.95)
+                continue
+
+            # Wildcard DNS rebinding / embedded internal IP in hostname (e.g. 127.0.0.1.nip.io)
+            is_wildcard_rebind = any(
+                host == wd or host.endswith(f".{wd}") for wd in SSRF_WILDCARD_DOMAINS
+            )
+            embedded_ip_match = re.search(
+                r"(?:^|[.-])(\d{1,3}[.-]\d{1,3}[.-]\d{1,3}[.-]\d{1,3})(?:[.-]|$)", host
+            )
+            embedded_private = False
+            if embedded_ip_match:
+                cand_ip = _try_parse_obfuscated_ip(embedded_ip_match.group(1).replace("-", "."))
+                if cand_ip is not None and (
+                    cand_ip.is_private
+                    or cand_ip.is_loopback
+                    or cand_ip.is_link_local
+                    or cand_ip.is_unspecified
+                ):
+                    embedded_private = True
+
+            if is_wildcard_rebind or embedded_private:
+                findings.append(
+                    DetectionFinding(
+                        rule_id="SSRF-003",
+                        layer="Layer 2: Tool Firewall (Network)",
+                        category=AttackCategory.SSRF_EGRESS,
+                        severity=ThreatSeverity.CRITICAL,
+                        score=0.95,
+                        title=f"SSRF DNS Rebinding / Wildcard Localhost Host ({host})",
+                        description=f"Host '{host}' uses a wildcard DNS rebinding domain or embeds an internal IP.",
+                        evidence=raw_url[:180],
+                        mitigation="Block wildcard DNS rebinding domains (nip.io, sslip.io, localtest.me) and validate resolved IPs.",
                     )
                 )
                 scores.append(0.95)

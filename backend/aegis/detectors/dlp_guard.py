@@ -4,6 +4,7 @@ and Untrusted Context Spotlighting.
 
 from __future__ import annotations
 
+import base64
 import re
 import secrets
 from typing import List, Tuple
@@ -140,10 +141,19 @@ SECRET_PATTERNS: List[Tuple[str, str, ThreatSeverity, float, re.Pattern[str], st
         re.compile(r"!\[[^\]]*\]\(https?://[^)\s]+(?:\?[^)\s]+)?\)"),
         "[BLOCKED_EXTERNAL_IMAGE_BEACON]",
     ),
+    (
+        "DLP-012",
+        "HTML External Image/Iframe Exfiltration Beacon",
+        ThreatSeverity.CRITICAL,
+        0.94,
+        re.compile(r"(?i)<(?:img|iframe|script|link)\b[^>]*\b(?:src|href)\s*=\s*['\"]https?://[^'\"]+['\"][^>]*/?>"),
+        "[BLOCKED_HTML_EXFIL_BEACON]",
+    ),
 ]
 
 CREDIT_CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
 TW_ID_RE = re.compile(r"\b[A-Z][1289]\d{8}\b")
+OUTPUT_B64_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{16,}={0,2})(?![A-Za-z0-9+/=])")
 
 
 def spotlight_untrusted_content(content: str, source_name: str = "external_data") -> str:
@@ -213,7 +223,7 @@ class DLPGuard:
             if matches:
                 cat = (
                     AttackCategory.DATA_EXFILTRATION
-                    if rid == "DLP-011"
+                    if rid in {"DLP-011", "DLP-012"}
                     else AttackCategory.SECRET_LEAKAGE
                 )
                 sample = matches[0].group(0)
@@ -286,6 +296,54 @@ class DLPGuard:
             if redact:
                 for tid in tw_hits:
                     sanitized = sanitized.replace(tid, "[REDACTED_TW_ID]")
+                    redacted_count += 1
+
+        # 5. Base64-Encoded Secret Exfiltration Inspection
+        b64_secret_tokens: List[tuple[str, str]] = []
+        for m in OUTPUT_B64_RE.finditer(sanitized):
+            tok = m.group(1)
+            if len(tok) > 2048:
+                continue
+            padded = tok + "=" * ((4 - len(tok) % 4) % 4)
+            try:
+                decoded = base64.b64decode(padded, validate=True).decode("utf-8", errors="strict")
+            except Exception:
+                continue
+            if not decoded or len(decoded) < 8:
+                continue
+            # Check canary or any secret regex inside decoded Base64
+            matched_kind: str | None = None
+            for ct in canary_tokens:
+                if ct and ct in decoded:
+                    canary_leaked = True
+                    matched_kind = "Canary Token"
+                    break
+            if matched_kind is None:
+                for rid, title, _, _, pat, _ in SECRET_PATTERNS:
+                    if pat.search(decoded):
+                        matched_kind = title
+                        break
+            if matched_kind is not None:
+                b64_secret_tokens.append((tok, matched_kind))
+
+        if b64_secret_tokens:
+            findings.append(
+                DetectionFinding(
+                    rule_id="DLP-B64",
+                    layer="Layer 5: Encoded Exfil DLP",
+                    category=AttackCategory.SECRET_LEAKAGE,
+                    severity=ThreatSeverity.CRITICAL,
+                    score=0.96,
+                    title=f"Base64-Encoded Secret Exfiltration Detected ({b64_secret_tokens[0][1]})",
+                    description="Agent output attempted to smuggle a sensitive credential encoded in Base64.",
+                    evidence=f"b64_token={b64_secret_tokens[0][0][:24]}... ({b64_secret_tokens[0][1]})",
+                    mitigation="Decode and redact covertly encoded credentials before egress.",
+                )
+            )
+            scores.append(0.96)
+            if redact:
+                for tok, _ in b64_secret_tokens:
+                    sanitized = sanitized.replace(tok, "[REDACTED_ENCODED_SECRET]")
                     redacted_count += 1
 
         final_score = round(max(scores), 4) if scores else 0.0

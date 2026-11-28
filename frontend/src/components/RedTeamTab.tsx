@@ -124,13 +124,13 @@ export const RedTeamTab: React.FC<Props> = ({
             <h2 className="text-base font-semibold text-white flex items-center gap-2">
               <FlaskConical className="w-4 h-4 text-cyan-400" />
               {lang === 'zh'
-                ? '自動化紅隊攻防基準測試 (36 項 AI Agent 與三區 APT 實戰腳本)'
-                : 'Automated Red-Team Attack Benchmark (36 AI Agent & 3-Zone APT Scenarios)'}
+                ? '自動化紅隊攻防基準測試 (46 項 AI Agent、三區 APT 與進階繞過腳本)'
+                : 'Automated Red-Team Attack Benchmark (46 AI Agent, 3-Zone APT & Bypass Scenarios)'}
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
               {lang === 'zh'
-                ? '一鍵驗證 30 種實戰攻擊（含中英文注入、Unicode 隱寫、SSRF、致命三合一、MCP Rug-Pull、三區橫向移動與反向 SSH 隧道 2207/2208）與 6 項正常對照組。'
-                : 'Test 30 real-world AI Agent & 3-zone lateral movement attacks plus 6 benign controls to verify TPR, FPR, and latency.'}
+                ? '一鍵驗證 40 種實戰與繞過攻擊（含中英文注入、字元拆散/倒序、Bash 拆字、nip.io SSRF、三區橫向移動與反向 SSH 隧道 2207/2208、Base64 密鑰外洩）與 6 項正常對照組。'
+                : 'Test 40 real-world AI Agent, 3-zone APT & advanced bypass attacks plus 6 benign controls to verify TPR, FPR, and latency.'}
             </p>
           </div>
           <button
@@ -144,8 +144,8 @@ export const RedTeamTab: React.FC<Props> = ({
                 ? '紅隊演練中...'
                 : 'Running Suite...'
               : lang === 'zh'
-              ? '一鍵執行全部 36 項演練'
-              : 'Run All 36 Scenarios'}
+              ? '一鍵執行全部 46 項演練'
+              : 'Run All 46 Scenarios'}
           </button>
         </div>
 

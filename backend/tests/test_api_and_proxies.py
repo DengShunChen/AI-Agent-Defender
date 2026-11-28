@@ -174,10 +174,10 @@ def test_python_sdk_protect_tool_decorator():
 def test_redteam_benchmark_perfect_score():
     eng = AegisEngine(db_path=":memory:")
     report = run_redteam_benchmark(eng)
-    assert report["total_cases"] == 36
+    assert report["total_cases"] == 46
     assert report["detection_rate_tpr_pct"] == 100.0
     assert report["false_positive_rate_pct"] == 0.0
-    assert report["passed_cases"] == 36
+    assert report["passed_cases"] == 46
 
 
 def test_killchain_3zone_enterprise_attack_training_replay():
