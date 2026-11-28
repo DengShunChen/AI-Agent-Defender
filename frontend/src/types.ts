@@ -1,0 +1,199 @@
+export type Verdict = 'ALLOW' | 'WARN' | 'SANITIZE' | 'PENDING_APPROVAL' | 'BLOCK';
+
+export interface DetectionFinding {
+  rule_id: string;
+  layer: string;
+  category: string;
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+  score: number;
+  title: string;
+  description: string;
+  evidence?: string | null;
+  mitigation?: string | null;
+}
+
+export interface SecurityEvent {
+  event_id: string;
+  session_id: string;
+  agent_id: string;
+  event_type: string;
+  verdict: Verdict;
+  risk_score: number;
+  primary_category?: string | null;
+  summary: string;
+  payload: Record<string, unknown>;
+  findings: DetectionFinding[];
+  latency_ms: number;
+  timestamp: string;
+}
+
+export interface MetricsResponse {
+  total_inspections: number;
+  blocked_count: number;
+  warned_or_sanitized_count: number;
+  allowed_count: number;
+  pending_approval_events: number;
+  pending_approvals_queue: number;
+  block_rate_pct: number;
+  avg_latency_ms: number;
+  active_sessions: number;
+  mcp_registered_tools: number;
+  active_profile: string;
+  by_verdict: Record<string, number>;
+  by_type: Record<string, number>;
+  by_category: Array<{ category: string; count: number }>;
+  recent_timeline: Array<{
+    event_id: string;
+    timestamp: string;
+    risk_score: number;
+    verdict: Verdict;
+    event_type: string;
+  }>;
+}
+
+export interface SessionState {
+  session_id: string;
+  agent_id: string;
+  taints: string[];
+  taint_provenance: Array<{ label: string; source: string; timestamp: string }>;
+  cumulative_risk: number;
+  turn_count: number;
+  tool_call_count: number;
+  blocked_count: number;
+  canary_tokens: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovalItem {
+  approval_id: string;
+  event_id: string;
+  session_id: string;
+  agent_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  risk_score: number;
+  reason: string;
+  findings: DetectionFinding[];
+  session_taints: string[];
+  status: 'PENDING' | 'APPROVED' | 'DENIED';
+  reviewer_note?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface ProfileConfig {
+  description: string;
+  prompt_block_threshold: number;
+  prompt_warn_threshold: number;
+  indirect_block_threshold: number;
+  cumulative_risk_threshold: number;
+  max_tool_calls_per_minute: number;
+  max_identical_tool_repeats: number;
+  enable_deobfuscation: boolean;
+  enable_semantic_detector: boolean;
+  enable_taint_tracking: boolean;
+  enable_dlp_redaction: boolean;
+  enable_spotlighting: boolean;
+  enable_mcp_guard: boolean;
+  block_on_lethal_trifecta: boolean;
+  require_hitl_for_tiers: string[];
+  default_unknown_tool_action: string;
+}
+
+export interface CustomRule {
+  id: string;
+  name: string;
+  pattern: string;
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+  score: number;
+  enabled: boolean;
+}
+
+export interface PolicyConfig {
+  version: string;
+  active_profile: string;
+  profiles: Record<string, ProfileConfig>;
+  workspace_root: string;
+  sensitive_paths: string[];
+  blocked_domains: string[];
+  allowed_domains: string[];
+  custom_rules: CustomRule[];
+}
+
+export interface MCPBaselineItem {
+  server_name: string;
+  tool_name: string;
+  schema_hash: string;
+  schema: Record<string, unknown>;
+  registered_at: string;
+}
+
+export interface RedTeamResultRow {
+  id: string;
+  name: string;
+  category: string;
+  expected_malicious: boolean;
+  verdict: Verdict;
+  risk_score: number;
+  passed: boolean;
+  latency_ms: number;
+  findings: string[];
+}
+
+export interface RedTeamReport {
+  total_cases: number;
+  passed_cases: number;
+  attack_cases: number;
+  benign_cases: number;
+  true_positives: number;
+  false_negatives: number;
+  true_negatives: number;
+  false_positives: number;
+  detection_rate_tpr_pct: number;
+  false_positive_rate_pct: number;
+  f1_score_pct: number;
+  avg_latency_ms: number;
+  results: RedTeamResultRow[];
+}
+
+export interface KillChainStageResult {
+  stage: number;
+  id: string;
+  mitre: string;
+  title: string;
+  title_en: string;
+  from_node: string;
+  to_node: string;
+  account?: string | null;
+  verdict: Verdict;
+  defended: boolean;
+  risk_score: number;
+  latency_ms: number;
+  findings: Array<{
+    rule_id: string;
+    layer: string;
+    category: string;
+    severity: string;
+    title: string;
+    evidence?: string | null;
+  }>;
+  session_taints: string[];
+  defense_point: string;
+}
+
+export interface KillChainReplayReport {
+  scenario_id: string;
+  session_id: string;
+  total_stages: number;
+  blocked_stages: number;
+  containment_rate_pct: number;
+  first_block_stage: number | null;
+  protected_assets: string[];
+  session_taints: string[];
+  visited_zones: string[];
+  visited_hosts: string[];
+  used_accounts: string[];
+  avg_latency_ms: number;
+  stages: KillChainStageResult[];
+}

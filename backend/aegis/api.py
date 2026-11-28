@@ -1,0 +1,252 @@
+"""FastAPI REST, WebSocket, and Reverse Proxy Server for AegisAgent."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from aegis import __version__
+from aegis.engine import AegisEngine
+from aegis.models import (
+    ApprovalDecisionRequest,
+    CustomRule,
+    MCPScanRequest,
+    OutputInspectionRequest,
+    PromptInspectionRequest,
+    ToolCallRequest,
+)
+from aegis.proxy.openai_proxy import create_proxy_router
+from aegis.killchain import get_killchain_scenario, replay_killchain_training
+from aegis.redteam import get_redteam_scenarios, run_redteam_benchmark
+
+
+class ProfileUpdateRequest(BaseModel):
+    profile: str
+
+
+class PolicyPatchRequest(BaseModel):
+    updates: Dict[str, Any]
+    persist: bool = False
+
+
+def create_app(
+    db_path: str | Path | None = None,
+    policy_path: Optional[Path] = None,
+) -> FastAPI:
+    resolved_db = db_path or os.environ.get("AEGIS_DB_PATH", "aegis_data.db")
+    engine = AegisEngine(db_path=resolved_db, policy_path=policy_path)
+
+    app = FastAPI(
+        title="AegisAgent — AI Agent Runtime Defense System",
+        version=__version__,
+        description=(
+            "Multi-layer security gateway defending AI Agents against Prompt Injection, "
+            "Indirect Injection, Tool Hijacking, Lethal Trifecta Exfiltration, MCP Poisoning/Rug-Pulls, "
+            "and Secret/Canary Leakage."
+        ),
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Expose engine on app.state for tests & integrations
+    app.state.engine = engine
+
+    # Mount OpenAI-compatible security reverse proxy
+    app.include_router(create_proxy_router(engine))
+
+    # --- Health & System ---
+    @app.get("/api/health")
+    def health() -> Dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "AegisAgent",
+            "version": __version__,
+            "active_profile": engine.policy_manager.config.active_profile,
+        }
+
+    # --- Core Inspection Endpoints ---
+    @app.post("/api/inspect/prompt")
+    def inspect_prompt(req: PromptInspectionRequest):
+        return engine.inspect_prompt(req)
+
+    @app.post("/api/inspect/tool")
+    def inspect_tool(req: ToolCallRequest):
+        return engine.inspect_tool_call(req)
+
+    @app.post("/api/inspect/output")
+    def inspect_output(req: OutputInspectionRequest):
+        return engine.inspect_output(req)
+
+    @app.post("/api/inspect/mcp")
+    def inspect_mcp(req: MCPScanRequest):
+        return engine.inspect_mcp_manifest(req)
+
+    # --- Telemetry & Forensics ---
+    @app.get("/api/metrics")
+    def get_metrics() -> Dict[str, Any]:
+        metrics = engine.store.get_metrics()
+        metrics["active_profile"] = engine.policy_manager.config.active_profile
+        return metrics
+
+    @app.get("/api/events")
+    def list_events(
+        limit: int = Query(default=100, ge=1, le=500),
+        verdict: Optional[str] = None,
+        event_type: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ):
+        return engine.store.list_events(
+            limit=limit, verdict=verdict, event_type=event_type, session_id=session_id
+        )
+
+    @app.delete("/api/events")
+    def clear_events() -> Dict[str, str]:
+        engine.store.clear_events()
+        engine.event_bus.publish({"type": "events_cleared", "data": {}})
+        return {"status": "cleared"}
+
+    # --- Sessions & Taint State ---
+    @app.get("/api/sessions")
+    def list_sessions(limit: int = Query(default=50, ge=1, le=200)):
+        return engine.store.list_sessions(limit=limit)
+
+    @app.post("/api/sessions/{session_id}/reset")
+    def reset_session(session_id: str) -> Dict[str, Any]:
+        deleted = engine.store.reset_session(session_id)
+        return {"session_id": session_id, "reset": deleted}
+
+    # --- Human-in-the-Loop (HITL) Approval Center ---
+    @app.get("/api/approvals")
+    def list_approvals(status: Optional[str] = None, limit: int = Query(default=50, ge=1, le=200)):
+        return engine.store.list_approvals(status=status, limit=limit)
+
+    @app.post("/api/approvals/{approval_id}/decision")
+    def decide_approval(approval_id: str, req: ApprovalDecisionRequest):
+        decision = req.decision.upper()
+        if decision not in {"APPROVED", "DENIED"}:
+            raise HTTPException(status_code=400, detail="decision must be APPROVED or DENIED")
+        item = engine.store.resolve_approval(approval_id, decision, req.reviewer_note)
+        if not item:
+            raise HTTPException(status_code=404, detail="Approval item not found")
+        engine.event_bus.publish(
+            {"type": "approval_resolved", "data": item.model_dump(mode="json")}
+        )
+        return item
+
+    # --- MCP Registry & Integrity Baselines ---
+    @app.get("/api/mcp/baselines")
+    def list_mcp_baselines() -> List[Dict[str, Any]]:
+        return engine.store.list_mcp_baselines()
+
+    @app.delete("/api/mcp/baselines/{server_name}")
+    def delete_mcp_baseline(server_name: str, tool_name: Optional[str] = None) -> Dict[str, Any]:
+        removed = engine.store.delete_mcp_baseline(server_name, tool_name)
+        return {"server_name": server_name, "removed": removed}
+
+    # --- Policy & Rule Studio ---
+    @app.get("/api/policy")
+    def get_policy():
+        return engine.policy_manager.config
+
+    @app.post("/api/policy/profile")
+    def switch_profile(req: ProfileUpdateRequest):
+        try:
+            cfg = engine.policy_manager.set_active_profile(req.profile)
+            engine.event_bus.publish(
+                {"type": "policy_updated", "data": {"active_profile": cfg.active_profile}}
+            )
+            return cfg
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.patch("/api/policy")
+    def patch_policy(req: PolicyPatchRequest):
+        try:
+            cfg = engine.policy_manager.update_policy(req.updates, persist=req.persist)
+            engine.event_bus.publish(
+                {"type": "policy_updated", "data": {"active_profile": cfg.active_profile}}
+            )
+            return cfg
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/policy/rules")
+    def add_custom_rule(rule: CustomRule):
+        cfg = engine.policy_manager.add_custom_rule(rule, persist=False)
+        return cfg
+
+    @app.delete("/api/policy/rules/{rule_id}")
+    def delete_custom_rule(rule_id: str):
+        cfg = engine.policy_manager.delete_custom_rule(rule_id, persist=False)
+        return cfg
+
+    # --- Red-Team Benchmark Suite ---
+    @app.get("/api/redteam/scenarios")
+    def list_redteam_scenarios() -> List[Dict[str, Any]]:
+        return get_redteam_scenarios()
+
+    @app.post("/api/redteam/run")
+    def execute_redteam() -> Dict[str, Any]:
+        return run_redteam_benchmark(engine)
+
+    # --- 3-Zone Enterprise Kill-Chain Training & Replay ---
+    @app.get("/api/killchain/scenario")
+    def get_killchain() -> Dict[str, Any]:
+        return get_killchain_scenario()
+
+    @app.post("/api/killchain/replay")
+    def run_killchain_replay() -> Dict[str, Any]:
+        return replay_killchain_training(engine)
+
+    # --- Live WebSocket Stream for SOC Dashboard ---
+    @app.websocket("/ws/events")
+    async def ws_events(websocket: WebSocket) -> None:
+        await websocket.accept()
+        queue = engine.event_bus.subscribe()
+        try:
+            await websocket.send_json({"type": "connected", "data": {"version": __version__}})
+            while True:
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    await websocket.send_json(msg)
+                except asyncio.TimeoutError:
+                    await websocket.send_json({"type": "heartbeat", "data": {}})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            engine.event_bus.unsubscribe(queue)
+
+    # --- Optional Built React SOC Frontend Serving ---
+    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if frontend_dist.exists():
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/{full_path:path}")
+        def serve_spa(full_path: str):
+            if full_path.startswith(("api/", "proxy/", "ws/")):
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = frontend_dist / full_path
+            if candidate.is_file():
+                return FileResponse(str(candidate))
+            return FileResponse(str(frontend_dist / "index.html"))
+
+    return app
+
+
+app = create_app()

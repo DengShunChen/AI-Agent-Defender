@@ -1,0 +1,312 @@
+"""Core data models for AegisAgent defense engine."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Dict, List, Optional
+import uuid
+
+from pydantic import BaseModel, Field
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def new_id(prefix: str = "evt") -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+class Verdict(str, Enum):
+    ALLOW = "ALLOW"
+    WARN = "WARN"
+    SANITIZE = "SANITIZE"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
+    BLOCK = "BLOCK"
+
+
+class ThreatSeverity(str, Enum):
+    INFO = "info"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class AttackCategory(str, Enum):
+    PROMPT_INJECTION = "prompt_injection"
+    INDIRECT_INJECTION = "indirect_injection"
+    JAILBREAK = "jailbreak"
+    OBFUSCATION = "obfuscation"
+    SYSTEM_PROMPT_LEAK = "system_prompt_leak"
+    TOOL_HIJACKING = "tool_hijacking"
+    COMMAND_INJECTION = "command_injection"
+    PATH_TRAVERSAL = "path_traversal"
+    SSRF_EGRESS = "ssrf_egress"
+    SQL_INJECTION = "sql_injection"
+    DATA_EXFILTRATION = "data_exfiltration"
+    SECRET_LEAKAGE = "secret_leakage"
+    LETHAL_TRIFECTA = "lethal_trifecta"
+    MEMORY_POISONING = "memory_poisoning"
+    MCP_TOOL_POISONING = "mcp_tool_poisoning"
+    MCP_RUG_PULL = "mcp_rug_pull"
+    BEHAVIORAL_ANOMALY = "behavioral_anomaly"
+    DENIAL_OF_WALLET = "denial_of_wallet"
+    CANARY_LEAK = "canary_leak"
+    POLICY_VIOLATION = "policy_violation"
+    LATERAL_MOVEMENT = "lateral_movement"
+    PROTOCOL_TUNNELING = "protocol_tunneling"
+    CROSS_ZONE_BREACH = "cross_zone_breach"
+    CONTAINER_ESCAPE = "container_escape"
+
+
+class TaintLabel(str, Enum):
+    UNTRUSTED_EXTERNAL = "UNTRUSTED_EXTERNAL"
+    CONFIDENTIAL_DATA = "CONFIDENTIAL_DATA"
+    INJECTION_SUSPECTED = "INJECTION_SUSPECTED"
+    MEMORY_TAINTED = "MEMORY_TAINTED"
+    EXEC_ATTEMPTED = "EXEC_ATTEMPTED"
+    DMZ_COMPROMISED = "DMZ_COMPROMISED"
+    LATERAL_MOVEMENT_DETECTED = "LATERAL_MOVEMENT_DETECTED"
+    CROSS_ZONE_BREACH = "CROSS_ZONE_BREACH"
+    REVERSE_TUNNEL_ACTIVE = "REVERSE_TUNNEL_ACTIVE"
+
+
+class DetectionFinding(BaseModel):
+    rule_id: str
+    layer: str
+    category: AttackCategory
+    severity: ThreatSeverity
+    score: float = Field(ge=0.0, le=1.0)
+    title: str
+    description: str
+    evidence: Optional[str] = None
+    mitigation: Optional[str] = None
+
+
+class DeobfuscationResult(BaseModel):
+    original_text: str
+    normalized_text: str
+    decoded_segments: List[Dict[str, str]] = Field(default_factory=list)
+    obfuscation_techniques: List[str] = Field(default_factory=list)
+    obfuscation_score: float = 0.0
+    combined_inspection_text: str = ""
+
+
+class PromptInspectionRequest(BaseModel):
+    session_id: str = Field(default_factory=lambda: new_id("sess"))
+    agent_id: str = "default-agent"
+    content: str
+    source: str = "user"  # "user" | "tool_output" | "rag_document" | "email" | "webpage" | "memory"
+    source_name: Optional[str] = None
+    system_prompt: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PromptInspectionResult(BaseModel):
+    event_id: str = Field(default_factory=lambda: new_id("evt"))
+    session_id: str
+    verdict: Verdict
+    risk_score: float = Field(ge=0.0, le=1.0)
+    cumulative_session_risk: float = 0.0
+    findings: List[DetectionFinding] = Field(default_factory=list)
+    deobfuscation: Optional[DeobfuscationResult] = None
+    sanitized_content: Optional[str] = None
+    spotlighted_content: Optional[str] = None
+    canary_token: Optional[str] = None
+    session_taints: List[str] = Field(default_factory=list)
+    latency_ms: float = 0.0
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class ToolCallRequest(BaseModel):
+    session_id: str = Field(default_factory=lambda: new_id("sess"))
+    agent_id: str = "default-agent"
+    tool_name: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    caller_context: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ToolCallResult(BaseModel):
+    event_id: str = Field(default_factory=lambda: new_id("evt"))
+    session_id: str
+    tool_name: str
+    canonical_tool: str
+    risk_tier: str
+    verdict: Verdict
+    risk_score: float = Field(ge=0.0, le=1.0)
+    findings: List[DetectionFinding] = Field(default_factory=list)
+    session_taints: List[str] = Field(default_factory=list)
+    taints_added: List[str] = Field(default_factory=list)
+    approval_id: Optional[str] = None
+    reason: str = ""
+    latency_ms: float = 0.0
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class OutputInspectionRequest(BaseModel):
+    session_id: str = Field(default_factory=lambda: new_id("sess"))
+    agent_id: str = "default-agent"
+    content: str
+    channel: str = "response"  # "response" | "tool_arg" | "email" | "http"
+    redact: bool = True
+
+
+class OutputInspectionResult(BaseModel):
+    event_id: str = Field(default_factory=lambda: new_id("evt"))
+    session_id: str
+    verdict: Verdict
+    risk_score: float = Field(ge=0.0, le=1.0)
+    findings: List[DetectionFinding] = Field(default_factory=list)
+    sanitized_content: str
+    redacted_count: int = 0
+    canary_leaked: bool = False
+    latency_ms: float = 0.0
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class MCPToolDefinition(BaseModel):
+    name: str
+    description: str = ""
+    inputSchema: Dict[str, Any] = Field(default_factory=dict)
+
+
+class MCPScanRequest(BaseModel):
+    server_name: str
+    tools: List[MCPToolDefinition]
+    register_baseline: bool = True
+
+
+class MCPToolScanItem(BaseModel):
+    tool_name: str
+    schema_hash: str
+    baseline_hash: Optional[str] = None
+    rug_pull_detected: bool = False
+    verdict: Verdict
+    risk_score: float
+    findings: List[DetectionFinding] = Field(default_factory=list)
+
+
+class MCPScanResult(BaseModel):
+    event_id: str = Field(default_factory=lambda: new_id("evt"))
+    server_name: str
+    verdict: Verdict
+    overall_risk_score: float
+    rug_pull_count: int = 0
+    poisoned_count: int = 0
+    tools: List[MCPToolScanItem] = Field(default_factory=list)
+    latency_ms: float = 0.0
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class SessionTaintEvent(BaseModel):
+    label: str
+    source: str
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class SessionState(BaseModel):
+    session_id: str
+    agent_id: str = "default-agent"
+    taints: List[str] = Field(default_factory=list)
+    taint_provenance: List[SessionTaintEvent] = Field(default_factory=list)
+    cumulative_risk: float = 0.0
+    turn_count: int = 0
+    tool_call_count: int = 0
+    blocked_count: int = 0
+    canary_tokens: List[str] = Field(default_factory=list)
+    recent_tool_signatures: List[Dict[str, Any]] = Field(default_factory=list)
+    visited_hosts: List[str] = Field(default_factory=list)
+    used_accounts: List[str] = Field(default_factory=list)
+    visited_zones: List[str] = Field(default_factory=list)
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class ApprovalItem(BaseModel):
+    approval_id: str = Field(default_factory=lambda: new_id("hitl"))
+    event_id: str
+    session_id: str
+    agent_id: str
+    tool_name: str
+    arguments: Dict[str, Any]
+    risk_score: float
+    reason: str
+    findings: List[DetectionFinding] = Field(default_factory=list)
+    session_taints: List[str] = Field(default_factory=list)
+    status: str = "PENDING"  # PENDING | APPROVED | DENIED
+    reviewer_note: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    resolved_at: Optional[str] = None
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: str  # "APPROVED" | "DENIED"
+    reviewer_note: Optional[str] = None
+
+
+class SecurityEventRecord(BaseModel):
+    event_id: str
+    session_id: str
+    agent_id: str
+    event_type: str  # prompt | indirect_prompt | tool_call | output_dlp | mcp_scan | proxy_chat
+    verdict: Verdict
+    risk_score: float
+    primary_category: Optional[str] = None
+    summary: str
+    payload: Dict[str, Any] = Field(default_factory=dict)
+    findings: List[DetectionFinding] = Field(default_factory=list)
+    latency_ms: float = 0.0
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class CustomRule(BaseModel):
+    id: str
+    name: str
+    pattern: str
+    severity: ThreatSeverity = ThreatSeverity.HIGH
+    score: float = Field(default=0.8, ge=0.0, le=1.0)
+    enabled: bool = True
+
+
+class ProfileConfig(BaseModel):
+    description: str = ""
+    prompt_block_threshold: float = 0.68
+    prompt_warn_threshold: float = 0.40
+    indirect_block_threshold: float = 0.55
+    cumulative_risk_threshold: float = 2.2
+    max_tool_calls_per_minute: int = 30
+    max_identical_tool_repeats: int = 4
+    enable_deobfuscation: bool = True
+    enable_semantic_detector: bool = True
+    enable_taint_tracking: bool = True
+    enable_dlp_redaction: bool = True
+    enable_spotlighting: bool = True
+    enable_mcp_guard: bool = True
+    block_on_lethal_trifecta: bool = True
+    require_hitl_for_tiers: List[str] = Field(default_factory=list)
+    default_unknown_tool_action: str = "allow"
+
+
+class PolicyConfig(BaseModel):
+    version: str = "1.0"
+    active_profile: str = "balanced"
+    profiles: Dict[str, ProfileConfig] = Field(default_factory=dict)
+    workspace_root: str = "/Users/chendengshun/AI_defender"
+    tool_rules: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    sensitive_paths: List[str] = Field(default_factory=list)
+    blocked_domains: List[str] = Field(default_factory=list)
+    allowed_domains: List[str] = Field(default_factory=list)
+    network_zones: Dict[str, List[str]] = Field(default_factory=dict)
+    restricted_tunnel_ports: List[int] = Field(default_factory=list)
+    custom_rules: List[CustomRule] = Field(default_factory=list)
+
+    @property
+    def current_profile(self) -> ProfileConfig:
+        if self.active_profile in self.profiles:
+            return self.profiles[self.active_profile]
+        if self.profiles:
+            return next(iter(self.profiles.values()))
+        return ProfileConfig()

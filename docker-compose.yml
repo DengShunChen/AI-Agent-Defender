@@ -1,0 +1,17 @@
+services:
+  aegis-agent:
+    build: .
+    container_name: aegis-agent-gateway
+    ports:
+      - "8765:8765"
+    environment:
+      - AEGIS_DB_PATH=/data/aegis_data.db
+      # Optional: forward /proxy/v1/chat/completions to OpenAI, vLLM, or Ollama
+      # - AEGIS_UPSTREAM_URL=https://api.openai.com/v1
+      # - OPENAI_API_KEY=${OPENAI_API_KEY}
+    volumes:
+      - aegis_data:/data
+    restart: unless-stopped
+
+volumes:
+  aegis_data:

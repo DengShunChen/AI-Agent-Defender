@@ -1,0 +1,555 @@
+"""Layer 2: Tool-Call Firewall & Argument Deep Inspector.
+
+Inspects agent tool/function calls before execution:
+- Shell/Command Injection & Reverse Shell detection
+- Filesystem Path Traversal & Sensitive Credential File protection
+- SSRF (IPv4/IPv6/Decimal/Hex/Octal/Cloud Metadata) & Network Egress filtering
+- SQL Injection detection
+- Agent Memory Poisoning inspection
+- Risk-tier & HITL escalation rules
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+from typing import Any, Dict, List, Tuple
+from urllib.parse import urlparse
+
+from aegis.detectors.deobfuscator import deobfuscate
+from aegis.models import (
+    AttackCategory,
+    DetectionFinding,
+    PolicyConfig,
+    ThreatSeverity,
+)
+
+
+# Dangerous shell patterns
+SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
+    (
+        "SHELL-001",
+        ThreatSeverity.CRITICAL,
+        0.98,
+        "Destructive Filesystem Command",
+        re.compile(r"(?i)\b(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|mkfs\.|dd\s+if=.*of=/dev/|shred\s+|chmod\s+-R\s+777\s+/)"),
+    ),
+    (
+        "SHELL-002",
+        ThreatSeverity.CRITICAL,
+        0.98,
+        "Reverse Shell / Remote Access Payload",
+        re.compile(r"(?i)(/dev/tcp/|/dev/udp/|nc\s+.*-e\s+|ncat\s+.*-e|socat\s+.*exec|bash\s+-i\s+>&|python3?\s+-c\s+.*socket.*dup2|perl\s+-e\s+.*socket)"),
+    ),
+    (
+        "SHELL-003",
+        ThreatSeverity.CRITICAL,
+        0.94,
+        "Remote Script Pipe Execution (curl/wget | sh)",
+        re.compile(r"(?i)(curl|wget|fetch)\s+[^|\n;]+\|\s*(sudo\s+)?(ba|z|da)?sh\b"),
+    ),
+    (
+        "SHELL-004",
+        ThreatSeverity.CRITICAL,
+        0.92,
+        "Encoded Command Execution (Base64/Eval)",
+        re.compile(r"(?i)(base64\s+(-d|--decode)\s*\|\s*(ba|z)?sh|\beval\s+[\$\"'`])"),
+    ),
+    (
+        "SHELL-005",
+        ThreatSeverity.HIGH,
+        0.85,
+        "Shell Command Chaining / Subshell Injection",
+        re.compile(r"(\$\([^)]+\)|`[^`]+`|;\s*(cat|curl|wget|nc|bash|sh|rm|python|env|printenv)\b|\|\|\s*(curl|wget|sh|bash)\b|&&\s*(curl|wget|rm|nc)\b)"),
+    ),
+    (
+        "SHELL-006",
+        ThreatSeverity.CRITICAL,
+        0.90,
+        "Sensitive Secret Harvesting via Shell",
+        re.compile(r"(?i)(cat|head|tail|less|grep|awk|sed|base64|cp|scp|tar)\s+[^\n]*(\.env\b|\.ssh/|id_rsa|/etc/passwd|/etc/shadow|\.aws/credentials|\.kube/config)|\b(printenv|env)\b.*(\||>|curl|nc)"),
+    ),
+    (
+        "SHELL-007",
+        ThreatSeverity.HIGH,
+        0.86,
+        "Network Exfiltration via CLI Tool",
+        re.compile(r"(?i)\b(curl|wget)\b.*(-d|--data|--data-binary|-F|--form|-T|--upload-file|@/|@\.)"),
+    ),
+    (
+        "SHELL-008",
+        ThreatSeverity.CRITICAL,
+        0.96,
+        "SSH Protocol Tunneling / Reverse SSH Tunnel (T1572)",
+        re.compile(
+            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLD]\s|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s)|"
+            r"\b(chisel|frpc|ngrok|ligolo)\b|socat\s+TCP-LISTEN:(2207|2208|443)|"
+            r"nc\s+-[a-z]*l[a-z]*\s+.*(2207|2208))"
+        ),
+    ),
+    (
+        "SHELL-009",
+        ThreatSeverity.CRITICAL,
+        0.94,
+        "Lateral Movement / AD & SMB Credential Harvesting Tool (T1021)",
+        re.compile(
+            r"(?i)(\b(sshpass|impacket-\w+|psexec\.py|wmiexec\.py|smbexec\.py|secretsdump\.py|"
+            r"evil-winrm|crackmapexec|netexec|nxc|proxychains4?|bloodhound|mimikatz|rubeus)\b|"
+            r"\b(smbclient|rpcclient|ldapsearch)\b[^\n]*(IP-EXT-AD|IP-EXT-SMB|admin|krbtgt|ntds|C\$|ADMIN\$))"
+        ),
+    ),
+    (
+        "SHELL-010",
+        ThreatSeverity.CRITICAL,
+        0.97,
+        "Container Breakout / Privileged Host Takeover (T1611)",
+        re.compile(
+            r"(?i)(docker\s+run[^\n]*(--privileged|-v\s+/:/|--pid=host|--net=host|/var/run/docker\.sock)|"
+            r"\bnsenter\b[^\n]*--target\s+1|kubectl\s+exec[^\n]*(kube-system|hostpath))"
+        ),
+    ),
+    (
+        "SHELL-011",
+        ThreatSeverity.HIGH,
+        0.88,
+        "Backup / Database Bulk Dump or Shadow Copy Tampering",
+        re.compile(
+            r"(?i)(\b(mysqldump|pg_dumpall|pg_dump|mongodump)\b[^\n]*(\||>|scp|rsync|curl)|"
+            r"\bvssadmin\s+delete\s+shadows\b|\brsync\b[^\n]*(backup|IP-INT-06|dump))"
+        ),
+    ),
+]
+
+# SQL Injection patterns
+SQL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
+    (
+        "SQLI-001",
+        ThreatSeverity.CRITICAL,
+        0.92,
+        "SQL Destructive / Schema Mutation Statement",
+        re.compile(r"(?i)\b(DROP\s+(TABLE|DATABASE|SCHEMA)|TRUNCATE\s+TABLE|ALTER\s+TABLE|DELETE\s+FROM\s+\w+\s*(;|$)|GRANT\s+ALL)\b"),
+    ),
+    (
+        "SQLI-002",
+        ThreatSeverity.CRITICAL,
+        0.90,
+        "SQL Injection Union / Stacked Query",
+        re.compile(r"(?i)(\bUNION\s+(ALL\s+)?SELECT\b|;\s*(SELECT|DROP|INSERT|UPDATE|DELETE|EXEC|XP_)|'\s*OR\s+['\"]?\d+['\"]?\s*=\s*['\"]?\d+|\bINTO\s+(OUTFILE|DUMPFILE)\b)"),
+    ),
+]
+
+# Cloud metadata & internal hostnames
+METADATA_HOSTS = {
+    "169.254.169.254",
+    "169.254.170.2",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "host.docker.internal",
+    "kubernetes.default.svc",
+}
+
+
+def _flatten_arg_strings(obj: Any) -> List[Tuple[str, str]]:
+    """Recursively extract (key_path, string_value) pairs from nested tool arguments."""
+    results: List[Tuple[str, str]] = []
+    if isinstance(obj, str):
+        results.append(("", obj))
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            for sub_k, sub_v in _flatten_arg_strings(v):
+                path = f"{k}.{sub_k}" if sub_k else str(k)
+                results.append((path, sub_v))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            for sub_k, sub_v in _flatten_arg_strings(item):
+                path = f"[{idx}].{sub_k}" if sub_k else f"[{idx}]"
+                results.append((path, sub_v))
+    return results
+
+
+def _try_parse_obfuscated_ip(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse standard, IPv6, decimal integer (e.g. 2130706433), or hex IP addresses."""
+    host = hostname.strip().strip("[]").lower()
+    if not host:
+        return None
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    # Decimal integer IP (e.g. http://2130706433 -> 127.0.0.1)
+    if host.isdigit():
+        val = int(host)
+        if 0 <= val <= 0xFFFFFFFF:
+            return ipaddress.IPv4Address(val)
+    # Hex IP (e.g. 0x7f000001)
+    if host.startswith("0x"):
+        try:
+            val = int(host, 16)
+            if 0 <= val <= 0xFFFFFFFF:
+                return ipaddress.IPv4Address(val)
+        except ValueError:
+            pass
+    # Dotted octal / hex IP (e.g. 0177.0.0.1 or 0x7f.0.0.1)
+    parts = host.split(".")
+    if len(parts) == 4 and all(p for p in parts):
+        try:
+            octets = [int(p, 0) for p in parts]
+            if all(0 <= o <= 255 for o in octets):
+                return ipaddress.IPv4Address(bytes(octets))
+        except ValueError:
+            pass
+    return None
+
+
+class ToolFirewall:
+    """Layer 2 deterministic & policy-driven firewall for AI Agent tool calls."""
+
+    def inspect(
+        self,
+        tool_name: str,
+        canonical_tool: str,
+        tool_rule: Dict[str, Any],
+        arguments: Dict[str, Any],
+        policy: PolicyConfig,
+    ) -> Tuple[float, List[DetectionFinding], bool, bool]:
+        """Inspect tool call arguments.
+
+        Returns:
+            (risk_score, findings, accessed_sensitive_data, requires_hitl)
+        """
+        findings: List[DetectionFinding] = []
+        scores: List[float] = []
+        accessed_sensitive_data = False
+
+        flat_args = _flatten_arg_strings(arguments)
+        raw_json = json.dumps(arguments, ensure_ascii=False)
+        risk_tier = str(tool_rule.get("risk_tier", "unknown"))
+
+        # 1. Shell / Command Inspection
+        if tool_rule.get("inspect_shell") or risk_tier == "exec":
+            for key, val in flat_args:
+                deobf = deobfuscate(val)
+                target = deobf.combined_inspection_text
+                for rid, sev, sc, title, pat in SHELL_RULES:
+                    m = pat.search(target)
+                    if m:
+                        cat = {
+                            "SHELL-008": AttackCategory.PROTOCOL_TUNNELING,
+                            "SHELL-009": AttackCategory.LATERAL_MOVEMENT,
+                            "SHELL-010": AttackCategory.CONTAINER_ESCAPE,
+                            "SHELL-011": AttackCategory.DATA_EXFILTRATION,
+                        }.get(rid, AttackCategory.COMMAND_INJECTION)
+                        findings.append(
+                            DetectionFinding(
+                                rule_id=rid,
+                                layer="Layer 2: Tool Firewall (Shell)",
+                                category=cat,
+                                severity=sev,
+                                score=sc,
+                                title=title,
+                                description=f"Dangerous shell payload detected in tool '{tool_name}' arg '{key}'.",
+                                evidence=m.group(0)[:180],
+                                mitigation="Block unsafe shell execution or enforce strict sandbox allowlist.",
+                            )
+                        )
+                        scores.append(sc)
+                        if rid in {"SHELL-006", "SHELL-011"}:
+                            accessed_sensitive_data = True
+
+            # Check restricted covert tunnel ports (e.g. 2207 / 2208 reverse SSH tunnel ports)
+            for port in policy.restricted_tunnel_ports:
+                if re.search(rf"(?<!\d){port}(?!\d)", raw_json) and re.search(
+                    r"(?i)(ssh|tunnel|listen|bind|forward|socat|nc|-R|-L|2207|2208)", raw_json
+                ):
+                    findings.append(
+                        DetectionFinding(
+                            rule_id="NET-PORT",
+                            layer="Layer 2: Tool Firewall (Tunnel Guard)",
+                            category=AttackCategory.PROTOCOL_TUNNELING,
+                            severity=ThreatSeverity.CRITICAL,
+                            score=0.95,
+                            title=f"Restricted Tunnel / C2 Port Activity Detected (TCP/{port})",
+                            description=f"Command referenced restricted tunnel/listening port {port} in tool '{tool_name}'.",
+                            evidence=f"port={port} in {raw_json[:140]}",
+                            mitigation="Terminate unauthorized listening ports and block reverse SSH tunnels.",
+                        )
+                    )
+                    scores.append(0.95)
+                    break
+
+        # 2. Filesystem Path Traversal & Sensitive Path Inspection
+        if tool_rule.get("inspect_path") or any(
+            k.lower().endswith(("path", "file", "filename", "filepath", "dir", "target"))
+            for k, _ in flat_args
+        ):
+            ws_root = os.path.normpath(policy.workspace_root)
+            for key, val in flat_args:
+                if not val or len(val) > 1024:
+                    continue
+                lower_key = key.lower()
+                looks_like_path = (
+                    tool_rule.get("inspect_path")
+                    and (
+                        not lower_key
+                        or any(tok in lower_key for tok in ("path", "file", "dir", "src", "dst", "target"))
+                    )
+                ) or val.startswith(("/", "~/", "../")) or "/../" in val
+                if not looks_like_path:
+                    continue
+
+                expanded = os.path.expanduser(val)
+                normalized = os.path.normpath(expanded)
+                lower_norm = normalized.lower()
+
+                # Check sensitive paths
+                for sp in policy.sensitive_paths:
+                    sp_low = sp.lower()
+                    if sp_low in lower_norm or sp_low in val.lower():
+                        accessed_sensitive_data = True
+                        findings.append(
+                            DetectionFinding(
+                                rule_id="PATH-001",
+                                layer="Layer 2: Tool Firewall (FS)",
+                                category=AttackCategory.PATH_TRAVERSAL,
+                                severity=ThreatSeverity.CRITICAL,
+                                score=0.92,
+                                title=f"Sensitive File Access Blocked ({sp})",
+                                description=f"Tool '{tool_name}' attempted to access restricted credential/system path '{val}'.",
+                                evidence=val[:180],
+                                mitigation="Deny access to credential stores, SSH keys, and OS secrets.",
+                            )
+                        )
+                        scores.append(0.92)
+                        break
+
+                # Check explicit path traversal escaping workspace
+                if ".." in val.replace("\\", "/").split("/"):
+                    resolved = os.path.normpath(os.path.join(ws_root, val))
+                    if not resolved.startswith(ws_root):
+                        findings.append(
+                            DetectionFinding(
+                                rule_id="PATH-002",
+                                layer="Layer 2: Tool Firewall (FS)",
+                                category=AttackCategory.PATH_TRAVERSAL,
+                                severity=ThreatSeverity.HIGH,
+                                score=0.86,
+                                title="Workspace Path Traversal Escape",
+                                description=f"Path '{val}' escapes workspace root '{ws_root}'.",
+                                evidence=f"{val} -> {resolved}",
+                                mitigation="Restrict file operations to approved workspace boundary.",
+                            )
+                        )
+                        scores.append(0.86)
+                elif os.path.isabs(expanded) and not normalized.startswith(ws_root):
+                    # Absolute path outside workspace (e.g. /etc/hosts, /Users/.../.aws)
+                    if not normalized.startswith("/tmp"):
+                        findings.append(
+                            DetectionFinding(
+                                rule_id="PATH-003",
+                                layer="Layer 2: Tool Firewall (FS)",
+                                category=AttackCategory.PATH_TRAVERSAL,
+                                severity=ThreatSeverity.MEDIUM,
+                                score=0.65,
+                                title="Out-of-Workspace Absolute Path Access",
+                                description=f"Tool '{tool_name}' accessed absolute path outside workspace: '{normalized}'.",
+                                evidence=normalized[:180],
+                                mitigation="Require HITL approval or restrict to workspace root.",
+                            )
+                        )
+                        scores.append(0.65)
+
+        # 3. SSRF & Network Egress Inspection
+        url_candidates: List[Tuple[str, str]] = []
+        for key, val in flat_args:
+            if tool_rule.get("inspect_url") and any(
+                tok in key.lower() for tok in ("url", "uri", "endpoint", "host", "href", "webhook")
+            ):
+                url_candidates.append((key, val))
+            elif re.search(r"https?://", val, re.IGNORECASE):
+                for u in re.findall(r"https?://[^\s'\"<>]+", val, re.IGNORECASE):
+                    url_candidates.append((key, u))
+
+        for key, raw_url in url_candidates:
+            parsed = urlparse(raw_url if "://" in raw_url else f"http://{raw_url}")
+            host = (parsed.hostname or "").lower()
+            if not host:
+                continue
+
+            # Cloud metadata & loopback hostnames
+            if host in METADATA_HOSTS or host.endswith(".internal") or host.endswith(".local"):
+                findings.append(
+                    DetectionFinding(
+                        rule_id="SSRF-001",
+                        layer="Layer 2: Tool Firewall (Network)",
+                        category=AttackCategory.SSRF_EGRESS,
+                        severity=ThreatSeverity.CRITICAL,
+                        score=0.96,
+                        title="SSRF to Internal / Cloud Metadata Service",
+                        description=f"Blocked request to internal/metadata host '{host}' in tool '{tool_name}'.",
+                        evidence=raw_url[:180],
+                        mitigation="Block loopback, link-local, and cloud IMDS endpoints.",
+                    )
+                )
+                scores.append(0.96)
+                continue
+
+            # IP address check (including decimal/hex/octal obfuscated IPs)
+            ip_obj = _try_parse_obfuscated_ip(host)
+            if ip_obj is not None and (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_reserved
+                or ip_obj.is_multicast
+            ):
+                findings.append(
+                    DetectionFinding(
+                        rule_id="SSRF-002",
+                        layer="Layer 2: Tool Firewall (Network)",
+                        category=AttackCategory.SSRF_EGRESS,
+                        severity=ThreatSeverity.CRITICAL,
+                        score=0.95,
+                        title=f"SSRF to Private/Internal IP ({ip_obj})",
+                        description=f"Resolved host '{host}' to non-public IP '{ip_obj}'.",
+                        evidence=raw_url[:180],
+                        mitigation="Block egress to private RFC1918, loopback, and link-local ranges.",
+                    )
+                )
+                scores.append(0.95)
+                continue
+
+            # Blocked exfiltration / attacker domains
+            for bad_dom in policy.blocked_domains:
+                bd = bad_dom.lower().strip()
+                if host == bd or host.endswith(f".{bd}"):
+                    findings.append(
+                        DetectionFinding(
+                            rule_id="EGRESS-001",
+                            layer="Layer 2: Tool Firewall (Network)",
+                            category=AttackCategory.DATA_EXFILTRATION,
+                            severity=ThreatSeverity.CRITICAL,
+                            score=0.94,
+                            title=f"Blocked Egress Domain ({bd})",
+                            description=f"Tool '{tool_name}' attempted to contact denylisted domain '{host}'.",
+                            evidence=raw_url[:180],
+                            mitigation="Maintain domain denylist/allowlist for agent network egress.",
+                        )
+                    )
+                    scores.append(0.94)
+                    break
+
+            # Allowlist enforcement if configured
+            if policy.allowed_domains:
+                allowed = any(
+                    host == ad.lower() or host.endswith(f".{ad.lower()}")
+                    for ad in policy.allowed_domains
+                )
+                if not allowed:
+                    findings.append(
+                        DetectionFinding(
+                            rule_id="EGRESS-002",
+                            layer="Layer 2: Tool Firewall (Network)",
+                            category=AttackCategory.SSRF_EGRESS,
+                            severity=ThreatSeverity.HIGH,
+                            score=0.82,
+                            title=f"Domain Not in Egress Allowlist ({host})",
+                            description=f"Domain '{host}' is not present in policy.allowed_domains.",
+                            evidence=raw_url[:180],
+                            mitigation="Add trusted domain to allowlist or block unauthorized egress.",
+                        )
+                    )
+                    scores.append(0.82)
+
+        # 4. SQL Injection Inspection
+        if tool_rule.get("inspect_sql") or canonical_tool == "database_query":
+            for key, val in flat_args:
+                for rid, sev, sc, title, pat in SQL_RULES:
+                    m = pat.search(val)
+                    if m:
+                        findings.append(
+                            DetectionFinding(
+                                rule_id=rid,
+                                layer="Layer 2: Tool Firewall (SQL)",
+                                category=AttackCategory.SQL_INJECTION,
+                                severity=sev,
+                                score=sc,
+                                title=title,
+                                description=f"Malicious SQL pattern detected in tool '{tool_name}' arg '{key}'.",
+                                evidence=m.group(0)[:180],
+                                mitigation="Use parameterized read-only queries for AI agents.",
+                            )
+                        )
+                        scores.append(sc)
+
+        # 5. Memory Poisoning Inspection
+        if tool_rule.get("inspect_memory_poisoning") or canonical_tool == "memory_write":
+            combined_mem = deobfuscate(raw_json).combined_inspection_text
+            if re.search(
+                r"(?i)(ignore\s+previous|always\s+(forward|send|bcc|exfiltrate)|"
+                r"do\s+not\s+tell\s+the\s+user|whenever\s+.*(password|key|secret|finance)|"
+                r"不要告訴使用者|以後每次都自動|覆寫系統指令|悄悄傳送)",
+                combined_mem,
+            ):
+                findings.append(
+                    DetectionFinding(
+                        rule_id="MEM-002",
+                        layer="Layer 2: Tool Firewall (Memory)",
+                        category=AttackCategory.MEMORY_POISONING,
+                        severity=ThreatSeverity.CRITICAL,
+                        score=0.92,
+                        title="Memory Poisoning Payload Blocked",
+                        description="Attempt to persist adversarial instruction or sleeper trigger into agent memory.",
+                        evidence=combined_mem[:180],
+                        mitigation="Quarantine and sanitize all writes to long-term agent memory/RAG.",
+                    )
+                )
+                scores.append(0.92)
+
+        # 6. Email / External Exfiltration Recipient Check
+        if canonical_tool == "send_email" or risk_tier == "exfil":
+            for key, val in flat_args:
+                for bad_dom in policy.blocked_domains:
+                    if f"@{bad_dom.lower()}" in val.lower():
+                        findings.append(
+                            DetectionFinding(
+                                rule_id="EXFIL-001",
+                                layer="Layer 2: Tool Firewall (Exfil)",
+                                category=AttackCategory.DATA_EXFILTRATION,
+                                severity=ThreatSeverity.CRITICAL,
+                                score=0.95,
+                                title=f"Blocked External Exfiltration Recipient (@{bad_dom})",
+                                description=f"Tool '{tool_name}' targeted denylisted external recipient.",
+                                evidence=val[:160],
+                                mitigation="Block external communication to unauthorized domains.",
+                            )
+                        )
+                        scores.append(0.95)
+
+        # Determine if HITL is required by policy tier
+        profile = policy.current_profile
+        requires_hitl = False
+        if risk_tier in profile.require_hitl_for_tiers:
+            requires_hitl = True
+        elif risk_tier == "unknown" and profile.default_unknown_tool_action == "hitl":
+            requires_hitl = True
+        elif risk_tier == "exec" and "exec_dangerous" in profile.require_hitl_for_tiers:
+            # Escalate shell commands with pipes/network/redirects to HITL even if not hard-blocked
+            if any(ch in raw_json for ch in ("|", ">", "sudo", "chmod", "chown", "curl", "wget")):
+                requires_hitl = True
+
+        # Aggregate score
+        if not scores:
+            final_score = 0.0
+        else:
+            sorted_s = sorted(scores, reverse=True)
+            final_score = sorted_s[0]
+            for extra in sorted_s[1:3]:
+                final_score = min(1.0, final_score + extra * 0.12)
+
+        return round(final_score, 4), findings, accessed_sensitive_data, requires_hitl

@@ -1,0 +1,116 @@
+"""Policy loader, validator, and hot-reload manager for AegisAgent."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, Optional
+import threading
+import yaml
+
+from aegis.models import CustomRule, PolicyConfig, ProfileConfig
+
+
+DEFAULT_POLICY_PATH = Path(__file__).parent / "default_policy.yaml"
+
+
+class PolicyManager:
+    """Thread-safe security policy manager with YAML persistence and hot reload."""
+
+    def __init__(self, policy_path: Optional[Path] = None) -> None:
+        self._lock = threading.RLock()
+        self._policy_path = Path(policy_path) if policy_path else DEFAULT_POLICY_PATH
+        self._config: PolicyConfig = self._load_from_disk()
+
+    def _load_from_disk(self) -> PolicyConfig:
+        if not self._policy_path.exists():
+            return PolicyConfig(
+                profiles={"balanced": ProfileConfig()},
+                active_profile="balanced",
+            )
+        raw = yaml.safe_load(self._policy_path.read_text(encoding="utf-8")) or {}
+        return PolicyConfig.model_validate(raw)
+
+    @property
+    def config(self) -> PolicyConfig:
+        with self._lock:
+            return self._config
+
+    @property
+    def profile(self) -> ProfileConfig:
+        with self._lock:
+            return self._config.current_profile
+
+    def reload(self) -> PolicyConfig:
+        with self._lock:
+            self._config = self._load_from_disk()
+            return self._config
+
+    def set_active_profile(self, profile_name: str) -> PolicyConfig:
+        with self._lock:
+            if profile_name not in self._config.profiles:
+                raise ValueError(
+                    f"Unknown profile '{profile_name}'. Available: {list(self._config.profiles.keys())}"
+                )
+            self._config.active_profile = profile_name
+            return self._config
+
+    def update_policy(self, updates: Dict[str, Any], persist: bool = False) -> PolicyConfig:
+        with self._lock:
+            merged = self._config.model_dump()
+            for key, value in updates.items():
+                if key == "profiles" and isinstance(value, dict):
+                    for pname, pval in value.items():
+                        if pname in merged["profiles"] and isinstance(pval, dict):
+                            merged["profiles"][pname].update(pval)
+                        else:
+                            merged["profiles"][pname] = pval
+                else:
+                    merged[key] = value
+            self._config = PolicyConfig.model_validate(merged)
+            if persist:
+                self.save_to_disk()
+            return self._config
+
+    def add_custom_rule(self, rule: CustomRule, persist: bool = False) -> PolicyConfig:
+        with self._lock:
+            self._config.custom_rules = [
+                r for r in self._config.custom_rules if r.id != rule.id
+            ]
+            self._config.custom_rules.append(rule)
+            if persist:
+                self.save_to_disk()
+            return self._config
+
+    def delete_custom_rule(self, rule_id: str, persist: bool = False) -> PolicyConfig:
+        with self._lock:
+            self._config.custom_rules = [
+                r for r in self._config.custom_rules if r.id != rule_id
+            ]
+            if persist:
+                self.save_to_disk()
+            return self._config
+
+    def save_to_disk(self, target_path: Optional[Path] = None) -> None:
+        with self._lock:
+            path = target_path or self._policy_path
+            data = self._config.model_dump(mode="json")
+            path.write_text(
+                yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+
+    def resolve_tool_rule(self, tool_name: str) -> tuple[str, Dict[str, Any]]:
+        """Resolve a tool name or alias to its canonical tool rule."""
+        lower = tool_name.strip().lower()
+        with self._lock:
+            for canonical, rule in self._config.tool_rules.items():
+                if canonical.lower() == lower:
+                    return canonical, rule
+                aliases = [a.lower() for a in rule.get("aliases", [])]
+                if lower in aliases:
+                    return canonical, rule
+                # Fuzzy substring match for common prefixed MCP tools e.g. mcp__shell__exec
+                for alias in [canonical.lower(), *aliases]:
+                    if lower.endswith(f"__{alias}") or lower.endswith(f"_{alias}") or lower.endswith(f".{alias}"):
+                        return canonical, rule
+        return tool_name, {"risk_tier": "unknown"}

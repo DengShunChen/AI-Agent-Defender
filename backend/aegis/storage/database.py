@@ -1,0 +1,427 @@
+"""SQLite persistent telemetry store & real-time async event bus for AegisAgent."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+from aegis.models import (
+    ApprovalItem,
+    DetectionFinding,
+    SecurityEventRecord,
+    SessionState,
+    Verdict,
+    utc_now_iso,
+)
+
+
+class EventBus:
+    """In-memory async pub/sub hub for live SOC WebSocket event streaming."""
+
+    def __init__(self) -> None:
+        self._subscribers: Set[asyncio.Queue[Dict[str, Any]]] = set()
+
+    def subscribe(self) -> asyncio.Queue[Dict[str, Any]]:
+        q: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=256)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[Dict[str, Any]]) -> None:
+        self._subscribers.discard(q)
+
+    def publish(self, message: Dict[str, Any]) -> None:
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(message)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(message)
+                except Exception:
+                    pass
+
+
+class AegisStore:
+    """Thread-safe SQLite storage for events, sessions, HITL approvals, and MCP baselines."""
+
+    def __init__(self, db_path: str | Path = "aegis_data.db") -> None:
+        self._db_path = str(db_path)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS security_events (
+                    event_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    risk_score REAL NOT NULL,
+                    primary_category TEXT,
+                    summary TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    findings_json TEXT NOT NULL,
+                    latency_ms REAL NOT NULL,
+                    timestamp TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_events_ts ON security_events(timestamp DESC);
+                CREATE INDEX IF NOT EXISTS idx_events_verdict ON security_events(verdict);
+                CREATE INDEX IF NOT EXISTS idx_events_session ON security_events(session_id);
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    state_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS approvals (
+                    approval_id TEXT PRIMARY KEY,
+                    event_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    item_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
+
+                CREATE TABLE IF NOT EXISTS mcp_baselines (
+                    server_name TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    schema_hash TEXT NOT NULL,
+                    schema_json TEXT NOT NULL,
+                    registered_at TEXT NOT NULL,
+                    PRIMARY KEY (server_name, tool_name)
+                );
+                """
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # --- Security Events ---
+    def save_event(self, event: SecurityEventRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO security_events
+                (event_id, session_id, agent_id, event_type, verdict, risk_score,
+                 primary_category, summary, payload_json, findings_json, latency_ms, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.event_id,
+                    event.session_id,
+                    event.agent_id,
+                    event.event_type,
+                    event.verdict.value,
+                    event.risk_score,
+                    event.primary_category,
+                    event.summary,
+                    json.dumps(event.payload, ensure_ascii=False),
+                    json.dumps([f.model_dump(mode="json") for f in event.findings], ensure_ascii=False),
+                    event.latency_ms,
+                    event.timestamp,
+                ),
+            )
+            self._conn.commit()
+
+    def list_events(
+        self,
+        limit: int = 100,
+        verdict: Optional[str] = None,
+        event_type: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> List[SecurityEventRecord]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if verdict:
+            clauses.append("verdict = ?")
+            params.append(verdict)
+        if event_type:
+            clauses.append("event_type = ?")
+            params.append(event_type)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM security_events {where_sql} ORDER BY timestamp DESC LIMIT ?"
+        params.append(limit)
+
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+
+        results: List[SecurityEventRecord] = []
+        for r in rows:
+            results.append(
+                SecurityEventRecord(
+                    event_id=r["event_id"],
+                    session_id=r["session_id"],
+                    agent_id=r["agent_id"],
+                    event_type=r["event_type"],
+                    verdict=Verdict(r["verdict"]),
+                    risk_score=r["risk_score"],
+                    primary_category=r["primary_category"],
+                    summary=r["summary"],
+                    payload=json.loads(r["payload_json"]),
+                    findings=[DetectionFinding.model_validate(x) for x in json.loads(r["findings_json"])],
+                    latency_ms=r["latency_ms"],
+                    timestamp=r["timestamp"],
+                )
+            )
+        return results
+
+    def clear_events(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM security_events")
+            self._conn.execute("DELETE FROM sessions")
+            self._conn.execute("DELETE FROM approvals")
+            self._conn.commit()
+
+    def get_metrics(self) -> Dict[str, Any]:
+        with self._lock:
+            total = self._conn.execute("SELECT COUNT(*) FROM security_events").fetchone()[0]
+            by_verdict = {
+                r["verdict"]: r["cnt"]
+                for r in self._conn.execute(
+                    "SELECT verdict, COUNT(*) AS cnt FROM security_events GROUP BY verdict"
+                ).fetchall()
+            }
+            by_category = [
+                {"category": r["primary_category"] or "benign", "count": r["cnt"]}
+                for r in self._conn.execute(
+                    """
+                    SELECT primary_category, COUNT(*) AS cnt
+                    FROM security_events
+                    WHERE primary_category IS NOT NULL
+                    GROUP BY primary_category
+                    ORDER BY cnt DESC
+                    LIMIT 12
+                    """
+                ).fetchall()
+            ]
+            by_type = {
+                r["event_type"]: r["cnt"]
+                for r in self._conn.execute(
+                    "SELECT event_type, COUNT(*) AS cnt FROM security_events GROUP BY event_type"
+                ).fetchall()
+            }
+            avg_lat = (
+                self._conn.execute("SELECT COALESCE(AVG(latency_ms), 0.0) FROM security_events").fetchone()[0]
+            )
+            pending_approvals = self._conn.execute(
+                "SELECT COUNT(*) FROM approvals WHERE status = 'PENDING'"
+            ).fetchone()[0]
+            active_sessions = self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            mcp_baselines = self._conn.execute("SELECT COUNT(*) FROM mcp_baselines").fetchone()[0]
+
+            recent_timeline = [
+                {
+                    "event_id": r["event_id"],
+                    "timestamp": r["timestamp"],
+                    "risk_score": r["risk_score"],
+                    "verdict": r["verdict"],
+                    "event_type": r["event_type"],
+                }
+                for r in reversed(
+                    self._conn.execute(
+                        "SELECT event_id, timestamp, risk_score, verdict, event_type FROM security_events ORDER BY timestamp DESC LIMIT 30"
+                    ).fetchall()
+                )
+            ]
+
+        blocked = by_verdict.get("BLOCK", 0)
+        warned = by_verdict.get("WARN", 0) + by_verdict.get("SANITIZE", 0)
+        allowed = by_verdict.get("ALLOW", 0)
+        pending = by_verdict.get("PENDING_APPROVAL", 0)
+
+        return {
+            "total_inspections": total,
+            "blocked_count": blocked,
+            "warned_or_sanitized_count": warned,
+            "allowed_count": allowed,
+            "pending_approval_events": pending,
+            "pending_approvals_queue": pending_approvals,
+            "block_rate_pct": round((blocked / total) * 100, 1) if total > 0 else 0.0,
+            "avg_latency_ms": round(float(avg_lat), 2),
+            "active_sessions": active_sessions,
+            "mcp_registered_tools": mcp_baselines,
+            "by_verdict": by_verdict,
+            "by_type": by_type,
+            "by_category": by_category,
+            "recent_timeline": recent_timeline,
+        }
+
+    # --- Sessions ---
+    def get_or_create_session(self, session_id: str, agent_id: str = "default-agent") -> SessionState:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT state_json FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if row:
+                return SessionState.model_validate_json(row["state_json"])
+            state = SessionState(session_id=session_id, agent_id=agent_id)
+            self.save_session(state)
+            return state
+
+    def save_session(self, session: SessionState) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO sessions (session_id, agent_id, state_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    session.session_id,
+                    session.agent_id,
+                    session.model_dump_json(),
+                    session.updated_at,
+                ),
+            )
+            self._conn.commit()
+
+    def list_sessions(self, limit: int = 50) -> List[SessionState]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT state_json FROM sessions ORDER BY updated_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [SessionState.model_validate_json(r["state_json"]) for r in rows]
+
+    def reset_session(self, session_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # --- HITL Approvals ---
+    def save_approval(self, item: ApprovalItem) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO approvals
+                (approval_id, event_id, session_id, agent_id, tool_name, status, item_json, created_at, resolved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item.approval_id,
+                    item.event_id,
+                    item.session_id,
+                    item.agent_id,
+                    item.tool_name,
+                    item.status,
+                    item.model_dump_json(),
+                    item.created_at,
+                    item.resolved_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_approval(self, approval_id: str) -> Optional[ApprovalItem]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT item_json FROM approvals WHERE approval_id = ?", (approval_id,)
+            ).fetchone()
+        return ApprovalItem.model_validate_json(row["item_json"]) if row else None
+
+    def list_approvals(self, status: Optional[str] = None, limit: int = 50) -> List[ApprovalItem]:
+        with self._lock:
+            if status:
+                rows = self._conn.execute(
+                    "SELECT item_json FROM approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT item_json FROM approvals ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [ApprovalItem.model_validate_json(r["item_json"]) for r in rows]
+
+    def resolve_approval(
+        self, approval_id: str, decision: str, reviewer_note: Optional[str] = None
+    ) -> Optional[ApprovalItem]:
+        item = self.get_approval(approval_id)
+        if not item:
+            return None
+        item.status = decision
+        item.reviewer_note = reviewer_note
+        item.resolved_at = utc_now_iso()
+        self.save_approval(item)
+        return item
+
+    # --- MCP Baselines ---
+    def get_mcp_baseline(self, server_name: str, tool_name: str) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT schema_hash FROM mcp_baselines WHERE server_name = ? AND tool_name = ?",
+                (server_name, tool_name),
+            ).fetchone()
+        return str(row["schema_hash"]) if row else None
+
+    def save_mcp_baseline(
+        self, server_name: str, tool_name: str, schema_hash: str, schema_dict: Dict[str, Any]
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO mcp_baselines
+                (server_name, tool_name, schema_hash, schema_json, registered_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    server_name,
+                    tool_name,
+                    schema_hash,
+                    json.dumps(schema_dict, ensure_ascii=False),
+                    utc_now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_mcp_baselines(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT server_name, tool_name, schema_hash, schema_json, registered_at "
+                "FROM mcp_baselines ORDER BY server_name, tool_name"
+            ).fetchall()
+        return [
+            {
+                "server_name": r["server_name"],
+                "tool_name": r["tool_name"],
+                "schema_hash": r["schema_hash"],
+                "schema": json.loads(r["schema_json"]),
+                "registered_at": r["registered_at"],
+            }
+            for r in rows
+        ]
+
+    def delete_mcp_baseline(self, server_name: str, tool_name: Optional[str] = None) -> int:
+        with self._lock:
+            if tool_name:
+                cur = self._conn.execute(
+                    "DELETE FROM mcp_baselines WHERE server_name = ? AND tool_name = ?",
+                    (server_name, tool_name),
+                )
+            else:
+                cur = self._conn.execute(
+                    "DELETE FROM mcp_baselines WHERE server_name = ?",
+                    (server_name,),
+                )
+            self._conn.commit()
+            return cur.rowcount

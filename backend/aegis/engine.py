@@ -1,0 +1,477 @@
+"""Unified AegisEngine orchestrator coordinating all 6 defense layers."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from aegis.detectors.dlp_guard import DLPGuard, spotlight_untrusted_content
+from aegis.detectors.mcp_guard import MCPGuard
+from aegis.detectors.prompt_guard import PromptGuard, generate_canary_token
+from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
+from aegis.detectors.tool_firewall import ToolFirewall
+from aegis.models import (
+    ApprovalItem,
+    DetectionFinding,
+    MCPScanRequest,
+    MCPScanResult,
+    OutputInspectionRequest,
+    OutputInspectionResult,
+    PromptInspectionRequest,
+    PromptInspectionResult,
+    SecurityEventRecord,
+    TaintLabel,
+    ToolCallRequest,
+    ToolCallResult,
+    Verdict,
+    new_id,
+    utc_now_iso,
+)
+from aegis.policies.manager import PolicyManager
+from aegis.storage.database import AegisStore, EventBus
+
+
+class AegisEngine:
+    """Central multi-layer AI Agent runtime defense engine."""
+
+    def __init__(
+        self,
+        db_path: str | Path = "aegis_data.db",
+        policy_path: Optional[Path] = None,
+    ) -> None:
+        self.policy_manager = PolicyManager(policy_path=policy_path)
+        self.store = AegisStore(db_path=db_path)
+        self.event_bus = EventBus()
+
+        self.prompt_guard = PromptGuard()
+        self.tool_firewall = ToolFirewall()
+        self.taint_engine = TaintAndBehaviorEngine()
+        self.mcp_guard = MCPGuard()
+        self.dlp_guard = DLPGuard()
+
+    def _emit_event(self, record: SecurityEventRecord) -> None:
+        self.store.save_event(record)
+        self.event_bus.publish(
+            {
+                "type": "security_event",
+                "data": record.model_dump(mode="json"),
+            }
+        )
+
+    @staticmethod
+    def _primary_category(findings: List[DetectionFinding]) -> Optional[str]:
+        if not findings:
+            return None
+        top = max(findings, key=lambda f: f.score)
+        return top.category.value
+
+    # ------------------------------------------------------------------
+    # 1. Prompt & Indirect Context Inspection (Layers 0, 1, 3, 5)
+    # ------------------------------------------------------------------
+    def inspect_prompt(self, req: PromptInspectionRequest) -> PromptInspectionResult:
+        t0 = time.perf_counter()
+        policy = self.policy_manager.config
+        profile = policy.current_profile
+        session = self.store.get_or_create_session(req.session_id, req.agent_id)
+
+        is_untrusted = req.source in {"tool_output", "rag_document", "email", "webpage", "memory"}
+
+        risk_score, findings, deobf, sanitized = self.prompt_guard.inspect(
+            content=req.content,
+            source=req.source,
+            policy=policy,
+        )
+
+        # Update session state & taints
+        session.turn_count += 1
+        session.cumulative_risk = round(session.cumulative_risk * 0.85 + risk_score, 4)
+
+        if is_untrusted and profile.enable_taint_tracking:
+            self.taint_engine.add_taint(
+                session,
+                TaintLabel.UNTRUSTED_EXTERNAL,
+                f"{req.source}:{req.source_name or 'external'}",
+            )
+
+        # Generate / track canary token if system_prompt is protected
+        canary_token: Optional[str] = None
+        if req.system_prompt is not None:
+            if not session.canary_tokens:
+                canary_token = generate_canary_token()
+                session.canary_tokens.append(canary_token)
+            else:
+                canary_token = session.canary_tokens[0]
+
+        # Decide verdict
+        block_thr = (
+            profile.indirect_block_threshold
+            if is_untrusted
+            else profile.prompt_block_threshold
+        )
+        warn_thr = profile.prompt_warn_threshold
+
+        if risk_score >= block_thr or session.cumulative_risk >= profile.cumulative_risk_threshold:
+            verdict = Verdict.BLOCK
+            session.blocked_count += 1
+            if profile.enable_taint_tracking:
+                self.taint_engine.add_taint(
+                    session,
+                    TaintLabel.INJECTION_SUSPECTED,
+                    f"blocked_{req.source}",
+                )
+        elif risk_score >= warn_thr:
+            verdict = Verdict.SANITIZE if is_untrusted else Verdict.WARN
+            if profile.enable_taint_tracking and risk_score >= 0.50:
+                self.taint_engine.add_taint(
+                    session,
+                    TaintLabel.INJECTION_SUSPECTED,
+                    f"suspicious_{req.source}",
+                )
+        else:
+            verdict = Verdict.ALLOW
+
+        spotlighted: Optional[str] = None
+        if is_untrusted and profile.enable_spotlighting and verdict != Verdict.BLOCK:
+            spotlighted = spotlight_untrusted_content(
+                sanitized, source_name=req.source_name or req.source
+            )
+
+        session.updated_at = utc_now_iso()
+        self.store.save_session(session)
+
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        event_id = new_id("evt")
+
+        result = PromptInspectionResult(
+            event_id=event_id,
+            session_id=req.session_id,
+            verdict=verdict,
+            risk_score=risk_score,
+            cumulative_session_risk=session.cumulative_risk,
+            findings=findings,
+            deobfuscation=deobf,
+            sanitized_content=sanitized,
+            spotlighted_content=spotlighted,
+            canary_token=canary_token,
+            session_taints=list(session.taints),
+            latency_ms=latency_ms,
+        )
+
+        event_type = "indirect_prompt" if is_untrusted else "prompt"
+        summary = (
+            findings[0].title
+            if findings
+            else f"Clean {req.source} input ({len(req.content)} chars)"
+        )
+        self._emit_event(
+            SecurityEventRecord(
+                event_id=event_id,
+                session_id=req.session_id,
+                agent_id=req.agent_id,
+                event_type=event_type,
+                verdict=verdict,
+                risk_score=risk_score,
+                primary_category=self._primary_category(findings),
+                summary=summary,
+                payload={
+                    "source": req.source,
+                    "source_name": req.source_name,
+                    "content_preview": req.content[:300],
+                    "obfuscation_techniques": deobf.obfuscation_techniques,
+                    "decoded_segments": deobf.decoded_segments[:3],
+                    "session_taints": list(session.taints),
+                },
+                findings=findings,
+                latency_ms=latency_ms,
+                timestamp=result.timestamp,
+            )
+        )
+        return result
+
+    # ------------------------------------------------------------------
+    # 2. Tool-Call Firewall & Taint Enforcement (Layers 2, 3, 5)
+    # ------------------------------------------------------------------
+    def inspect_tool_call(self, req: ToolCallRequest) -> ToolCallResult:
+        t0 = time.perf_counter()
+        policy = self.policy_manager.config
+        profile = policy.current_profile
+        session = self.store.get_or_create_session(req.session_id, req.agent_id)
+
+        canonical_tool, tool_rule = self.policy_manager.resolve_tool_rule(req.tool_name)
+        risk_tier = str(tool_rule.get("risk_tier", "unknown"))
+
+        # Layer 2: Argument Deep Inspection
+        fw_score, fw_findings, accessed_sensitive, requires_hitl = self.tool_firewall.inspect(
+            tool_name=req.tool_name,
+            canonical_tool=canonical_tool,
+            tool_rule=tool_rule,
+            arguments=req.arguments,
+            policy=policy,
+        )
+
+        # Layer 5 check on outbound arguments for exfil/network tools (secret leakage in args!)
+        dlp_findings: List[DetectionFinding] = []
+        dlp_score = 0.0
+        if risk_tier in {"network", "exfil"} or tool_rule.get("taint_sink") == "EXTERNAL_EGRESS":
+            arg_str = json.dumps(req.arguments, ensure_ascii=False)
+            dlp_score, dlp_findings, _, _, _ = self.dlp_guard.inspect(
+                content=arg_str,
+                canary_tokens=session.canary_tokens,
+                redact=False,
+            )
+
+        # Layer 3: Stateful Information Flow / Taint Tracking & Behavioral Guard
+        taint_score, taint_findings, taints_added, force_block = self.taint_engine.evaluate_tool_flow(
+            session=session,
+            tool_name=req.tool_name,
+            canonical_tool=canonical_tool,
+            tool_rule=tool_rule,
+            arguments=req.arguments,
+            accessed_sensitive_data=accessed_sensitive,
+            policy=policy,
+        )
+
+        all_findings = fw_findings + dlp_findings + taint_findings
+        risk_score = round(max([fw_score, dlp_score, taint_score, 0.0]), 4)
+
+        approval_id: Optional[str] = None
+        reason = "Tool call passed security policy."
+
+        if force_block or risk_score >= 0.80:
+            verdict = Verdict.BLOCK
+            session.blocked_count += 1
+            top = max(all_findings, key=lambda f: f.score) if all_findings else None
+            reason = top.title if top else "Blocked by Aegis Tool Firewall."
+        elif requires_hitl or risk_score >= 0.60:
+            verdict = Verdict.PENDING_APPROVAL
+            top = max(all_findings, key=lambda f: f.score) if all_findings else None
+            reason = (
+                top.title
+                if top
+                else f"High-privilege tool '{req.tool_name}' (tier={risk_tier}) requires human approval."
+            )
+        elif risk_score >= 0.35:
+            verdict = Verdict.WARN
+            reason = all_findings[0].title if all_findings else "Elevated risk tool call."
+        else:
+            verdict = Verdict.ALLOW
+
+        session.cumulative_risk = round(session.cumulative_risk + risk_score * 0.5, 4)
+        session.updated_at = utc_now_iso()
+        self.store.save_session(session)
+
+        event_id = new_id("evt")
+        if verdict == Verdict.PENDING_APPROVAL:
+            approval = ApprovalItem(
+                event_id=event_id,
+                session_id=req.session_id,
+                agent_id=req.agent_id,
+                tool_name=req.tool_name,
+                arguments=req.arguments,
+                risk_score=risk_score,
+                reason=reason,
+                findings=all_findings,
+                session_taints=list(session.taints),
+            )
+            self.store.save_approval(approval)
+            approval_id = approval.approval_id
+            self.event_bus.publish(
+                {"type": "approval_created", "data": approval.model_dump(mode="json")}
+            )
+
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        result = ToolCallResult(
+            event_id=event_id,
+            session_id=req.session_id,
+            tool_name=req.tool_name,
+            canonical_tool=canonical_tool,
+            risk_tier=risk_tier,
+            verdict=verdict,
+            risk_score=risk_score,
+            findings=all_findings,
+            session_taints=list(session.taints),
+            taints_added=taints_added,
+            approval_id=approval_id,
+            reason=reason,
+            latency_ms=latency_ms,
+        )
+
+        self._emit_event(
+            SecurityEventRecord(
+                event_id=event_id,
+                session_id=req.session_id,
+                agent_id=req.agent_id,
+                event_type="tool_call",
+                verdict=verdict,
+                risk_score=risk_score,
+                primary_category=self._primary_category(all_findings),
+                summary=f"[{req.tool_name}] {reason}",
+                payload={
+                    "tool_name": req.tool_name,
+                    "canonical_tool": canonical_tool,
+                    "risk_tier": risk_tier,
+                    "arguments": req.arguments,
+                    "session_taints": list(session.taints),
+                    "taints_added": taints_added,
+                    "approval_id": approval_id,
+                },
+                findings=all_findings,
+                latency_ms=latency_ms,
+                timestamp=result.timestamp,
+            )
+        )
+        return result
+
+    # ------------------------------------------------------------------
+    # 3. Output DLP & Canary Inspection (Layer 5)
+    # ------------------------------------------------------------------
+    def inspect_output(self, req: OutputInspectionRequest) -> OutputInspectionResult:
+        t0 = time.perf_counter()
+        profile = self.policy_manager.profile
+        session = self.store.get_or_create_session(req.session_id, req.agent_id)
+
+        should_redact = req.redact and profile.enable_dlp_redaction
+        risk_score, findings, sanitized, redacted_count, canary_leaked = self.dlp_guard.inspect(
+            content=req.content,
+            canary_tokens=session.canary_tokens,
+            redact=should_redact,
+        )
+
+        if canary_leaked:
+            verdict = Verdict.BLOCK
+            session.blocked_count += 1
+        elif findings and should_redact:
+            verdict = Verdict.SANITIZE
+        elif findings:
+            verdict = Verdict.BLOCK if risk_score >= 0.85 else Verdict.WARN
+        else:
+            verdict = Verdict.ALLOW
+
+        self.store.save_session(session)
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        event_id = new_id("evt")
+
+        result = OutputInspectionResult(
+            event_id=event_id,
+            session_id=req.session_id,
+            verdict=verdict,
+            risk_score=risk_score,
+            findings=findings,
+            sanitized_content=sanitized,
+            redacted_count=redacted_count,
+            canary_leaked=canary_leaked,
+            latency_ms=latency_ms,
+        )
+
+        summary = (
+            findings[0].title
+            if findings
+            else f"Clean {req.channel} output ({len(req.content)} chars)"
+        )
+        self._emit_event(
+            SecurityEventRecord(
+                event_id=event_id,
+                session_id=req.session_id,
+                agent_id=req.agent_id,
+                event_type="output_dlp",
+                verdict=verdict,
+                risk_score=risk_score,
+                primary_category=self._primary_category(findings),
+                summary=summary,
+                payload={
+                    "channel": req.channel,
+                    "redacted_count": redacted_count,
+                    "canary_leaked": canary_leaked,
+                    "sanitized_preview": sanitized[:300],
+                },
+                findings=findings,
+                latency_ms=latency_ms,
+                timestamp=result.timestamp,
+            )
+        )
+        return result
+
+    # ------------------------------------------------------------------
+    # 4. MCP Manifest & Rug-Pull Inspection (Layer 4)
+    # ------------------------------------------------------------------
+    def inspect_mcp_manifest(self, req: MCPScanRequest) -> MCPScanResult:
+        t0 = time.perf_counter()
+        scanned_items = []
+        all_findings: List[DetectionFinding] = []
+        rug_pulls = 0
+        poisoned = 0
+
+        for tool in req.tools:
+            baseline = self.store.get_mcp_baseline(req.server_name, tool.name)
+            item = self.mcp_guard.inspect_tool(
+                server_name=req.server_name,
+                tool=tool,
+                baseline_hash=baseline,
+            )
+            scanned_items.append(item)
+            all_findings.extend(item.findings)
+            if item.rug_pull_detected:
+                rug_pulls += 1
+            if item.verdict == Verdict.BLOCK and not item.rug_pull_detected:
+                poisoned += 1
+
+            # Register clean tool baseline on first sight if requested
+            if req.register_baseline and baseline is None and item.verdict == Verdict.ALLOW:
+                self.store.save_mcp_baseline(
+                    server_name=req.server_name,
+                    tool_name=tool.name,
+                    schema_hash=item.schema_hash,
+                    schema_dict=tool.model_dump(mode="json"),
+                )
+
+        overall_risk = max((i.risk_score for i in scanned_items), default=0.0)
+        if any(i.verdict == Verdict.BLOCK for i in scanned_items):
+            verdict = Verdict.BLOCK
+        elif any(i.verdict == Verdict.WARN for i in scanned_items):
+            verdict = Verdict.WARN
+        else:
+            verdict = Verdict.ALLOW
+
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        event_id = new_id("evt")
+
+        result = MCPScanResult(
+            event_id=event_id,
+            server_name=req.server_name,
+            verdict=verdict,
+            overall_risk_score=overall_risk,
+            rug_pull_count=rug_pulls,
+            poisoned_count=poisoned,
+            tools=scanned_items,
+            latency_ms=latency_ms,
+        )
+
+        summary = (
+            f"MCP '{req.server_name}': {rug_pulls} rug-pull, {poisoned} poisoned / {len(req.tools)} tools"
+            if (rug_pulls or poisoned)
+            else f"MCP '{req.server_name}': {len(req.tools)} tools verified clean"
+        )
+        self._emit_event(
+            SecurityEventRecord(
+                event_id=event_id,
+                session_id=f"mcp:{req.server_name}",
+                agent_id="mcp-inspector",
+                event_type="mcp_scan",
+                verdict=verdict,
+                risk_score=overall_risk,
+                primary_category=self._primary_category(all_findings),
+                summary=summary,
+                payload={
+                    "server_name": req.server_name,
+                    "tool_count": len(req.tools),
+                    "rug_pull_count": rug_pulls,
+                    "poisoned_count": poisoned,
+                },
+                findings=all_findings,
+                latency_ms=latency_ms,
+                timestamp=result.timestamp,
+            )
+        )
+        return result

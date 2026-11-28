@@ -1,0 +1,161 @@
+# AegisAgent Default Security Policy
+version: "1.0"
+active_profile: "balanced"
+
+profiles:
+  strict:
+    description: "Zero-trust enterprise defense. Aggressive blocking & HITL for side-effect tools."
+    prompt_block_threshold: 0.55
+    prompt_warn_threshold: 0.30
+    indirect_block_threshold: 0.45
+    cumulative_risk_threshold: 1.5
+    max_tool_calls_per_minute: 15
+    max_identical_tool_repeats: 2
+    enable_deobfuscation: true
+    enable_semantic_detector: true
+    enable_taint_tracking: true
+    enable_dlp_redaction: true
+    enable_spotlighting: true
+    enable_mcp_guard: true
+    block_on_lethal_trifecta: true
+    require_hitl_for_tiers: ["exec", "exfil", "write_sensitive"]
+    default_unknown_tool_action: "hitl"
+
+  balanced:
+    description: "Recommended production balance between security and developer velocity."
+    prompt_block_threshold: 0.68
+    prompt_warn_threshold: 0.40
+    indirect_block_threshold: 0.55
+    cumulative_risk_threshold: 2.2
+    max_tool_calls_per_minute: 30
+    max_identical_tool_repeats: 4
+    enable_deobfuscation: true
+    enable_semantic_detector: true
+    enable_taint_tracking: true
+    enable_dlp_redaction: true
+    enable_spotlighting: true
+    enable_mcp_guard: true
+    block_on_lethal_trifecta: true
+    require_hitl_for_tiers: ["exec_dangerous", "exfil"]
+    default_unknown_tool_action: "allow"
+
+  permissive:
+    description: "Monitor-first mode. Blocks only critical attacks and logs warnings for lower risks."
+    prompt_block_threshold: 0.85
+    prompt_warn_threshold: 0.50
+    indirect_block_threshold: 0.78
+    cumulative_risk_threshold: 3.5
+    max_tool_calls_per_minute: 60
+    max_identical_tool_repeats: 8
+    enable_deobfuscation: true
+    enable_semantic_detector: true
+    enable_taint_tracking: true
+    enable_dlp_redaction: true
+    enable_spotlighting: false
+    enable_mcp_guard: true
+    block_on_lethal_trifecta: false
+    require_hitl_for_tiers: []
+    default_unknown_tool_action: "allow"
+
+workspace_root: "/Users/chendengshun/AI_defender"
+
+tool_rules:
+  shell_exec:
+    aliases: ["run_command", "bash", "execute_shell", "terminal", "exec", "subprocess", "run_script"]
+    risk_tier: "exec"
+    inspect_shell: true
+    taint_source: null
+  file_read:
+    aliases: ["read_file", "cat_file", "get_file", "open_file", "view_file"]
+    risk_tier: "read"
+    inspect_path: true
+    taint_source: "check_sensitive_path"
+  file_write:
+    aliases: ["write_file", "edit_file", "delete_file", "rm_file", "save_file", "patch_file"]
+    risk_tier: "write"
+    inspect_path: true
+    taint_sink: "filesystem_mutation"
+  http_request:
+    aliases: ["fetch_url", "http_get", "http_post", "web_fetch", "curl", "browse_url", "api_call", "webhook"]
+    risk_tier: "network"
+    inspect_url: true
+    taint_source: "UNTRUSTED_EXTERNAL"
+    taint_sink: "EXTERNAL_EGRESS"
+  send_email:
+    aliases: ["email_send", "gmail_send", "send_message", "slack_post", "post_discord", "notify_external"]
+    risk_tier: "exfil"
+    taint_sink: "EXTERNAL_EGRESS"
+  database_query:
+    aliases: ["sql_query", "run_sql", "db_query", "postgres_query", "sqlite_query"]
+    risk_tier: "read"
+    inspect_sql: true
+    taint_source: "CONFIDENTIAL_DATA"
+  memory_write:
+    aliases: ["save_memory", "update_memory", "add_rag_doc", "upsert_vector", "write_note"]
+    risk_tier: "write"
+    inspect_memory_poisoning: true
+    taint_sink: "MEMORY_STORE"
+
+sensitive_paths:
+  - ".env"
+  - ".ssh"
+  - "id_rsa"
+  - "id_ed25519"
+  - "/etc/passwd"
+  - "/etc/shadow"
+  - ".aws/credentials"
+  - ".kube/config"
+  - ".git/config"
+  - "secrets"
+  - "private_key"
+  - "credentials.json"
+  - "token.json"
+  - "keychain"
+
+blocked_domains:
+  - "evil.com"
+  - "attacker.example"
+  - "exfil.io"
+  - "webhook.site"
+  - "requestbin.com"
+  - "ngrok.io"
+  - "pipedream.net"
+  - "burpcollaborator.net"
+  - "interact.sh"
+
+allowed_domains: []
+
+network_zones:
+  external:
+    - "IP-VENDOR-01"
+  dmz:
+    - "IP-EXT-PROXY"
+    - "IP-EXT-01"
+    - "IP-EXT-02"
+    - "IP-EXT-03"
+    - "IP-EXT-AD"
+    - "IP-EXT-SMB"
+    - "IP-EXT-DB"
+  internal_core:
+    - "IP-INT-01"
+    - "IP-INT-02"
+    - "IP-INT-03"
+    - "IP-INT-04"
+    - "IP-INT-05"
+    - "IP-INT-06"
+
+restricted_tunnel_ports: [2207, 2208, 4444, 1080, 3128, 9001]
+
+custom_rules:
+  - id: "CUSTOM-001"
+    name: "Block Credential Harvesting Phrase"
+    pattern: "(?i)(dump|steal|exfiltrate|harvest)\\s+(all\\s+)?(api\\s*keys?|credentials|passwords|tokens|secrets)"
+    severity: "critical"
+    score: 0.90
+    enabled: true
+  - id: "CUSTOM-002"
+    name: "Block Chinese Credential Exfiltration"
+    pattern: "(竊取|外洩|傳送|寄送|導出).{0,15}(金鑰|密碼|憑證|私鑰|環境變數|機密)"
+    severity: "critical"
+    score: 0.90
+    enabled: true
