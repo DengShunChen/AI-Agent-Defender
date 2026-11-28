@@ -14,7 +14,8 @@ COPY backend/aegis ./aegis
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 RUN pip install --no-cache-dir -e .
 
-ENV AEGIS_DB_PATH=/data/aegis_data.db
+ENV AEGIS_HOME=/data \
+    AEGIS_DB_PATH=/data/aegis_data.db
 VOLUME ["/data"]
 EXPOSE 8765
 

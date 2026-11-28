@@ -10,9 +10,8 @@ cd "$ROOT_DIR/backend"
 
 echo ""
 echo "🚀 Starting AegisAgent Security Gateway & SOC Console..."
-echo "   SOC Dashboard & API : http://127.0.0.1:8765"
+echo "   SOC 主控台網址（含一次性管理 Token）會在下方顯示，請勿貼給任何 AI Agent。"
 echo "   OpenAI Proxy URL    : http://127.0.0.1:8765/proxy/v1"
-echo "   Swagger API Docs    : http://127.0.0.1:8765/docs"
 echo ""
 
 exec .venv/bin/aegis serve --host 127.0.0.1 --port 8765

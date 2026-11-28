@@ -15,6 +15,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from aegis.engine import AegisEngine
+from aegis.paths import default_db_path
 from aegis.models import (
     MCPScanRequest,
     MCPToolDefinition,
@@ -51,19 +52,37 @@ def main() -> None:
 @main.command()
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", default=8765, show_default=True, type=int)
-@click.option("--reload", is_flag=True, default=False)
-def serve(host: str, port: int, reload: bool) -> None:
+def serve(host: str, port: int) -> None:
     """Start the AegisAgent Security Gateway, Reverse Proxy, and SOC Web Console."""
+    from aegis.api import create_app
+    from aegis.security import generate_admin_token
+
+    # The admin token lives only in this process's memory: never in env vars (readable via
+    # `ps eww`) or on disk, so a red-team agent on the same host cannot simply read it.
+    # AEGIS_ADMIN_TOKEN_FILE may point to a 0600 file for unattended/container use.
+    token = None
+    token_file = os.environ.get("AEGIS_ADMIN_TOKEN_FILE", "").strip()
+    if token_file:
+        try:
+            token = Path(token_file).expanduser().read_text(encoding="utf-8").strip() or None
+        except OSError as exc:
+            console.print(f"[bold red]Cannot read AEGIS_ADMIN_TOKEN_FILE: {exc}[/bold red]")
+            sys.exit(1)
+    token = token or generate_admin_token()
+
+    app = create_app(admin_token=token, start_services=True)
+    shown_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     console.print(
         Panel.fit(
             f"[bold cyan]AegisAgent Security Gateway[/bold cyan]\n"
-            f"SOC Console & API : [green]http://{host}:{port}[/green]\n"
-            f"OpenAI Proxy URL  : [yellow]http://{host}:{port}/proxy/v1[/yellow]\n"
-            f"API Docs          : [blue]http://{host}:{port}/docs[/blue]",
+            f"SOC Console (admin) : [green]http://{shown_host}:{port}/#token={token}[/green]\n"
+            f"OpenAI Proxy URL    : [yellow]http://{shown_host}:{port}/proxy/v1[/yellow]\n"
+            f"Admin token         : [bold]{token}[/bold]\n"
+            f"[dim]The token is valid until this server stops. Do not paste it into an AI agent.[/dim]",
             title="AegisAgent v1.0.0",
         )
     )
-    uvicorn.run("aegis.api:app", host=host, port=port, reload=reload)
+    uvicorn.run(app, host=host, port=port)
 
 
 @main.command("scan-prompt")
@@ -244,7 +263,7 @@ def killchain(profile: str) -> None:
 @click.option("--save-report", type=click.Path(path_type=Path), default=None, help="Save JSON compliance report to path.")
 def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None) -> None:
     """Run automated ISO/IEC 27001:2022 Annex A environment security compliance check."""
-    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    engine = AegisEngine(db_path=default_db_path())
     report = run_iso27001_audit(engine, trigger=trigger, auto_fix=fix, record_event=False)
 
     if save_report is not None:
@@ -303,6 +322,9 @@ HOOK_TOOL_MAP = {
     "write": "write_file",
     "edit": "write_file",
     "multiedit": "write_file",
+    "notebookedit": "write_file",
+    "grep": "read_file",
+    "glob": "read_file",
     "webfetch": "fetch_url",
     "web_fetch": "fetch_url",
 }
@@ -316,13 +338,25 @@ def hook_guard(profile: str) -> None:
     Reads tool invocation JSON from stdin. Exits 0 to ALLOW, or exits 2 with
     a structured block message to physically stop the AI Agent from executing.
     """
+    # Fail closed: an unparsable or failing inspection must not silently allow the call.
+    # Set AEGIS_HOOK_FAIL_OPEN=1 in the hook's environment to opt out.
+    fail_open = os.environ.get("AEGIS_HOOK_FAIL_OPEN", "").strip() == "1"
+
+    def _fail(reason: str) -> None:
+        if fail_open:
+            sys.exit(0)
+        sys.stderr.write(json.dumps({"decision": "block", "reason": f"[AegisAgent FAIL-CLOSED] {reason}"}) + "\n")
+        sys.exit(2)
+
     raw = sys.stdin.read().strip()
     if not raw:
-        sys.exit(0)
+        _fail("empty hook payload")
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        sys.exit(0)
+        _fail("malformed hook payload")
+    if not isinstance(payload, dict):
+        _fail("unexpected hook payload type")
 
     raw_tool = str(payload.get("tool_name") or payload.get("tool") or "unknown")
     mapped_tool = HOOK_TOOL_MAP.get(raw_tool.lower(), raw_tool)
@@ -331,16 +365,19 @@ def hook_guard(profile: str) -> None:
         tool_input = {"value": tool_input}
     session_id = str(payload.get("session_id") or "local-coding-agent")
 
-    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
-    engine.policy_manager.set_active_profile(profile)
-    res = engine.inspect_tool_call(
-        ToolCallRequest(
-            session_id=session_id,
-            agent_id="coding-agent-hook",
-            tool_name=mapped_tool,
-            arguments=tool_input,
+    try:
+        engine = AegisEngine(db_path=default_db_path())
+        engine.policy_manager.set_active_profile(profile)
+        res = engine.inspect_tool_call(
+            ToolCallRequest(
+                session_id=session_id,
+                agent_id="coding-agent-hook",
+                tool_name=mapped_tool,
+                arguments=tool_input,
+            )
         )
-    )
+    except Exception as exc:  # noqa: BLE001 - any engine failure must fail closed
+        _fail(f"inspection error: {type(exc).__name__}: {exc}")
 
     if res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}:
         msg = {
@@ -360,7 +397,7 @@ def hook_guard(profile: str) -> None:
 def exec_guard(profile: str, command: tuple[str, ...]) -> None:
     """Inspect a shell command through AegisAgent before executing it on the host OS."""
     cmd_str = " ".join(command)
-    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    engine = AegisEngine(db_path=default_db_path())
     engine.policy_manager.set_active_profile(profile)
     res = engine.inspect_tool_call(
         ToolCallRequest(
@@ -385,7 +422,7 @@ def exec_guard(profile: str, command: tuple[str, ...]) -> None:
 @click.option("--once", is_flag=True, default=False, help="Run a single Host EDR scan and exit.")
 def watch_host(interval: float, enforce: bool, once: bool) -> None:
     """Run real-time Host OS EDR Sentinel (processes, tunnel ports 2207/2208, SSH FIM)."""
-    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    engine = AegisEngine(db_path=default_db_path())
     edr = HostEDRSentinel(engine=engine, interval_seconds=interval, mode="enforce" if enforce else "monitor")
     if once:
         status = edr.scan_once()
@@ -417,13 +454,13 @@ def watch_host(interval: float, enforce: bool, once: bool) -> None:
 @click.option("--deploy-honeypot", is_flag=True, default=False, help="Deploy Honeytoken canary decoys before patrolling.")
 def patrol(watch: bool, interval: float, auto_contain: bool, deploy_honeypot: bool) -> None:
     """Blue-Team Active Patrol: hunt Red-Team AI tools, SSH/443 tunnels, persistence backdoors & honeytoken trips."""
-    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    engine = AegisEngine(db_path=default_db_path())
     edr = HostEDRSentinel(engine=engine)
     bt = BlueTeamPatrol(engine=engine, edr=edr, interval_seconds=interval, auto_contain=auto_contain)
 
     if deploy_honeypot:
         deployed = bt.deploy_honeytokens()
-        console.print(f"[bold cyan]Armed {len(deployed)} Blue-Team Honeytoken traps in aegis_honeypot/[/bold cyan]")
+        console.print(f"[bold cyan]Armed {len(deployed)} deception lures[/bold cyan]")
 
     def _print_report(rep: dict) -> None:
         posture = rep["posture"]
@@ -467,13 +504,14 @@ def patrol(watch: bool, interval: float, auto_contain: bool, deploy_honeypot: bo
 
 
 @main.command("honeypot-deploy")
-def honeypot_deploy() -> None:
-    """Deploy armed Blue-Team Canary Honeytoken traps to catch Red-Team AI Agents."""
-    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+@click.option("--dir", "target_dir", default=None, help="Directory for lure files (default ~/.config/prod-deploy).")
+def honeypot_deploy(target_dir: str | None) -> None:
+    """Deploy LLM-targeted deception lures + honeytokens to catch Red-Team AI Agents."""
+    engine = AegisEngine(db_path=default_db_path())
     edr = HostEDRSentinel(engine=engine)
     bt = BlueTeamPatrol(engine=engine, edr=edr)
-    deployed = bt.deploy_honeytokens()
-    table = Table(title="Armed Blue-Team Deception Honeytokens")
+    deployed = bt.deploy_honeytokens(target_dir)
+    table = Table(title="Armed Blue-Team Deception Lures")
     table.add_column("ID", style="cyan")
     table.add_column("Label")
     table.add_column("Decoy Path")

@@ -4,6 +4,7 @@ import type {
   BlueTeamPatrolReport,
   BlueTeamStatus,
   CustomRule,
+  DeceptionStatus,
   HookSnippetResponse,
   HostEdrStatus,
   IsoAuditReport,
@@ -16,11 +17,58 @@ import type {
   SessionState,
 } from './types';
 
+// ---------------------------------------------------------------------------
+// Admin token: printed by `aegis serve` as http://127.0.0.1:8765/#token=...
+// Kept in sessionStorage only (per tab, gone when the tab closes); the URL
+// fragment is never sent to the server and is stripped right after reading.
+// ---------------------------------------------------------------------------
+const TOKEN_KEY = 'aegis_admin_token';
+export const AUTH_REQUIRED_EVENT = 'aegis-auth-required';
+
+function safeGet(): string | null {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+let memoryToken: string | null = safeGet();
+
+(function captureTokenFromHash() {
+  const m = window.location.hash.match(/(?:^#|&)token=([^&]+)/);
+  if (!m) return;
+  setToken(decodeURIComponent(m[1]));
+  history.replaceState(null, '', window.location.pathname + window.location.search);
+})();
+
+export function getToken(): string | null {
+  return memoryToken;
+}
+
+export function setToken(token: string | null): void {
+  memoryToken = token;
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // storage unavailable: keep the in-memory copy only
+  }
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const token = getToken();
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
     ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'X-Aegis-Token': token } : {}),
+      ...(options?.headers || {}),
+    },
   });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+  }
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`API ${res.status}: ${text}`);
@@ -107,6 +155,14 @@ export const api = {
     request<BlueTeamPatrolReport>(`/api/blueteam/patrol?auto_contain=${autoContain}`, { method: 'POST' }),
   deployHoneytokens: () =>
     request<{ deployed_count: number }>('/api/blueteam/honeypot/deploy', { method: 'POST' }),
+  getDeceptionStatus: () => request<DeceptionStatus>('/api/deception/status'),
+  deployDeception: (targetDir?: string) =>
+    request<{ deployed_count: number; status: DeceptionStatus }>('/api/deception/deploy', {
+      method: 'POST',
+      body: JSON.stringify({ target_dir: targetDir || null }),
+    }),
+  startDeception: () => request<DeceptionStatus>('/api/deception/start', { method: 'POST' }),
+  stopDeception: () => request<DeceptionStatus>('/api/deception/stop', { method: 'POST' }),
   containIndicator: (payload: { indicator: string; kind: string; reason: string }) =>
     request<BlueTeamContainmentRecord>('/api/blueteam/contain', {
       method: 'POST',

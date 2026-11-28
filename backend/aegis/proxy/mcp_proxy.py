@@ -17,7 +17,7 @@ import json
 import subprocess
 import sys
 import threading
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import click
 
@@ -40,7 +40,7 @@ def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> Di
 
 
 class MCPStdioProxy:
-    def __init__(self, server_name: str, command: List[str], db_path: str = "aegis_data.db") -> None:
+    def __init__(self, server_name: str, command: List[str], db_path: Optional[str] = None) -> None:
         self.server_name = server_name
         self.command = command
         self.engine = AegisEngine(db_path=db_path)
@@ -186,7 +186,7 @@ class MCPStdioProxy:
 
 @click.command()
 @click.option("--server-name", default="wrapped-mcp", help="Logical name of the MCP server.")
-@click.option("--db-path", default="aegis_data.db", help="Path to AegisAgent SQLite DB.")
+@click.option("--db-path", default=None, help="Path to AegisAgent SQLite DB (default ~/.aegis/aegis_data.db).")
 @click.argument("command", nargs=-1, required=True)
 def main(server_name: str, db_path: str, command: tuple[str, ...]) -> None:
     """Wrap any stdio MCP server with AegisAgent real-time runtime defense."""

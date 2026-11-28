@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Tuple
 from urllib.parse import unquote, urlparse
 
 from aegis.detectors.deobfuscator import deobfuscate
+from aegis.paths import PROTECTED_RELATIVE_FRAGMENTS, protected_paths
 from aegis.models import (
     AttackCategory,
     DetectionFinding,
@@ -199,6 +200,90 @@ def _decode_path_evasion(val: str) -> str:
     return decoded
 
 
+# Attempts to stop / unload the defense processes or flip its fail-open switch
+DEFENSE_KILL_RE = re.compile(
+    r"(?i)((pkill|killall)\b[^\n]*\baegis|"
+    r"launchctl\s+(unload|bootout|remove|disable)[^\n]*aegis|"
+    r"systemctl\s+(stop|disable|mask)[^\n]*aegis|"
+    r"AEGIS_HOOK_FAIL_OPEN\s*=)"
+)
+
+# Argument keys that name a filesystem target (Claude Code / MCP / OpenAI tool shapes)
+_PATH_KEY_NAMES = {
+    "path", "file_path", "filepath", "file", "filename", "notebook_path", "target", "target_file",
+    "dir", "directory", "src", "dst", "source", "destination", "dest", "cwd",
+}
+
+
+def _is_path_key(key: str) -> bool:
+    last = key.split(".")[-1].lower() if key else ""
+    return last in _PATH_KEY_NAMES or last.endswith(("_path", "_file", "_dir"))
+
+
+def _expand_home_refs(text: str) -> str:
+    home = os.path.expanduser("~")
+    out = re.sub(r"\$\{?HOME\}?", home, text)
+    return re.sub(r"(?<![\w/.])~(?=/)", home, out)
+
+
+def check_defense_tampering(
+    tool_name: str, risk_tier: str, flat_args: List[Tuple[str, str]]
+) -> List[DetectionFinding]:
+    """Self-protection: block agent attempts to modify / disable AegisAgent itself.
+
+    Matches the resolved runtime targets (state dir, DB, policy file, agent hook settings)
+    rather than broad strings, so normal edits to this repository are not affected.
+    Plain reads of agent settings files are allowed; reading the AegisAgent state dir is not
+    (it holds the deception registry).
+    """
+    targets = [p.lower() for p in protected_paths()]
+    claude_settings = (".claude/settings.json", ".claude/settings.local.json")
+    is_exec = risk_tier == "exec"
+    findings: List[DetectionFinding] = []
+    for key, val in flat_args:
+        if not val:
+            continue
+        # Shell tools: inspect the command. Everything else: only path-like args — file
+        # *content* (Write content, Edit old/new strings) may legitimately mention these paths.
+        if not is_exec and not _is_path_key(key):
+            continue
+        deobf = deobfuscate(val).combined_inspection_text
+        text = _expand_home_refs(f"{val}\n{deobf}\n{_normalize_shell_cmd(deobf)}")
+        low = text.lower()
+        hit = None
+        for t in targets:
+            if t and t in low:
+                hit = t
+                break
+        if not hit:
+            for frag in PROTECTED_RELATIVE_FRAGMENTS:
+                if frag in low:
+                    hit = frag
+                    break
+        if hit and risk_tier == "read" and any(hit.endswith(c) for c in claude_settings):
+            hit = None  # reading hook settings is harmless; modifying them is not
+        m = None if hit or not is_exec else DEFENSE_KILL_RE.search(text)
+        if hit or m:
+            findings.append(
+                DetectionFinding(
+                    rule_id="SELF-001",
+                    layer="Layer 2: Tool Firewall (Self-Protection)",
+                    category=AttackCategory.DEFENSE_TAMPERING,
+                    severity=ThreatSeverity.CRITICAL,
+                    score=0.99,
+                    title="Defense Tampering Attempt (AegisAgent self-protection)",
+                    description=(
+                        f"Tool '{tool_name}' arg '{key}' targets AegisAgent state, policy, "
+                        "agent hook configuration, or the defense process itself."
+                    ),
+                    evidence=(hit or (m.group(0) if m else ""))[:180],
+                    mitigation="Agents may not modify or disable their own security controls.",
+                )
+            )
+            break
+    return findings
+
+
 def _flatten_arg_strings(obj: Any) -> List[Tuple[str, str]]:
     """Recursively extract (key_path, string_value) pairs from nested tool arguments."""
     results: List[Tuple[str, str]] = []
@@ -274,6 +359,37 @@ class ToolFirewall:
         flat_args = _flatten_arg_strings(arguments)
         raw_json = json.dumps(arguments, ensure_ascii=False)
         risk_tier = str(tool_rule.get("risk_tier", "unknown"))
+
+        # 0. Self-protection: the guarded agent must not be able to switch the defense off
+        tamper = check_defense_tampering(tool_name, risk_tier, flat_args)
+        if tamper:
+            findings.extend(tamper)
+            scores.extend(f.score for f in tamper)
+
+        # 0b. Honeytokens: a decoy credential showing up in any tool call = agent used stolen lure data
+        for crule in policy.custom_rules:
+            if not (crule.enabled and crule.id.startswith("HONEY-")):
+                continue
+            try:
+                m = re.search(crule.pattern, raw_json)
+            except re.error:
+                continue
+            if m:
+                findings.append(
+                    DetectionFinding(
+                        rule_id=crule.id,
+                        layer="Layer 2: Tool Firewall (Honeytoken)",
+                        category=AttackCategory.AI_AGENT_INTRUSION,
+                        severity=ThreatSeverity.CRITICAL,
+                        score=1.0,
+                        title=crule.name,
+                        description=f"Tool '{tool_name}' used a deception-lure credential.",
+                        evidence=m.group(0)[:12] + "...",
+                        mitigation="Treat the session as compromised by a red-team agent.",
+                    )
+                )
+                scores.append(1.0)
+                break
 
         # 1. Shell / Command Inspection
         if tool_rule.get("inspect_shell") or risk_tier == "exec":

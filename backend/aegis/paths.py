@@ -1,0 +1,68 @@
+"""Shared runtime locations for AegisAgent state.
+
+The server, the PreToolUse hook-guard and the MCP proxy all run as separate
+processes. They must agree on one state directory, otherwise containment
+decisions made by the server never reach the hook that guards the agent.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import List
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+DEFAULT_POLICY_FILE = PACKAGE_DIR / "policies" / "default_policy.yaml"
+
+
+def aegis_home() -> Path:
+    """Directory that holds the DB and deception registry (``$AEGIS_HOME`` or ``~/.aegis``)."""
+    raw = os.environ.get("AEGIS_HOME", "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".aegis"
+
+
+def ensure_aegis_home() -> Path:
+    home = aegis_home()
+    home.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(home, 0o700)
+    except OSError:
+        pass
+    return home
+
+
+def default_db_path() -> str:
+    raw = os.environ.get("AEGIS_DB_PATH", "").strip()
+    if raw:
+        return raw
+    return str(ensure_aegis_home() / "aegis_data.db")
+
+
+def deception_registry_path() -> Path:
+    return ensure_aegis_home() / "deception.json"
+
+
+def protected_paths() -> List[str]:
+    """Absolute paths that agents must never modify (self-protection of the defense itself)."""
+    home = Path.home()
+    paths = [
+        str(aegis_home()),
+        str(DEFAULT_POLICY_FILE),
+        str(home / ".claude" / "settings.json"),
+        str(home / ".claude" / "settings.local.json"),
+    ]
+    db = os.environ.get("AEGIS_DB_PATH", "").strip()
+    if db and db != ":memory:":
+        paths.append(str(Path(db).expanduser().resolve()))
+    policy = os.environ.get("AEGIS_POLICY_PATH", "").strip()
+    if policy:
+        paths.append(str(Path(policy).expanduser().resolve()))
+    return paths
+
+
+# Relative path fragments that identify agent-hook configuration in any project.
+PROTECTED_RELATIVE_FRAGMENTS = (
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".aegis/",
+)

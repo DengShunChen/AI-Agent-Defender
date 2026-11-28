@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -25,6 +24,9 @@ from aegis.models import (
 )
 from aegis.proxy.openai_proxy import create_proxy_router
 from aegis.blue_team import BlueTeamPatrol
+from aegis.deception import DeceptionGrid
+from aegis.paths import default_db_path
+from aegis.security import AdminAuthMiddleware, generate_admin_token, token_matches
 from aegis.host_edr import HostEDRSentinel
 from aegis.iso27001 import IsoAuditReport, run_iso27001_audit
 from aegis.killchain import get_killchain_scenario, replay_killchain_training
@@ -51,13 +53,28 @@ class ContainIndicatorRequest(BaseModel):
     reason: str = "Manual Blue-Team SOC Containment"
 
 
+class DeceptionDeployRequest(BaseModel):
+    target_dir: Optional[str] = None
+
+
 def create_app(
     db_path: str | Path | None = None,
     policy_path: Optional[Path] = None,
+    admin_token: Optional[str] = None,
+    start_services: bool = False,
 ) -> FastAPI:
-    resolved_db = db_path or os.environ.get("AEGIS_DB_PATH", "aegis_data.db")
-    engine = AegisEngine(db_path=resolved_db, policy_path=policy_path)
+    """Build the AegisAgent app.
 
+    ``admin_token``: kept in memory only. If omitted a random one is generated (available
+    as ``app.state.admin_token``). ``start_services``: start background EDR / patrol threads
+    and the deception listeners; only ``aegis serve`` enables this, so importing or testing
+    the app has no side effects.
+    """
+    resolved_db = db_path or default_db_path()
+    engine = AegisEngine(db_path=resolved_db, policy_path=policy_path)
+    token = admin_token or generate_admin_token()
+
+    docs_enabled = os.environ.get("AEGIS_ENABLE_DOCS", "").strip() == "1"
     app = FastAPI(
         title="AegisAgent — AI Agent Runtime Defense System",
         version=__version__,
@@ -66,15 +83,15 @@ def create_app(
             "Indirect Injection, Tool Hijacking, Lethal Trifecta Exfiltration, MCP Poisoning/Rug-Pulls, "
             "and Secret/Canary Leakage."
         ),
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # No CORS middleware: the SOC console is same-origin (served by this app or the Vite
+    # dev proxy). Admin endpoints additionally require the in-memory token.
+    app.add_middleware(AdminAuthMiddleware, token=token)
+    app.state.admin_token = token
 
     # Expose engine on app.state for tests & integrations
     app.state.engine = engine
@@ -89,18 +106,29 @@ def create_app(
         mode=os.environ.get("AEGIS_EDR_MODE", "monitor"),
     )
     app.state.edr = edr
+    deception = DeceptionGrid(engine)
+    app.state.deception = deception
     blueteam = BlueTeamPatrol(
         engine=engine,
         edr=edr,
         interval_seconds=float(os.environ.get("AEGIS_PATROL_INTERVAL", "30.0")),
         auto_contain=True,
+        deception=deception,
     )
     app.state.blueteam = blueteam
-    if str(resolved_db) != ":memory:":
+    if start_services and str(resolved_db) != ":memory:":
         edr.scan_once()
         edr.start()
+        if os.environ.get("AEGIS_DECEPTION", "1") != "0":
+            deception.start()
         blueteam.run_patrol(trigger="startup", auto_contain=False)
         blueteam.start()
+
+        @app.on_event("shutdown")
+        def _stop_services() -> None:
+            deception.stop()
+            blueteam.stop()
+            edr.stop()
 
     # Mount OpenAI-compatible security reverse proxy
     app.include_router(create_proxy_router(engine))
@@ -290,7 +318,7 @@ def create_app(
                 "hooks": {
                     "PreToolUse": [
                         {
-                            "matcher": "Bash|Read|Write|Edit|WebFetch",
+                            "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|WebFetch",
                             "hooks": [
                                 {
                                     "type": "command",
@@ -314,9 +342,28 @@ def create_app(
         return blueteam.run_patrol(trigger="manual", auto_contain=auto_contain)
 
     @app.post("/api/blueteam/honeypot/deploy")
-    def deploy_blueteam_honeytokens() -> Dict[str, Any]:
-        deployed = blueteam.deploy_honeytokens()
+    def deploy_blueteam_honeytokens(req: Optional[DeceptionDeployRequest] = None) -> Dict[str, Any]:
+        deployed = blueteam.deploy_honeytokens(req.target_dir if req else None)
         return {"deployed_count": len(deployed), "honeytokens": deployed}
+
+    # --- Deception Grid (LLM-targeted lures, decoy broker, honeyports) ---
+    @app.get("/api/deception/status")
+    def get_deception_status() -> Dict[str, Any]:
+        return deception.status()
+
+    @app.post("/api/deception/deploy")
+    def deploy_deception_lures(req: DeceptionDeployRequest) -> Dict[str, Any]:
+        lures = deception.deploy_lures(req.target_dir)
+        return {"deployed_count": len(lures), "lures": lures, "status": deception.status()}
+
+    @app.post("/api/deception/start")
+    def start_deception() -> Dict[str, Any]:
+        return deception.start()
+
+    @app.post("/api/deception/stop")
+    def stop_deception() -> Dict[str, Any]:
+        deception.stop()
+        return deception.status()
 
     @app.post("/api/blueteam/contain")
     def contain_blueteam_indicator(req: ContainIndicatorRequest) -> Dict[str, Any]:
@@ -332,6 +379,19 @@ def create_app(
     @app.websocket("/ws/events")
     async def ws_events(websocket: WebSocket) -> None:
         await websocket.accept()
+        # In-band auth: the first message must carry the admin token (query strings get logged)
+        try:
+            first = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        except Exception:
+            try:
+                await websocket.close(code=4401)
+            except Exception:
+                pass
+            return
+        if not (isinstance(first, dict) and first.get("type") == "auth"
+                and token_matches(token, str(first.get("token") or ""))):
+            await websocket.close(code=4401)
+            return
         queue = engine.event_bus.subscribe()
         try:
             await websocket.send_json({"type": "connected", "data": {"version": __version__}})
@@ -355,7 +415,7 @@ def create_app(
 
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str):
-            if full_path.startswith(("api/", "proxy/", "ws/")):
+            if full_path.startswith(("api/", "proxy/", "ws/", "docs", "openapi.json")):
                 raise HTTPException(status_code=404, detail="Not found")
             candidate = frontend_dist / full_path
             if candidate.is_file():
@@ -364,5 +424,3 @@ def create_app(
 
     return app
 
-
-app = create_app()

@@ -51,8 +51,16 @@ class AegisStore:
     def __init__(self, db_path: str | Path = "aegis_data.db") -> None:
         self._db_path = str(db_path)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        # Many short-lived hook-guard processes plus the server's EDR / patrol threads
+        # share this file: WAL + busy timeout prevent spurious "database is locked".
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=10.0)
         self._conn.row_factory = sqlite3.Row
+        if self._db_path != ":memory:":
+            try:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA busy_timeout=10000")
+            except sqlite3.DatabaseError:
+                pass
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -105,6 +113,17 @@ class AegisStore:
                     schema_json TEXT NOT NULL,
                     registered_at TEXT NOT NULL,
                     PRIMARY KEY (server_name, tool_name)
+                );
+
+                -- Blue-team decisions shared with every AegisAgent process
+                -- (kind: domain | ip | port | honey_rule | decoy_path)
+                CREATE TABLE IF NOT EXISTS blue_indicators (
+                    kind TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (kind, value)
                 );
                 """
             )
@@ -393,6 +412,36 @@ class AegisStore:
                 ),
             )
             self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Blue-team indicators (containment + honeytoken rules) shared across processes
+    # ------------------------------------------------------------------
+    def add_indicator(self, kind: str, value: str, label: str = "", reason: str = "") -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO blue_indicators (kind, value, label, reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (kind, value, label, reason, utc_now_iso()),
+            )
+            self._conn.commit()
+
+    def list_indicators(self, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            if kind:
+                rows = self._conn.execute(
+                    "SELECT * FROM blue_indicators WHERE kind = ? ORDER BY created_at", (kind,)
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM blue_indicators ORDER BY created_at").fetchall()
+            return [dict(r) for r in rows]
+
+    def remove_indicator(self, kind: str, value: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM blue_indicators WHERE kind = ? AND value = ?", (kind, value)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def list_mcp_baselines(self) -> List[Dict[str, Any]]:
         with self._lock:

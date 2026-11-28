@@ -12,6 +12,7 @@ import {
 import type { BlueTeamStatus } from '../types';
 import type { Lang } from '../i18n';
 import { SeverityBadge } from './Badges';
+import { DeceptionPanel } from './DeceptionPanel';
 
 interface Props {
   lang: Lang;
@@ -22,6 +23,9 @@ interface Props {
   onDeployHoneypot: () => void;
   onSimulateRedAgent: () => void;
   onContain: (indicator: string, kind: string, reason: string) => Promise<void>;
+  onDeployDeception: (targetDir?: string) => void;
+  onStartDeception: () => void;
+  onStopDeception: () => void;
 }
 
 export const BlueTeamTab: React.FC<Props> = ({
@@ -33,6 +37,9 @@ export const BlueTeamTab: React.FC<Props> = ({
   onDeployHoneypot,
   onSimulateRedAgent,
   onContain,
+  onDeployDeception,
+  onStartDeception,
+  onStopDeception,
 }) => {
   const [indicator, setIndicator] = useState('');
   const [kind, setKind] = useState<'domain' | 'ip' | 'port' | 'session'>('ip');
@@ -93,7 +100,7 @@ export const BlueTeamTab: React.FC<Props> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/40 transition disabled:opacity-50 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            {lang === 'zh' ? '部署誘餌蜜罐 (Honeytokens)' : 'Deploy Honeytokens'}
+            {lang === 'zh' ? '部署 AI 誘餌' : 'Deploy AI Lures'}
           </button>
           <button
             onClick={onSimulateRedAgent}
@@ -128,9 +135,9 @@ export const BlueTeamTab: React.FC<Props> = ({
         />
         <ModuleCard
           title={lang === 'zh' ? '誘餌蜜罐陷阱' : 'Deception Honeytokens'}
-          sub="aegis_honeypot/ Canary Traps"
-          status={rep?.modules?.honeytoken_trap?.status || 'UNARMED'}
-          metric={`${status?.honeytokens?.length ?? 0} armed`}
+          sub={lang === 'zh' ? 'LLM 誘餌 · 誘餌服務 · 蜜罐埠' : 'LLM lures · decoy broker · honeyports'}
+          status={rep?.modules?.deception_grid?.status || rep?.modules?.honeytoken_trap?.status || 'UNARMED'}
+          metric={`${status?.honeytokens?.length ?? 0} armed · ${status?.deception?.confirmed_llm_agents ?? 0} LLM`}
         />
         <ModuleCard
           title={lang === 'zh' ? '高風險會話與 SOAR' : 'Agent Sessions & SOAR'}
@@ -139,6 +146,15 @@ export const BlueTeamTab: React.FC<Props> = ({
           metric={`${status?.containment_log?.length ?? 0} blocked`}
         />
       </div>
+
+      <DeceptionPanel
+        lang={lang}
+        deception={status?.deception}
+        busy={busy}
+        onDeploy={onDeployDeception}
+        onStart={onStartDeception}
+        onStop={onStopDeception}
+      />
 
       {/* Simulation Result Banner */}
       {simResult && (

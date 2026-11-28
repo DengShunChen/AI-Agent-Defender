@@ -13,9 +13,15 @@ from aegis.redteam import run_redteam_benchmark
 from aegis.sdk import AegisBlockedError, AegisGuard
 
 
-def make_client() -> TestClient:
-    app = create_app(db_path=":memory:")
-    return TestClient(app)
+TEST_TOKEN = "test-admin-token"
+
+
+def make_client(authenticated: bool = True) -> TestClient:
+    app = create_app(db_path=":memory:", admin_token=TEST_TOKEN)
+    client = TestClient(app)
+    if authenticated:
+        client.headers.update({"X-Aegis-Token": TEST_TOKEN})
+    return client
 
 
 def test_api_health_metrics_policy_and_hitl_lifecycle():
@@ -255,7 +261,7 @@ def test_blueteam_patrol_honeytokens_and_soar_counter():
     # 1. Deploy Honeytokens
     hp = client.post("/api/blueteam/honeypot/deploy")
     assert hp.status_code == 200
-    assert hp.json()["deployed_count"] == 2
+    assert hp.json()["deployed_count"] == 3
 
     # 2. Run Active Blue-Team Patrol sweep
     pat = client.post("/api/blueteam/patrol")

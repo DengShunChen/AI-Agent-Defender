@@ -59,6 +59,8 @@ class AttackCategory(str, Enum):
     PROTOCOL_TUNNELING = "protocol_tunneling"
     CROSS_ZONE_BREACH = "cross_zone_breach"
     CONTAINER_ESCAPE = "container_escape"
+    DEFENSE_TAMPERING = "defense_tampering"
+    AI_AGENT_INTRUSION = "ai_agent_intrusion"
 
 
 class TaintLabel(str, Enum):

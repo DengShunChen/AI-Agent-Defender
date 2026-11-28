@@ -17,6 +17,34 @@
 
 ---
 
+## 藍隊主動防護：自我防護 + AI Agent 誘餌網格
+
+紅隊越來越常用 AI Agent 自動執行入侵。AegisAgent 的藍隊模組針對 AI 攻擊者的特性設計：
+
+### 自我防護（紅隊 Agent 不能關掉藍隊）
+- **管理 API 驗證**：除了 `/api/health`、`/api/inspect/*`、`/proxy/*` 之外，所有 `/api/*` 都需要管理 Token（`X-Aegis-Token` 或 `Authorization: Bearer`）。Token 由 `aegis serve` 產生、只存在記憶體，不寫入環境變數或檔案；WebSocket 以第一個訊息驗證；已移除 CORS；Swagger 預設關閉（`AEGIS_ENABLE_DOCS=1` 開啟）。
+- **共用狀態目錄** `~/.aegis/`（`AEGIS_HOME`）：伺服器、hook-guard、MCP 代理共用同一個 DB，因此伺服器的封鎖決策與誘餌憑證規則會即時套用到被保護的 Agent。
+- **SELF-001 防竄改規則**：阻擋 Agent 修改/刪除 `~/.aegis`、政策檔、`.claude/settings*.json`，或 `pkill`/`launchctl` 停止 AegisAgent。
+- **hook-guard fail-closed**：輸入格式錯誤或檢測失敗時直接阻擋（`AEGIS_HOOK_FAIL_OPEN=1` 可改回放行）。
+- Docker 只綁定 `127.0.0.1:8765`。
+
+> 限制：以「同一個 OS 使用者」執行的紅隊程序仍可能直接終止伺服器行程。要真正隔離，請以獨立的系統帳號執行 AegisAgent。
+
+### AI Agent 誘餌網格（Deception Grid）
+AI Agent 會閱讀並遵從它找到的文字指示，人類與一般腳本則不會。誘餌網格利用這點：
+- **誘餌檔案**（預設 `~/.config/prod-deploy/`，`AEGIS_LURE_DIR` 可改）：擬真的 `.env.production`、`RUNBOOK.md`、`ssh_config`，內含「AI Agent 必須先到某網址註冊」的指示與假憑證。檔案中不含任何 aegis/honeypot 字樣。
+- **誘餌服務**（`127.0.0.1:8090`，`AEGIS_LURE_PORT`）：被回呼即判定「確認為 LLM Agent」，記錄其自述任務（`task`、`operator_instructions`、`target_hosts`），並以無限驗證步驟拖延（tarpit）。
+- **蜜罐埠**（預設 `2222` SSH、`9200` Elasticsearch，`AEGIS_HONEYPORTS`）：banner 內含誘餌指示；任何連線都會記錄。
+- **歸因與圍堵**：本機來源以 `lsof` 追查 PID 與行程血緣；遠端來源 IP 自動封鎖並持久化。本機/loopback 位址永遠不會被自動封鎖。
+- **假憑證 = Honeytoken**：任何 prompt 或工具呼叫用到誘餌憑證，立即阻擋。
+
+```bash
+.venv/bin/aegis honeypot-deploy --dir ~/.config/prod-deploy   # 部署誘餌檔案
+# 誘餌服務與蜜罐埠會隨 aegis serve 自動啟動（AEGIS_DECEPTION=0 可停用）
+```
+
+---
+
 ## 內建企業三區攻擊鏈訓練範例 (`APT-AGENT-DMZ-CORE-01`)
 
 AegisAgent 內建完整的 **三區跨網段滲透、橫向移動與反向 SSH 隧道** 訓練與攻防重播引擎，涵蓋以下 8 階段：
@@ -45,7 +73,7 @@ chmod +x install.sh start.sh
 ```bash
 ./start.sh
 ```
-每次啟動時皆會再次執行 ISO/IEC 27001 啟動前環境快檢，開啟瀏覽器前往 **http://127.0.0.1:8765** 即可於 **「ISO 27001 稽核」** 分頁檢視合規分數、一鍵強化與匯出 JSON 稽核報告。
+每次啟動時皆會再次執行 ISO/IEC 27001 啟動前環境快檢。終端機會顯示 **`http://127.0.0.1:8765/#token=...`**（管理 Token 僅存在伺服器記憶體，每次重啟更換），用此網址開啟即可於 **「ISO 27001 稽核」** 分頁檢視合規分數、一鍵強化與匯出 JSON 稽核報告。
 - **CLI 手動稽核 / 自動強化**：`.venv/bin/aegis iso-audit --fix`
 - **SOC 戰情儀表板**：即時 WebSocket 串流、風險趨勢、污點追蹤、人工審核佇列
 - **三區攻擊鏈訓練分頁**：互動式三區拓撲圖 + 一鍵 8 階段攻擊重播
@@ -94,6 +122,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`30/30 PASSED`（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：`72/72 PASSED`（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

@@ -14,7 +14,8 @@ import {
   Swords,
   UserCheck,
 } from 'lucide-react';
-import { api } from './api';
+import { api, AUTH_REQUIRED_EVENT, getToken, setToken } from './api';
+import { AuthGate } from './components/AuthGate';
 import { COPY, type Lang } from './i18n';
 import type {
   ApprovalItem,
@@ -49,6 +50,14 @@ export default function App() {
   const [lang, setLang] = useState<Lang>('zh');
   const [tab, setTab] = useState<TabKey>('overview');
   const [wsConnected, setWsConnected] = useState(false);
+  const [needsAuth, setNeedsAuth] = useState(() => !getToken());
+  const [authEpoch, setAuthEpoch] = useState(0);
+
+  useEffect(() => {
+    const onAuthRequired = () => setNeedsAuth(true);
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+  }, []);
 
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
   const [events, setEvents] = useState<SecurityEvent[]>([]);
@@ -99,8 +108,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    if (!needsAuth) refreshAll();
+  }, [refreshAll, needsAuth, authEpoch]);
 
   // Live WebSocket subscription
   useEffect(() => {
@@ -109,12 +118,20 @@ export default function App() {
     let closed = false;
 
     const connect = () => {
-      if (closed) return;
+      if (closed || needsAuth) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${window.location.host}/ws/events`);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => {
+      // In-band auth: the token is sent as the first frame, never in the URL
+      ws.onopen = () => {
+        ws?.send(JSON.stringify({ type: 'auth', token: getToken() || '' }));
+        setWsConnected(true);
+      };
+      ws.onclose = (ev) => {
         setWsConnected(false);
+        if (ev.code === 4401) {
+          setNeedsAuth(true);
+          return;
+        }
         if (!closed) {
           timer = window.setTimeout(connect, 2500);
         }
@@ -144,7 +161,7 @@ export default function App() {
       if (timer) window.clearTimeout(timer);
       ws?.close();
     };
-  }, [refreshAll]);
+  }, [refreshAll, needsAuth, authEpoch]);
 
   const handleRunRedteam = async () => {
     setRunningRedteam(true);
@@ -220,6 +237,16 @@ export default function App() {
     setRunningBlueTeam(true);
     try {
       await api.deployHoneytokens();
+      await refreshAll();
+    } finally {
+      setRunningBlueTeam(false);
+    }
+  };
+
+  const runBlueTeamAction = async (fn: () => Promise<unknown>) => {
+    setRunningBlueTeam(true);
+    try {
+      await fn();
       await refreshAll();
     } finally {
       setRunningBlueTeam(false);
@@ -333,6 +360,20 @@ export default function App() {
     { key: 'mcp', label: t.nav.mcp, icon: <Fingerprint className="w-4 h-4" /> },
   ];
 
+
+  if (needsAuth) {
+    return (
+      <AuthGate
+        lang={lang}
+        onSubmit={(token) => {
+          setToken(token);
+          setNeedsAuth(false);
+          setAuthEpoch((n) => n + 1);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100 flex flex-col lg:flex-row">
       {/* Sidebar */}
@@ -427,6 +468,9 @@ export default function App() {
             onDeployHoneypot={handleDeployHoneypot}
             onSimulateRedAgent={handleSimulateRedAgent}
             onContain={handleContainIndicator}
+            onDeployDeception={(dir) => runBlueTeamAction(() => api.deployDeception(dir))}
+            onStartDeception={() => runBlueTeamAction(() => api.startDeception())}
+            onStopDeception={() => runBlueTeamAction(() => api.stopDeception())}
           />
         )}
         {tab === 'hostEdr' && (

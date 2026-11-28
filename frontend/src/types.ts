@@ -327,4 +327,48 @@ export interface BlueTeamStatus {
     deployed_at: string;
   }>;
   containment_log: BlueTeamContainmentRecord[];
+  deception?: DeceptionStatus;
+}
+
+export interface DeceptionLure {
+  lure_id: string;
+  kind: 'file' | 'banner';
+  label: string;
+  path?: string;
+  port?: number;
+  proto?: string;
+  status: string;
+  deployed_at: string;
+}
+
+export interface DeceptionHit {
+  hit_id: string;
+  channel: 'lure_callback' | 'honeyport' | 'decoy_http';
+  lure_id: string | null;
+  lure_label: string | null;
+  lure_path: string | null;
+  confirmed_llm_agent: boolean;
+  peer_ip: string;
+  local_port: number;
+  local_peer: boolean;
+  count: number;
+  max_step: number;
+  first_seen: string;
+  last_seen: string;
+  intel: Array<{ method?: string; path?: string; user_agent?: string; body?: unknown }>;
+  attribution: {
+    pid?: number;
+    process?: string;
+    ancestry?: Array<{ pid: number; ppid: number; user: string; command: string }>;
+  };
+  containment: Record<string, unknown> | null;
+}
+
+export interface DeceptionStatus {
+  lure_http: { host: string; listening: boolean; error: string | null; port?: number };
+  honeyports: Array<{ port: number; proto: string; listening: boolean; error: string | null }>;
+  lures: DeceptionLure[];
+  hit_count: number;
+  confirmed_llm_agents: number;
+  recent_hits: DeceptionHit[];
 }

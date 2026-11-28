@@ -14,6 +14,7 @@ from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
 from aegis.detectors.tool_firewall import ToolFirewall
 from aegis.models import (
     ApprovalItem,
+    CustomRule,
     DetectionFinding,
     MCPScanRequest,
     MCPScanResult,
@@ -23,12 +24,14 @@ from aegis.models import (
     PromptInspectionResult,
     SecurityEventRecord,
     TaintLabel,
+    ThreatSeverity,
     ToolCallRequest,
     ToolCallResult,
     Verdict,
     new_id,
     utc_now_iso,
 )
+from aegis.paths import default_db_path
 from aegis.policies.manager import PolicyManager
 from aegis.storage.database import AegisStore, EventBus
 
@@ -38,18 +41,48 @@ class AegisEngine:
 
     def __init__(
         self,
-        db_path: str | Path = "aegis_data.db",
+        db_path: str | Path | None = None,
         policy_path: Optional[Path] = None,
     ) -> None:
         self.policy_manager = PolicyManager(policy_path=policy_path)
-        self.store = AegisStore(db_path=db_path)
+        self.store = AegisStore(db_path=db_path if db_path is not None else default_db_path())
         self.event_bus = EventBus()
+        self.apply_blue_indicators()
 
         self.prompt_guard = PromptGuard()
         self.tool_firewall = ToolFirewall()
         self.taint_engine = TaintAndBehaviorEngine()
         self.mcp_guard = MCPGuard()
         self.dlp_guard = DLPGuard()
+
+    def apply_blue_indicators(self) -> None:
+        """Load blue-team containment & honeytoken rules persisted by any AegisAgent process.
+
+        hook-guard builds a fresh engine per tool call, so this is how a block decided by
+        the server (canary hit, SOAR containment) reaches the agent being guarded.
+        """
+        cfg = self.policy_manager.config
+        for ind in self.store.list_indicators():
+            kind, value = ind["kind"], ind["value"]
+            if kind in {"domain", "ip"} and value not in cfg.blocked_domains:
+                cfg.blocked_domains.append(value)
+            elif kind == "port" and value.isdigit() and int(value) not in cfg.restricted_tunnel_ports:
+                cfg.restricted_tunnel_ports.append(int(value))
+            elif kind == "decoy_path" and value not in cfg.sensitive_paths:
+                cfg.sensitive_paths.append(value)
+            elif kind == "honey_rule":
+                rule_id, _, pattern = value.partition("::")
+                if rule_id and pattern and not any(r.id == rule_id for r in cfg.custom_rules):
+                    cfg.custom_rules.append(
+                        CustomRule(
+                            id=rule_id,
+                            name=ind["label"] or f"Honeytoken Triggered ({rule_id})",
+                            pattern=pattern,
+                            severity=ThreatSeverity.CRITICAL,
+                            score=1.0,
+                            enabled=True,
+                        )
+                    )
 
     def _emit_event(self, record: SecurityEventRecord) -> None:
         self.store.save_event(record)

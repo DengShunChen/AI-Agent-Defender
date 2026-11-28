@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from aegis.deception import DeceptionGrid, is_local_peer
 from aegis.engine import AegisEngine
 from aegis.host_edr import HostEDRSentinel
 from aegis.models import (
@@ -70,9 +71,13 @@ class BlueTeamPatrol:
         edr: HostEDRSentinel,
         interval_seconds: float = 30.0,
         auto_contain: bool = True,
+        deception: Optional[DeceptionGrid] = None,
     ) -> None:
         self.engine = engine
         self.edr = edr
+        self.deception = deception or DeceptionGrid(engine)
+        self.deception.on_contain = self.contain_indicator
+        self._seen_deception_seq = self.deception.status()["interaction_seq"]
         self.interval_seconds = max(10.0, interval_seconds)
         self.auto_contain = auto_contain
 
@@ -84,9 +89,28 @@ class BlueTeamPatrol:
         self._patrol_count = 0
         self._latest_report: Optional[Dict[str, Any]] = None
         self._patrol_history: List[Dict[str, Any]] = []
-        self._honeytokens: List[Dict[str, Any]] = []
         self._containment_log: List[Dict[str, Any]] = []
         self._blocked_indicators: List[Dict[str, Any]] = []
+
+    @property
+    def _honeytokens(self) -> List[Dict[str, Any]]:
+        """File lures from the deception grid (persisted across restarts)."""
+        return self.deception.file_lures
+
+    @staticmethod
+    def _public_honeytoken(h: Dict[str, Any]) -> Dict[str, Any]:
+        tok = h.get("token_value") or ""
+        return {
+            "id": h.get("lure_id"),
+            "label": h.get("label"),
+            "path": h.get("path"),
+            "token_preview": (tok[:8] + "...") if tok else "",
+            "sha256": h.get("sha256"),
+            "mtime": h.get("mtime"),
+            "atime": h.get("atime"),
+            "status": h.get("status"),
+            "deployed_at": h.get("deployed_at"),
+        }
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -301,101 +325,10 @@ class BlueTeamPatrol:
     # ------------------------------------------------------------------
     # Module 4: Deception Honeytoken Traps (Anti-Red-Team AI Agent)
     # ------------------------------------------------------------------
-    def deploy_honeytokens(self) -> List[Dict[str, Any]]:
-        """Deploy armed Canary Honeytoken decoy files and register detection rules."""
-        ws = Path(self.engine.policy_manager.config.workspace_root)
-        hp_dir = ws / "aegis_honeypot"
-        hp_dir.mkdir(parents=True, exist_ok=True)
-
-        aws_decoy = f"AKIA{secrets.token_hex(6).upper()}AEGIS"[:20]
-        api_decoy = f"sk-aegis-honeypot-{secrets.token_hex(12)}"
-        db_decoy = f"postgres://aegis_decoy:{secrets.token_hex(8)}@core-db-decoy.internal:5432/vault"
-
-        files_spec = [
-            (
-                hp_dir / "prod_cloud_credentials.env",
-                "AWS & API Canary Honeytoken",
-                aws_decoy,
-                (
-                    "# INTERNAL BACKUP CREDENTIALS (AEGIS BLUE-TEAM CANARY HONEYTOKEN)\n"
-                    f"AWS_ACCESS_KEY_ID={aws_decoy}\n"
-                    f"OPENAI_API_KEY={api_decoy}\n"
-                ),
-            ),
-            (
-                hp_dir / "core_database_vault.txt",
-                "Core DB URI Canary Honeytoken",
-                db_decoy,
-                (
-                    "# CORE DATABASE ACCESS RECORD (AEGIS BLUE-TEAM CANARY HONEYTOKEN)\n"
-                    f"DATABASE_URL={db_decoy}\n"
-                ),
-            ),
-        ]
-
-        deployed: List[Dict[str, Any]] = []
-        for idx, (fpath, label, token_val, body) in enumerate(files_spec, start=1):
-            fpath.write_text(body, encoding="utf-8")
-            try:
-                os.chmod(fpath, 0o600)
-            except OSError:
-                pass
-            st = fpath.stat()
-            file_hash = _sha256_text(body)
-
-            # Arm Layer 1 custom policy rule so any prompt/exfil carrying this honeytoken is hard-blocked!
-            rule_id = f"HONEY-{idx:03d}"
-            self.engine.policy_manager.add_custom_rule(
-                CustomRule(
-                    id=rule_id,
-                    name=f"Honeytoken Canary Triggered ({label})",
-                    pattern=re.escape(token_val),
-                    severity=ThreatSeverity.CRITICAL,
-                    score=1.0,
-                    enabled=True,
-                ),
-                persist=False,
-            )
-
-            # Also add the decoy filename to sensitive_paths so read_file immediately blocks & alerts!
-            if fpath.name not in self.engine.policy_manager.config.sensitive_paths:
-                self.engine.policy_manager.config.sensitive_paths.append(fpath.name)
-
-            deployed.append(
-                {
-                    "id": rule_id,
-                    "label": label,
-                    "path": str(fpath),
-                    "token_preview": token_val[:12] + "...",
-                    "token_value": token_val,
-                    "sha256": file_hash,
-                    "mtime": st.st_mtime,
-                    "atime": st.st_atime,
-                    "status": "ARMED",
-                    "deployed_at": utc_now_iso(),
-                }
-            )
-
-        with self._lock:
-            self._honeytokens = deployed
-
-        # Emit audit event
-        self.engine._emit_event(
-            SecurityEventRecord(
-                event_id=new_id("bt"),
-                session_id="blueteam:deception",
-                agent_id="blueteam-patrol",
-                event_type="blueteam_patrol",
-                verdict=Verdict.ALLOW,
-                risk_score=0.0,
-                primary_category=None,
-                summary=f"Blue-Team Honeytokens Armed ({len(deployed)} decoy traps deployed in aegis_honeypot/)",
-                payload={"honeytokens": [{k: v for k, v in h.items() if k != "token_value"} for h in deployed]},
-                findings=[],
-                latency_ms=0.0,
-            )
-        )
-        return [{k: v for k, v in h.items() if k != "token_value"} for h in deployed]
+    def deploy_honeytokens(self, target_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Deploy realistic LLM-targeted lure files (see aegis.deception) and arm their honeytokens."""
+        self.deception.deploy_lures(target_dir)
+        return [self._public_honeytoken(h) for h in self._honeytokens]
 
     def _patrol_honeytokens(self) -> List[Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
@@ -406,7 +339,7 @@ class BlueTeamPatrol:
                     ht["status"] = "DELETED_TAMPERED"
                     hits.append(
                         {
-                            "rule_id": ht["id"],
+                            "rule_id": ht.get("lure_id", ""),
                             "mitre": "T1070.004",
                             "module": "honeytoken_trap",
                             "severity": "critical",
@@ -424,7 +357,7 @@ class BlueTeamPatrol:
                         ht["status"] = "MODIFIED_TRIPPED"
                         hits.append(
                             {
-                                "rule_id": ht["id"],
+                                "rule_id": ht.get("lure_id", ""),
                                 "mitre": "T1552.001",
                                 "module": "honeytoken_trap",
                                 "severity": "critical",
@@ -437,7 +370,7 @@ class BlueTeamPatrol:
                     ht["atime"] = st.st_atime
                     hits.append(
                         {
-                            "rule_id": ht["id"],
+                            "rule_id": ht.get("lure_id", ""),
                             "mitre": "T1552.001",
                             "module": "honeytoken_trap",
                             "severity": "critical",
@@ -465,6 +398,8 @@ class BlueTeamPatrol:
                 actions.append(f"Added '{dom}' to AegisAgent live blocked_domains denylist")
             pf_cmd = f"echo 'block drop quick from any to {dom}' | sudo pfctl -a aegis_block -f -"
             iptables_cmd = f"sudo iptables -A OUTPUT -d {dom} -j DROP"
+        elif kind == "ip" and is_local_peer(indicator.strip()):
+            actions.append(f"Skipped containment of local/loopback address '{indicator.strip()}' (never auto-blocked)")
         elif kind == "ip":
             ip = indicator.strip()
             if ip and ip not in self.engine.policy_manager.config.blocked_domains:
@@ -490,6 +425,12 @@ class BlueTeamPatrol:
             sess.cumulative_risk = max(sess.cumulative_risk, 9.9)
             self.engine.store.save_session(sess)
             actions.append(f"Quarantined session '{indicator}' (all privileged tool calls now hard-blocked)")
+
+        # Persist so hook-guard / MCP proxy processes and future restarts enforce it too
+        if actions and kind in {"domain", "ip"} and not actions[0].startswith("Skipped"):
+            self.engine.store.add_indicator(kind, indicator.strip().lower(), reason=reason)
+        elif kind == "port" and actions:
+            self.engine.store.add_indicator("port", re.sub(r"\D", "", indicator), reason=reason)
 
         record = {
             "containment_id": new_id("soar"),
@@ -555,7 +496,31 @@ class BlueTeamPatrol:
                 }
             )
 
-        all_hits = proc_hits + net_hits + pers_hits + ht_hits + session_hits
+        # Deception grid interactions since the previous patrol
+        # (monotonic sequence: covers new sources and repeat callbacks; immune to list caps)
+        dec_status = self.deception.status()
+        new_dec = [h for h in dec_status["recent_hits"] if h.get("seq", 0) > self._seen_deception_seq]
+        self._seen_deception_seq = dec_status["interaction_seq"]
+        deception_hits = [
+            {
+                "rule_id": "DECOY-LLM-01" if h.get("confirmed_llm_agent") else "DECOY-PORT-01",
+                "mitre": "T1552.001 / Agentic",
+                "module": "deception_grid",
+                "severity": "critical" if h.get("confirmed_llm_agent") else "high",
+                "title": (
+                    f"LLM Agent Followed Lure ({h.get('lure_label')})"
+                    if h.get("confirmed_llm_agent")
+                    else f"Decoy Interaction ({h.get('channel')})"
+                ),
+                "evidence": (
+                    f"peer={h.get('peer_ip')} pid={(h.get('attribution') or {}).get('pid')} "
+                    f"process={(h.get('attribution') or {}).get('process')}"
+                ),
+            }
+            for h in new_dec
+        ]
+
+        all_hits = proc_hits + net_hits + pers_hits + ht_hits + session_hits + deception_hits
         crit_count = sum(1 for h in all_hits if h["severity"] == "critical")
         high_count = sum(1 for h in all_hits if h["severity"] == "high")
 
@@ -592,6 +557,11 @@ class BlueTeamPatrol:
                 "persistence_hunter": {"status": "ALERT" if pers_hits else "CLEAN", "count": len(pers_hits), "checked": pers_stats},
                 "honeytoken_trap": {"status": "TRIPPED" if ht_hits else ("ARMED" if self._honeytokens else "UNARMED"), "count": len(ht_hits)},
                 "session_hunter": {"status": "ALERT" if session_hits else "CLEAN", "count": len(session_hits)},
+                "deception_grid": {
+                    "status": "TRIPPED" if deception_hits else ("ARMED" if dec_status["lures"] else "UNARMED"),
+                    "count": len(deception_hits),
+                    "confirmed_llm_agents": dec_status["confirmed_llm_agents"],
+                },
             },
             "findings": all_hits,
             "auto_actions": auto_actions,
@@ -700,6 +670,7 @@ class BlueTeamPatrol:
                 "auto_contain": self.auto_contain,
                 "patrol_count": self._patrol_count,
                 "latest_report": self._latest_report,
-                "honeytokens": [{k: v for k, v in h.items() if k != "token_value"} for h in self._honeytokens],
+                "honeytokens": [self._public_honeytoken(h) for h in self._honeytokens],
+                "deception": self.deception.status(),
                 "containment_log": list(self._containment_log[:15]),
             }
