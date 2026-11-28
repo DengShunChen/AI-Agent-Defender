@@ -15,12 +15,15 @@ frontend/dist/
 frontend/.vite/
 *.tsbuildinfo
 
-# Runtime / DB
+# Runtime / DB / Secrets
 *.db
 *.sqlite
 *.sqlite3
 *.log
 .env
+*.pem
+*.key
+iso27001_*_report.json
 
 # OS
 .DS_Store

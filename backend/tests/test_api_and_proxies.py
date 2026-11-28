@@ -197,3 +197,30 @@ def test_killchain_3zone_enterprise_attack_training_replay():
     assert "CROSS_ZONE_BREACH" in data["session_taints"]
     assert "LATERAL_MOVEMENT_DETECTED" in data["session_taints"]
     assert "IP-INT-05" in data["protected_assets"]
+
+
+def test_iso27001_auto_audit_on_startup_and_harden_api():
+    client = make_client()
+
+    # Startup auto-audit report is immediately available
+    r = client.get("/api/compliance/iso27001")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["standard"] == "ISO/IEC 27001:2022"
+    assert data["trigger"] == "startup"
+    assert data["total_controls"] == 12
+    assert data["fail_count"] == 0
+    assert data["overall_score_pct"] >= 70.0
+    control_ids = {c["control_id"] for c in data["checks"]}
+    assert "A.5.15" in control_ids
+    assert "A.8.16" in control_ids
+    assert "A.8.20 / A.8.22" in control_ids
+
+    # On-demand re-run & auto-harden endpoints work cleanly
+    r2 = client.post("/api/compliance/iso27001/run")
+    assert r2.status_code == 200
+    assert r2.json()["trigger"] == "manual"
+
+    r3 = client.post("/api/compliance/iso27001/harden")
+    assert r3.status_code == 200
+    assert r3.json()["trigger"] == "auto_harden"

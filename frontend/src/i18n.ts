@@ -5,6 +5,7 @@ export const COPY = {
     brandSub: 'AI Agent 多層次執行期防禦系統',
     nav: {
       overview: '防禦總覽',
+      iso27001: 'ISO 27001 稽核',
       killchain: '三區攻擊鏈訓練',
       events: '即時事件鑑識',
       approvals: '人工審核 (HITL)',
@@ -38,6 +39,7 @@ export const COPY = {
     brandSub: 'Multi-Layer AI Agent Runtime Defense',
     nav: {
       overview: 'Overview',
+      iso27001: 'ISO 27001 Audit',
       killchain: 'Kill-Chain Trainer',
       events: 'Live Forensics',
       approvals: 'HITL Approvals',

@@ -1,6 +1,7 @@
 import type {
   ApprovalItem,
   CustomRule,
+  IsoAuditReport,
   KillChainReplayReport,
   MCPBaselineItem,
   MetricsResponse,
@@ -88,4 +89,7 @@ export const api = {
   }) => request<Record<string, unknown>>('/api/inspect/mcp', { method: 'POST', body: JSON.stringify(payload) }),
   runRedteam: () => request<RedTeamReport>('/api/redteam/run', { method: 'POST' }),
   replayKillchain: () => request<KillChainReplayReport>('/api/killchain/replay', { method: 'POST' }),
+  getIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001'),
+  runIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001/run', { method: 'POST' }),
+  hardenIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001/harden', { method: 'POST' }),
 };

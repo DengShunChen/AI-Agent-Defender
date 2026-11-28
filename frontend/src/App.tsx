@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ClipboardCheck,
   Fingerprint,
   FlaskConical,
   Globe,
@@ -16,6 +17,7 @@ import { COPY, type Lang } from './i18n';
 import type {
   ApprovalItem,
   CustomRule,
+  IsoAuditReport,
   KillChainReplayReport,
   MCPBaselineItem,
   MetricsResponse,
@@ -26,6 +28,7 @@ import type {
   SessionState,
 } from './types';
 import { OverviewTab } from './components/OverviewTab';
+import { Iso27001Tab } from './components/Iso27001Tab';
 import { KillChainTab } from './components/KillChainTab';
 import { EventsTab } from './components/EventsTab';
 import { ApprovalsTab } from './components/ApprovalsTab';
@@ -33,7 +36,7 @@ import { RedTeamTab } from './components/RedTeamTab';
 import { PolicyTab } from './components/PolicyTab';
 import { McpTab } from './components/McpTab';
 
-type TabKey = 'overview' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
+type TabKey = 'overview' | 'iso27001' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
 
 export default function App() {
   const [lang, setLang] = useState<Lang>('zh');
@@ -50,16 +53,19 @@ export default function App() {
   const [runningRedteam, setRunningRedteam] = useState(false);
   const [killchainReplay, setKillchainReplay] = useState<KillChainReplayReport | null>(null);
   const [runningKillchain, setRunningKillchain] = useState(false);
+  const [isoReport, setIsoReport] = useState<IsoAuditReport | null>(null);
+  const [runningIso, setRunningIso] = useState(false);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [m, e, s, a, p, mcp] = await Promise.all([
+      const [m, e, s, a, p, mcp, iso] = await Promise.all([
         api.getMetrics(),
         api.getEvents({ limit: 120 }),
         api.getSessions(),
         api.getApprovals(),
         api.getPolicy(),
         api.getMcpBaselines(),
+        api.getIso27001(),
       ]);
       setMetrics(m);
       setEvents(e);
@@ -67,6 +73,7 @@ export default function App() {
       setApprovals(a);
       setPolicy(p);
       setMcpBaselines(mcp);
+      setIsoReport(iso);
     } catch (err) {
       console.error('Failed to refresh SOC telemetry:', err);
     }
@@ -142,6 +149,28 @@ export default function App() {
     }
   };
 
+  const handleRerunIso = async () => {
+    setRunningIso(true);
+    try {
+      const rep = await api.runIso27001();
+      setIsoReport(rep);
+      await refreshAll();
+    } finally {
+      setRunningIso(false);
+    }
+  };
+
+  const handleHardenIso = async () => {
+    setRunningIso(true);
+    try {
+      const rep = await api.hardenIso27001();
+      setIsoReport(rep);
+      await refreshAll();
+    } finally {
+      setRunningIso(false);
+    }
+  };
+
   const handleClearEvents = async () => {
     await api.clearEvents();
     setRedteamReport(null);
@@ -200,8 +229,14 @@ export default function App() {
   const t = COPY[lang];
   const pendingCount = approvals.filter((a) => a.status === 'PENDING').length;
 
-  const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode; badge?: number }> = [
+  const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode; badge?: number | string }> = [
     { key: 'overview', label: t.nav.overview, icon: <Shield className="w-4 h-4" /> },
+    {
+      key: 'iso27001',
+      label: t.nav.iso27001,
+      icon: <ClipboardCheck className="w-4 h-4" />,
+      badge: isoReport ? `${Math.round(isoReport.overall_score_pct)}%` : undefined,
+    },
     { key: 'killchain', label: t.nav.killchain, icon: <Network className="w-4 h-4" /> },
     { key: 'events', label: t.nav.events, icon: <Activity className="w-4 h-4" /> },
     {
@@ -297,6 +332,15 @@ export default function App() {
             onRunRedteam={handleRunRedteam}
             onClearEvents={handleClearEvents}
             onResetSession={handleResetSession}
+          />
+        )}
+        {tab === 'iso27001' && (
+          <Iso27001Tab
+            lang={lang}
+            report={isoReport}
+            busy={runningIso}
+            onRerun={handleRerunIso}
+            onHarden={handleHardenIso}
           />
         )}
         {tab === 'killchain' && (

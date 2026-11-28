@@ -197,3 +197,34 @@ export interface KillChainReplayReport {
   avg_latency_ms: number;
   stages: KillChainStageResult[];
 }
+
+export interface IsoControlCheck {
+  control_id: string;
+  domain: string;
+  title: string;
+  title_zh: string;
+  status: 'PASS' | 'WARN' | 'FAIL';
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  weight: number;
+  evidence: string;
+  remediation: string;
+  auto_fixable: boolean;
+}
+
+export interface IsoAuditReport {
+  audit_id: string;
+  standard: string;
+  trigger: string;
+  host_os: string;
+  python_version: string;
+  workspace_root: string;
+  overall_score_pct: number;
+  compliance_level: 'COMPLIANT' | 'PARTIALLY_COMPLIANT' | 'NON_COMPLIANT';
+  passed_count: number;
+  warn_count: number;
+  fail_count: number;
+  total_controls: number;
+  checks: IsoControlCheck[];
+  actions_taken: string[];
+  timestamp: string;
+}

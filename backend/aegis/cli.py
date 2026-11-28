@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from aegis.models import (
     ToolCallRequest,
     Verdict,
 )
+from aegis.iso27001 import run_iso27001_audit
 from aegis.killchain import replay_killchain_training
 from aegis.redteam import run_redteam_benchmark
 
@@ -230,6 +232,64 @@ def killchain(profile: str) -> None:
         )
     )
     sys.exit(0 if rep["blocked_stages"] == rep["total_stages"] else 1)
+
+
+@main.command("iso-audit")
+@click.option("--trigger", default="manual", type=click.Choice(["post_install", "startup", "manual"]))
+@click.option("--fix", is_flag=True, default=False, help="Apply safe ISO/IEC 27001 hardening fixes before auditing.")
+@click.option("--json-out", "json_out", is_flag=True, default=False, help="Print raw JSON audit report.")
+@click.option("--save-report", type=click.Path(path_type=Path), default=None, help="Save JSON compliance report to path.")
+def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None) -> None:
+    """Run automated ISO/IEC 27001:2022 Annex A environment security compliance check."""
+    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    report = run_iso27001_audit(engine, trigger=trigger, auto_fix=fix, record_event=False)
+
+    if save_report is not None:
+        save_report.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    if json_out:
+        click.echo(report.model_dump_json(indent=2))
+        sys.exit(0 if report.fail_count == 0 else 2)
+
+    table = Table(title=f"ISO/IEC 27001:2022 Environment Security Audit ({trigger})")
+    table.add_column("Control", style="cyan", no_wrap=True)
+    table.add_column("Domain")
+    table.add_column("Check (稽核項目)")
+    table.add_column("Status")
+    table.add_column("Evidence")
+
+    for chk in report.checks:
+        st_color = {"PASS": "bold green", "WARN": "bold yellow", "FAIL": "bold red"}.get(chk.status, "white")
+        table.add_row(
+            chk.control_id,
+            chk.domain,
+            chk.title_zh,
+            f"[{st_color}]{chk.status}[/]",
+            chk.evidence[:90],
+        )
+    console.print(table)
+
+    if report.actions_taken:
+        console.print("[bold cyan]Auto-Hardening Actions Taken:[/bold cyan]")
+        for act in report.actions_taken:
+            console.print(f"  • {act}")
+
+    level_color = (
+        "bold green"
+        if report.compliance_level == "COMPLIANT"
+        else ("bold yellow" if report.compliance_level == "PARTIALLY_COMPLIANT" else "bold red")
+    )
+    console.print(
+        Panel.fit(
+            f"Standard: [bold]{report.standard}[/bold]  |  "
+            f"Score: [{level_color}]{report.overall_score_pct}% ({report.compliance_level})[/]  |  "
+            f"PASS: [green]{report.passed_count}[/]  WARN: [yellow]{report.warn_count}[/]  FAIL: [red]{report.fail_count}[/]\n"
+            f"Host: {report.host_os}  |  Python: {report.python_version}"
+            + (f"\nReport saved to: {save_report}" if save_report else ""),
+            title="ISO/IEC 27001:2022 Compliance Scorecard",
+        )
+    )
+    sys.exit(0 if report.fail_count == 0 else 2)
 
 
 if __name__ == "__main__":

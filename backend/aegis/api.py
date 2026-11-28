@@ -24,6 +24,7 @@ from aegis.models import (
     ToolCallRequest,
 )
 from aegis.proxy.openai_proxy import create_proxy_router
+from aegis.iso27001 import IsoAuditReport, run_iso27001_audit
 from aegis.killchain import get_killchain_scenario, replay_killchain_training
 from aegis.redteam import get_redteam_scenarios, run_redteam_benchmark
 
@@ -64,6 +65,10 @@ def create_app(
 
     # Expose engine on app.state for tests & integrations
     app.state.engine = engine
+    # Automatically audit host & workspace security compliance on startup (ISO/IEC 27001:2022)
+    app.state.latest_iso_report: IsoAuditReport = run_iso27001_audit(
+        engine, trigger="startup", auto_fix=False, record_event=True
+    )
 
     # Mount OpenAI-compatible security reverse proxy
     app.include_router(create_proxy_router(engine))
@@ -211,6 +216,23 @@ def create_app(
     @app.post("/api/killchain/replay")
     def run_killchain_replay() -> Dict[str, Any]:
         return replay_killchain_training(engine)
+
+    # --- ISO/IEC 27001:2022 Automated Compliance Audit & Auto-Hardening ---
+    @app.get("/api/compliance/iso27001")
+    def get_latest_iso27001() -> IsoAuditReport:
+        return app.state.latest_iso_report
+
+    @app.post("/api/compliance/iso27001/run")
+    def trigger_iso27001_audit() -> IsoAuditReport:
+        report = run_iso27001_audit(engine, trigger="manual", auto_fix=False, record_event=True)
+        app.state.latest_iso_report = report
+        return report
+
+    @app.post("/api/compliance/iso27001/harden")
+    def harden_and_reaudit_iso27001() -> IsoAuditReport:
+        report = run_iso27001_audit(engine, trigger="auto_harden", auto_fix=True, record_event=True)
+        app.state.latest_iso_report = report
+        return report
 
     # --- Live WebSocket Stream for SOC Dashboard ---
     @app.websocket("/ws/events")
