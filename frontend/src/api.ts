@@ -1,6 +1,8 @@
 import type {
   ApprovalItem,
   CustomRule,
+  HookSnippetResponse,
+  HostEdrStatus,
   IsoAuditReport,
   KillChainReplayReport,
   MCPBaselineItem,
@@ -92,4 +94,9 @@ export const api = {
   getIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001'),
   runIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001/run', { method: 'POST' }),
   hardenIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001/harden', { method: 'POST' }),
+  getEdrStatus: () => request<HostEdrStatus>('/api/edr/status'),
+  scanEdrNow: () => request<HostEdrStatus>('/api/edr/scan', { method: 'POST' }),
+  configEdr: (patch: { enabled?: boolean; mode?: 'monitor' | 'enforce' }) =>
+    request<HostEdrStatus>('/api/edr/config', { method: 'POST', body: JSON.stringify(patch) }),
+  getHookSnippet: () => request<HookSnippetResponse>('/api/edr/hook-snippet'),
 };

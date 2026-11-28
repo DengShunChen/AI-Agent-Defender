@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from aegis.models import (
     ToolCallRequest,
     Verdict,
 )
+from aegis.host_edr import HostEDRSentinel
 from aegis.iso27001 import run_iso27001_audit
 from aegis.killchain import replay_killchain_training
 from aegis.redteam import run_redteam_benchmark
@@ -290,6 +292,121 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
         )
     )
     sys.exit(0 if report.fail_count == 0 else 2)
+
+
+HOOK_TOOL_MAP = {
+    "bash": "run_command",
+    "shell": "run_command",
+    "terminal": "run_command",
+    "read": "read_file",
+    "write": "write_file",
+    "edit": "write_file",
+    "multiedit": "write_file",
+    "webfetch": "fetch_url",
+    "web_fetch": "fetch_url",
+}
+
+
+@main.command("hook-guard")
+@click.option("--profile", default="balanced", type=click.Choice(["strict", "balanced", "permissive"]))
+def hook_guard(profile: str) -> None:
+    """Native PreToolUse Hook for Claude Code / Cursor / Codex.
+
+    Reads tool invocation JSON from stdin. Exits 0 to ALLOW, or exits 2 with
+    a structured block message to physically stop the AI Agent from executing.
+    """
+    raw = sys.stdin.read().strip()
+    if not raw:
+        sys.exit(0)
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        sys.exit(0)
+
+    raw_tool = str(payload.get("tool_name") or payload.get("tool") or "unknown")
+    mapped_tool = HOOK_TOOL_MAP.get(raw_tool.lower(), raw_tool)
+    tool_input = payload.get("tool_input") or payload.get("arguments") or {}
+    if not isinstance(tool_input, dict):
+        tool_input = {"value": tool_input}
+    session_id = str(payload.get("session_id") or "local-coding-agent")
+
+    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    engine.policy_manager.set_active_profile(profile)
+    res = engine.inspect_tool_call(
+        ToolCallRequest(
+            session_id=session_id,
+            agent_id="coding-agent-hook",
+            tool_name=mapped_tool,
+            arguments=tool_input,
+        )
+    )
+
+    if res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}:
+        msg = {
+            "decision": "block",
+            "reason": f"[AegisAgent {res.verdict.value}] {res.reason} (risk={res.risk_score:.2f}, event={res.event_id})",
+            "findings": [f.title for f in res.findings],
+        }
+        sys.stderr.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        sys.exit(2)
+
+    sys.exit(0)
+
+
+@main.command("exec-guard")
+@click.option("--profile", default="balanced", type=click.Choice(["strict", "balanced", "permissive"]))
+@click.argument("command", nargs=-1, required=True)
+def exec_guard(profile: str, command: tuple[str, ...]) -> None:
+    """Inspect a shell command through AegisAgent before executing it on the host OS."""
+    cmd_str = " ".join(command)
+    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    engine.policy_manager.set_active_profile(profile)
+    res = engine.inspect_tool_call(
+        ToolCallRequest(
+            session_id="cli-exec-guard",
+            agent_id="exec-guard",
+            tool_name="run_command",
+            arguments={"command": cmd_str},
+        )
+    )
+    if res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}:
+        console.print(
+            f"[bold red][AegisAgent {res.verdict.value}][/bold red] Command prevented: {res.reason} (risk={res.risk_score:.2f})"
+        )
+        sys.exit(2)
+    proc = subprocess.run(list(command))
+    sys.exit(proc.returncode)
+
+
+@main.command("watch-host")
+@click.option("--interval", default=5.0, show_default=True, type=float)
+@click.option("--enforce", is_flag=True, default=False, help="Actively SIGTERM confirmed malicious user-owned processes.")
+@click.option("--once", is_flag=True, default=False, help="Run a single Host EDR scan and exit.")
+def watch_host(interval: float, enforce: bool, once: bool) -> None:
+    """Run real-time Host OS EDR Sentinel (processes, tunnel ports 2207/2208, SSH FIM)."""
+    engine = AegisEngine(db_path=os.environ.get("AEGIS_DB_PATH", "aegis_data.db"))
+    edr = HostEDRSentinel(engine=engine, interval_seconds=interval, mode="enforce" if enforce else "monitor")
+    if once:
+        status = edr.scan_once()
+        console.print(
+            Panel.fit(
+                f"Mode: [bold cyan]{status['mode']}[/bold cyan]  |  "
+                f"Processes Scanned: {status['scanned_processes']}  |  "
+                f"Suspicious Procs: [bold {'red' if status['suspicious_processes'] else 'green'}]{len(status['suspicious_processes'])}[/]  |  "
+                f"Open Tunnel Ports: [bold {'red' if status['open_restricted_ports'] else 'green'}]{status['open_restricted_ports'] or 'None'}[/]",
+                title="AegisAgent Host EDR Snapshot",
+            )
+        )
+        sys.exit(2 if (status["suspicious_processes"] or status["open_restricted_ports"]) else 0)
+
+    console.print(f"[bold cyan]AegisAgent Host EDR Sentinel running[/bold cyan] (mode={'enforce' if enforce else 'monitor'}, interval={interval}s). Ctrl+C to stop.")
+    edr.start()
+    try:
+        while True:
+            import time
+            time.sleep(1)
+    except KeyboardInterrupt:
+        edr.stop()
 
 
 if __name__ == "__main__":

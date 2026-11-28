@@ -24,6 +24,7 @@ from aegis.models import (
     ToolCallRequest,
 )
 from aegis.proxy.openai_proxy import create_proxy_router
+from aegis.host_edr import HostEDRSentinel
 from aegis.iso27001 import IsoAuditReport, run_iso27001_audit
 from aegis.killchain import get_killchain_scenario, replay_killchain_training
 from aegis.redteam import get_redteam_scenarios, run_redteam_benchmark
@@ -36,6 +37,11 @@ class ProfileUpdateRequest(BaseModel):
 class PolicyPatchRequest(BaseModel):
     updates: Dict[str, Any]
     persist: bool = False
+
+
+class EdrConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    mode: Optional[str] = None
 
 
 def create_app(
@@ -69,6 +75,16 @@ def create_app(
     app.state.latest_iso_report: IsoAuditReport = run_iso27001_audit(
         engine, trigger="startup", auto_fix=False, record_event=True
     )
+    # Initialize real-time Host EDR & FIM Sentinel (starts automatically on non-memory DB servers)
+    edr = HostEDRSentinel(
+        engine=engine,
+        interval_seconds=float(os.environ.get("AEGIS_EDR_INTERVAL", "5.0")),
+        mode=os.environ.get("AEGIS_EDR_MODE", "monitor"),
+    )
+    app.state.edr = edr
+    if str(resolved_db) != ":memory:":
+        edr.scan_once()
+        edr.start()
 
     # Mount OpenAI-compatible security reverse proxy
     app.include_router(create_proxy_router(engine))
@@ -233,6 +249,44 @@ def create_app(
         report = run_iso27001_audit(engine, trigger="auto_harden", auto_fix=True, record_event=True)
         app.state.latest_iso_report = report
         return report
+
+    # --- Host OS EDR & PreToolUse Hook Protection ---
+    @app.get("/api/edr/status")
+    def get_edr_status() -> Dict[str, Any]:
+        return edr.get_status()
+
+    @app.post("/api/edr/scan")
+    def trigger_edr_scan() -> Dict[str, Any]:
+        return edr.scan_once()
+
+    @app.post("/api/edr/config")
+    def update_edr_config(req: EdrConfigRequest) -> Dict[str, Any]:
+        if req.mode is not None and req.mode not in {"monitor", "enforce"}:
+            raise HTTPException(status_code=400, detail="mode must be 'monitor' or 'enforce'")
+        return edr.configure(enabled=req.enabled, mode=req.mode)
+
+    @app.get("/api/edr/hook-snippet")
+    def get_hook_snippet() -> Dict[str, Any]:
+        aegis_bin = str(Path(os.sys.executable).parent / "aegis")
+        return {
+            "aegis_bin": aegis_bin,
+            "claude_code_settings_json": {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash|Read|Write|Edit|WebFetch",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"{aegis_bin} hook-guard",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+            "mcp_proxy_example": f"{aegis_bin}-mcp-proxy --server-name my-mcp -- python your_mcp_server.py",
+        }
 
     # --- Live WebSocket Stream for SOC Dashboard ---
     @app.websocket("/ws/events")

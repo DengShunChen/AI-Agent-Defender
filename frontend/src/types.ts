@@ -228,3 +228,42 @@ export interface IsoAuditReport {
   actions_taken: string[];
   timestamp: string;
 }
+
+export interface HostEdrFimFile {
+  path: string;
+  exists: boolean;
+  baseline_hash?: string | null;
+  current_hash?: string | null;
+  status: string;
+  checked_at: string;
+}
+
+export interface HostEdrStatus {
+  enabled: boolean;
+  running: boolean;
+  mode: 'monitor' | 'enforce';
+  interval_seconds: number;
+  scan_count: number;
+  last_scan_at?: string | null;
+  scanned_processes: number;
+  suspicious_processes: Array<{
+    pid: number;
+    ppid: number;
+    user: string;
+    command: string;
+    rules: string[];
+    top_title: string;
+    terminated: boolean;
+    detected_at: string;
+  }>;
+  open_restricted_ports: number[];
+  monitored_ports: number[];
+  fim_files: HostEdrFimFile[];
+  recent_alerts: Array<Record<string, unknown>>;
+}
+
+export interface HookSnippetResponse {
+  aegis_bin: string;
+  claude_code_settings_json: Record<string, unknown>;
+  mcp_proxy_example: string;
+}

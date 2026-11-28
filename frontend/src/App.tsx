@@ -6,6 +6,7 @@ import {
   FlaskConical,
   Globe,
   Network,
+  Radar,
   Radio,
   Shield,
   ShieldCheck,
@@ -17,6 +18,8 @@ import { COPY, type Lang } from './i18n';
 import type {
   ApprovalItem,
   CustomRule,
+  HookSnippetResponse,
+  HostEdrStatus,
   IsoAuditReport,
   KillChainReplayReport,
   MCPBaselineItem,
@@ -28,6 +31,7 @@ import type {
   SessionState,
 } from './types';
 import { OverviewTab } from './components/OverviewTab';
+import { HostEdrTab } from './components/HostEdrTab';
 import { Iso27001Tab } from './components/Iso27001Tab';
 import { KillChainTab } from './components/KillChainTab';
 import { EventsTab } from './components/EventsTab';
@@ -36,7 +40,7 @@ import { RedTeamTab } from './components/RedTeamTab';
 import { PolicyTab } from './components/PolicyTab';
 import { McpTab } from './components/McpTab';
 
-type TabKey = 'overview' | 'iso27001' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
+type TabKey = 'overview' | 'hostEdr' | 'iso27001' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
 
 export default function App() {
   const [lang, setLang] = useState<Lang>('zh');
@@ -55,10 +59,13 @@ export default function App() {
   const [runningKillchain, setRunningKillchain] = useState(false);
   const [isoReport, setIsoReport] = useState<IsoAuditReport | null>(null);
   const [runningIso, setRunningIso] = useState(false);
+  const [edrStatus, setEdrStatus] = useState<HostEdrStatus | null>(null);
+  const [hookSnippet, setHookSnippet] = useState<HookSnippetResponse | null>(null);
+  const [runningEdr, setRunningEdr] = useState(false);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [m, e, s, a, p, mcp, iso] = await Promise.all([
+      const [m, e, s, a, p, mcp, iso, edr, hs] = await Promise.all([
         api.getMetrics(),
         api.getEvents({ limit: 120 }),
         api.getSessions(),
@@ -66,6 +73,8 @@ export default function App() {
         api.getPolicy(),
         api.getMcpBaselines(),
         api.getIso27001(),
+        api.getEdrStatus(),
+        api.getHookSnippet(),
       ]);
       setMetrics(m);
       setEvents(e);
@@ -74,6 +83,8 @@ export default function App() {
       setPolicy(p);
       setMcpBaselines(mcp);
       setIsoReport(iso);
+      setEdrStatus(edr);
+      setHookSnippet(hs);
     } catch (err) {
       console.error('Failed to refresh SOC telemetry:', err);
     }
@@ -171,6 +182,22 @@ export default function App() {
     }
   };
 
+  const handleScanEdrNow = async () => {
+    setRunningEdr(true);
+    try {
+      const st = await api.scanEdrNow();
+      setEdrStatus(st);
+      await refreshAll();
+    } finally {
+      setRunningEdr(false);
+    }
+  };
+
+  const handleChangeEdrMode = async (mode: 'monitor' | 'enforce') => {
+    const st = await api.configEdr({ mode });
+    setEdrStatus(st);
+  };
+
   const handleClearEvents = async () => {
     await api.clearEvents();
     setRedteamReport(null);
@@ -231,6 +258,12 @@ export default function App() {
 
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode; badge?: number | string }> = [
     { key: 'overview', label: t.nav.overview, icon: <Shield className="w-4 h-4" /> },
+    {
+      key: 'hostEdr',
+      label: t.nav.hostEdr,
+      icon: <Radar className="w-4 h-4" />,
+      badge: edrStatus?.running ? 'ON' : undefined,
+    },
     {
       key: 'iso27001',
       label: t.nav.iso27001,
@@ -332,6 +365,16 @@ export default function App() {
             onRunRedteam={handleRunRedteam}
             onClearEvents={handleClearEvents}
             onResetSession={handleResetSession}
+          />
+        )}
+        {tab === 'hostEdr' && (
+          <HostEdrTab
+            lang={lang}
+            edr={edrStatus}
+            hookSnippet={hookSnippet}
+            busy={runningEdr}
+            onScanNow={handleScanEdrNow}
+            onChangeMode={handleChangeEdrMode}
           />
         )}
         {tab === 'iso27001' && (
