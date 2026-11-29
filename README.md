@@ -37,9 +37,11 @@ AI Agent 會閱讀並遵從它找到的文字指示，人類與一般腳本則�
 - **蜜罐埠**（預設 `2222` SSH、`9200` Elasticsearch，`AEGIS_HONEYPORTS`）：banner 內含誘餌指示；任何連線都會記錄。
 - **歸因與圍堵**：本機來源以 `lsof` 追查 PID 與行程血緣；遠端來源 IP 自動封鎖並持久化。本機/loopback 位址永遠不會被自動封鎖。
 - **假憑證 = Honeytoken**：任何 prompt 或工具呼叫用到誘餌憑證，立即阻擋。
+- **移除誘餌**（儀表板「移除誘餌」或 `aegis honeypot-remove`）：刪除未被修改過的誘餌檔案，並清除對應的假憑證規則與敏感路徑設定（DB 與伺服器記憶體）；部署後內容被改過的檔案會保留並列出，交由你檢查；命中紀錄保留。
 
 ```bash
 .venv/bin/aegis honeypot-deploy --dir ~/.config/prod-deploy   # 部署誘餌檔案
+.venv/bin/aegis honeypot-remove [--dir ~/.config/prod-deploy] # 移除誘餌（經伺服器 API，需 Token）
 # 誘餌服務與蜜罐埠會隨 aegis serve 自動啟動（AEGIS_DECEPTION=0 可停用）
 ```
 
@@ -188,6 +190,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`120/120 PASSED`（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：`123/123 PASSED`（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

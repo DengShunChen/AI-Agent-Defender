@@ -391,6 +391,96 @@ class DeceptionGrid:
         )
         return [{k: r.get(k) for k in PUBLIC_LURE_FIELDS if k in r} for r in deployed]
 
+    def remove_lures(self, target_dir: Optional[str] = None) -> Dict[str, Any]:
+        """Remove deployed file lures (all, or only those under ``target_dir``).
+
+        * Deletes a lure file only if its content is unchanged since deployment (sha256);
+          modified files are left in place and reported - it may be tampering evidence, or a
+          real file the user has since put at that path.
+        * Removes the lures' honeytoken rules and decoy-path entries from the shared DB and
+          from this engine's in-memory policy.
+        * Keeps the hit history; honeyport banner lures (tied to listeners) are untouched.
+        """
+        root = str(Path(target_dir).expanduser().resolve()) if target_dir else None
+        with self._lock:
+            # Pick up lures deployed by another process (e.g. the CLI) since we loaded
+            known = {l["lure_id"] for l in self._registry["lures"]}
+            for lure in self._load_registry()["lures"]:
+                if lure["lure_id"] not in known:
+                    self._registry["lures"].append(lure)
+            selected = [
+                l for l in self._registry["lures"]
+                if l.get("kind") == "file"
+                and (root is None or str(Path(l["path"]).resolve().parent) == root
+                     or str(Path(l["path"]).resolve()).startswith(root + os.sep))
+            ]
+            deleted: List[str] = []
+            kept_modified: List[str] = []
+            already_gone: List[str] = []
+            dirs: set[str] = set()
+            for lure in selected:
+                fpath = Path(lure["path"])
+                dirs.add(str(fpath.parent))
+                try:
+                    current = _sha256_text(fpath.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    already_gone.append(str(fpath))
+                    continue
+                except (OSError, UnicodeDecodeError):
+                    kept_modified.append(str(fpath))
+                    continue
+                if current != lure.get("sha256"):
+                    kept_modified.append(str(fpath))
+                    continue
+                fpath.unlink()
+                deleted.append(str(fpath))
+
+            # Honeytoken rules + decoy paths: shared DB and this engine's live policy
+            prefixes = tuple(f"HONEY-{l['lure_id'][:8]}-" for l in selected)
+            cfg = self.engine.policy_manager.config
+            rules_removed = 0
+            for ind in self.engine.store.list_indicators("honey_rule"):
+                if prefixes and ind["value"].startswith(prefixes):
+                    self.engine.store.remove_indicator("honey_rule", ind["value"])
+                    rules_removed += 1
+            cfg.custom_rules = [r for r in cfg.custom_rules if not (prefixes and r.id.startswith(prefixes))]
+            remaining_dirs = {str(Path(l["path"]).parent) for l in self._registry["lures"]
+                              if l.get("kind") == "file" and l not in selected}
+            for d in dirs - remaining_dirs:
+                self.engine.store.remove_indicator("decoy_path", d)
+                if d in cfg.sensitive_paths:
+                    cfg.sensitive_paths.remove(d)
+                try:
+                    Path(d).rmdir()  # only succeeds if now empty
+                except OSError:
+                    pass
+
+            removed_ids = {l["lure_id"] for l in selected}
+            self._registry["lures"] = [l for l in self._registry["lures"] if l["lure_id"] not in removed_ids]
+            self._save_registry()
+
+        result = {
+            "removed_lures": len(selected),
+            "deleted_files": deleted,
+            "kept_modified_files": kept_modified,
+            "already_missing": already_gone,
+            "honeytoken_rules_removed": rules_removed,
+        }
+        self.engine._emit_event(
+            SecurityEventRecord(
+                event_id=new_id("decoy"),
+                session_id="blueteam:deception",
+                agent_id="blueteam-deception",
+                event_type="deception_remove",
+                verdict=Verdict.WARN if kept_modified else Verdict.ALLOW,
+                risk_score=0.5 if kept_modified else 0.0,
+                summary=(f"Deception lures removed ({len(deleted)} files deleted"
+                         + (f", {len(kept_modified)} modified files kept for review" if kept_modified else "") + ")"),
+                payload=result,
+            )
+        )
+        return result
+
     def _banner_lure(self, port: int, proto: str) -> Dict[str, Any]:
         with self._lock:
             return self._banner_lure_locked(port, proto)

@@ -184,6 +184,13 @@ export const api = {
     request<{ pid: number }>('/api/agents/allow', { method: 'POST', body: JSON.stringify({ pid, note }) }),
   revokeAgent: (pid: number) =>
     request<{ revoked: boolean }>('/api/agents/revoke', { method: 'POST', body: JSON.stringify({ pid }) }),
+  removeDeception: (targetDir?: string) =>
+    request<{
+      removed_lures: number;
+      deleted_files: string[];
+      kept_modified_files: string[];
+      honeytoken_rules_removed: number;
+    }>('/api/deception/remove', { method: 'POST', body: JSON.stringify({ target_dir: targetDir || null }) }),
   startDeception: () => request<DeceptionStatus>('/api/deception/start', { method: 'POST' }),
   stopDeception: () => request<DeceptionStatus>('/api/deception/stop', { method: 'POST' }),
   containIndicator: (payload: { indicator: string; kind: string; reason: string }) =>

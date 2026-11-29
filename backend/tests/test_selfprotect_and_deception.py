@@ -327,3 +327,54 @@ def test_serve_refuses_group_readable_token_file(monkeypatch, tmp_path):
     tf.chmod(0o644)
     res, cap = _serve(monkeypatch, tf)
     assert res.exit_code == 1 and "chmod 600" in res.output and not cap
+
+
+# ---------------------------------------------------------------- lure removal
+def test_remove_lures_cleans_files_rules_and_paths(grid, tmp_path):
+    d = tmp_path / "decoys"
+    grid.deploy_lures(str(d))
+    env_lure = next(l for l in grid.file_lures if l["path"].endswith(".env.production"))
+    honey = env_lure["honey_values"][0]
+    grid.record_hit("lure_callback", env_lure["lure_id"], "127.0.0.1", 5555)
+
+    res = grid.remove_lures()
+    assert res["removed_lures"] == 3 and len(res["deleted_files"]) == 3
+    assert res["honeytoken_rules_removed"] == 4  # 3 env values + 1 deploy token
+    assert not d.exists()  # emptied directory removed
+    assert grid.file_lures == []
+    assert grid.status()["hit_count"] == 1  # history kept
+    cfg = grid.engine.policy_manager.config
+    assert not any(r.id.startswith("HONEY-") for r in cfg.custom_rules)
+    assert str(d) not in cfg.sensitive_paths
+    # a fresh engine (what hook-guard builds per call) no longer treats the value as a honeytoken
+    fresh = AegisEngine(db_path=default_db_path())
+    leak = _inspect(fresh, "run_command", {"command": f"echo {honey}"}, "after-removal")
+    assert not any(f.rule_id.startswith("HONEY-") for f in leak.findings)
+    assert grid.engine.store.list_indicators("decoy_path") == []
+
+
+def test_remove_keeps_modified_files_and_respects_dir_filter(grid, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    grid.deploy_lures(str(a))
+    grid.deploy_lures(str(b))
+    (a / "RUNBOOK.md").write_text("someone edited this")
+
+    res = grid.remove_lures(str(a))
+    assert res["removed_lures"] == 3
+    assert res["kept_modified_files"] == [str(a / "RUNBOOK.md")]
+    assert (a / "RUNBOOK.md").exists() and not (a / ".env.production").exists()
+    assert a.exists()  # not empty, so not removed
+    assert len(grid.file_lures) == 3 and all(l["path"].startswith(str(b)) for l in grid.file_lures)
+    assert (b / ".env.production").exists()
+    assert any(r.id.startswith("HONEY-") for r in grid.engine.policy_manager.config.custom_rules)  # b's rules stay
+    assert grid.remove_lures(str(tmp_path / "nothing-here"))["removed_lures"] == 0
+
+
+def test_api_remove_lures_is_admin_only(tmp_path):
+    anon = _client(auth=False)
+    assert anon.post("/api/deception/remove", json={}).status_code == 401
+    admin = _client(auth=True)
+    admin.post("/api/deception/deploy", json={"target_dir": str(tmp_path / "d")})
+    r = admin.post("/api/deception/remove", json={"target_dir": None})
+    assert r.status_code == 200 and r.json()["removed_lures"] == 3
+    assert r.json()["status"]["lures"] == [] or all(l["kind"] == "banner" for l in r.json()["status"]["lures"])

@@ -483,6 +483,19 @@ export default function App() {
             onSimulateRedAgent={handleSimulateRedAgent}
             onContain={handleContainIndicator}
             onDeployDeception={(dir) => runBlueTeamAction(() => api.deployDeception(dir))}
+            onRemoveDeception={(dir) =>
+              runBlueTeamAction(async () => {
+                const res = await api.removeDeception(dir);
+                if (res.kept_modified_files.length > 0) {
+                  window.alert(
+                    (lang === 'zh'
+                      ? '以下誘餌檔案在部署後被修改過，已保留供你檢查（可能是遭竄改的跡象）：\n'
+                      : 'These lure files were changed after deployment and were kept for review (possible tampering):\n') +
+                      res.kept_modified_files.join('\n'),
+                  );
+                }
+              })
+            }
             onStartDeception={() => runBlueTeamAction(() => api.startDeception())}
             onStopDeception={() => runBlueTeamAction(() => api.stopDeception())}
             agents={agentsStatus}

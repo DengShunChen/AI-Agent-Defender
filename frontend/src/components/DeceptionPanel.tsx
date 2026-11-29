@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bot, FileWarning, Play, Radio, Square, Target } from 'lucide-react';
+import { Bot, FileWarning, Play, Radio, Square, Target, Trash2 } from 'lucide-react';
 import type { DeceptionHit, DeceptionStatus } from '../types';
 import type { Lang } from '../i18n';
 
@@ -8,6 +8,7 @@ interface Props {
   deception: DeceptionStatus | undefined;
   busy: boolean;
   onDeploy: (targetDir?: string) => void;
+  onRemove: (targetDir?: string) => void;
   onStart: () => void;
   onStop: () => void;
 }
@@ -33,7 +34,7 @@ const intelTask = (h: DeceptionHit): string | null => {
   return null;
 };
 
-export const DeceptionPanel: React.FC<Props> = ({ lang, deception, busy, onDeploy, onStart, onStop }) => {
+export const DeceptionPanel: React.FC<Props> = ({ lang, deception, busy, onDeploy, onRemove, onStart, onStop }) => {
   const zh = lang === 'zh';
   const [dir, setDir] = useState('');
   const fileLures = deception?.lures.filter((l) => l.kind === 'file') || [];
@@ -122,6 +123,20 @@ export const DeceptionPanel: React.FC<Props> = ({ lang, deception, busy, onDeplo
             <button type="submit" disabled={busy}
               className="px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/40 cursor-pointer disabled:opacity-50">
               {zh ? '部署誘餌' : 'Deploy lures'}
+            </button>
+            <button
+              type="button"
+              disabled={busy || fileLures.length === 0}
+              onClick={() => {
+                const target = dir.trim();
+                const msg = zh
+                  ? `移除${target ? `「${target}」中的` : '全部'}誘餌檔案與對應的假憑證規則？\n內容被改過的檔案會保留，交由你檢查；命中紀錄會保留。`
+                  : `Remove ${target ? `lures in "${target}"` : 'all lure files'} and their honeytoken rules?\nFiles changed since deployment are kept for review; hit history is kept.`;
+                if (window.confirm(msg)) onRemove(target || undefined);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="w-3 h-3" /> {zh ? '移除誘餌' : 'Remove lures'}
             </button>
           </form>
           <ul className="space-y-1 text-[11px] font-mono max-h-28 overflow-y-auto">

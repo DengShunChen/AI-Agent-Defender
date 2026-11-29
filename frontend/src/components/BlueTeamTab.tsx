@@ -26,6 +26,7 @@ interface Props {
   onSimulateRedAgent: () => void;
   onContain: (indicator: string, kind: string, reason: string) => Promise<void>;
   onDeployDeception: (targetDir?: string) => void;
+  onRemoveDeception: (targetDir?: string) => void;
   onStartDeception: () => void;
   onStopDeception: () => void;
   agents: AgentsStatus | null;
@@ -48,6 +49,7 @@ export const BlueTeamTab: React.FC<Props> = ({
   onSimulateRedAgent,
   onContain,
   onDeployDeception,
+  onRemoveDeception,
   onStartDeception,
   onStopDeception,
   agents,
@@ -183,6 +185,7 @@ export const BlueTeamTab: React.FC<Props> = ({
         deception={status?.deception}
         busy={busy}
         onDeploy={onDeployDeception}
+        onRemove={onRemoveDeception}
         onStart={onStartDeception}
         onStop={onStopDeception}
       />

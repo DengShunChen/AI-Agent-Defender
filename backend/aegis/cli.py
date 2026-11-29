@@ -579,6 +579,33 @@ def honeypot_deploy(target_dir: str | None) -> None:
     console.print(table)
 
 
+@main.command("honeypot-remove")
+@click.option("--dir", "target_dir", default=None, help="Only remove lures in this directory (default: all lure files).")
+@click.option("--url", default="http://127.0.0.1:8765", show_default=True)
+@click.option("--token", default=None, help="Admin token (prompted if omitted; never stored).")
+def honeypot_remove(target_dir: str | None, url: str, token: str | None) -> None:
+    """Remove deployed lure files and their honeytoken rules (via the running server's API,
+    so its in-memory rules are cleared too)."""
+    import httpx
+
+    tok = token or click.prompt("AegisAgent admin token", hide_input=True)
+    try:
+        resp = httpx.post(url.rstrip("/") + "/api/deception/remove", json={"target_dir": target_dir},
+                          headers={"X-Aegis-Token": tok}, timeout=15)
+    except httpx.HTTPError as exc:
+        console.print(f"[bold red]Cannot reach the AegisAgent server at {url}: {exc}[/bold red]")
+        sys.exit(1)
+    if resp.status_code == 401:
+        console.print("[bold red]Unauthorized: wrong or expired admin token[/bold red]")
+        sys.exit(1)
+    resp.raise_for_status()
+    res = resp.json()
+    console.print(f"[green]Removed {res['removed_lures']} lures; deleted {len(res['deleted_files'])} files; "
+                  f"removed {res['honeytoken_rules_removed']} honeytoken rules.[/green]")
+    for f in res["kept_modified_files"]:
+        console.print(f"[yellow]Kept (content changed since deployment, review manually): {f}[/yellow]")
+
+
 @main.command("netguard")
 @click.option("--backend", type=click.Choice(["pf", "nft", "dry-run"]), default="dry-run", show_default=True)
 @click.option("--socket-path", default=None, help="Unix socket (default /var/run/aegis-netguard.sock).")

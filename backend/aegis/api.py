@@ -408,6 +408,11 @@ def create_app(
         lures = deception.deploy_lures(req.target_dir)
         return {"deployed_count": len(lures), "lures": lures, "status": deception.status()}
 
+    @app.post("/api/deception/remove")
+    def remove_deception_lures(req: DeceptionDeployRequest) -> Dict[str, Any]:
+        result = deception.remove_lures(req.target_dir)
+        return {**result, "status": deception.status()}
+
     @app.post("/api/deception/start")
     def start_deception() -> Dict[str, Any]:
         return deception.start()
