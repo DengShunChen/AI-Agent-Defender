@@ -57,7 +57,9 @@ profiles:
     require_hitl_for_tiers: []
     default_unknown_tool_action: "allow"
 
-workspace_root: "/Users/chendengshun/AI_defender"
+# Agent workspace boundary. null = auto-detect:
+#   $AEGIS_WORKSPACE_ROOT > hook payload cwd (per project) > git repo of the current directory > current directory
+workspace_root: null
 
 tool_rules:
   shell_exec:

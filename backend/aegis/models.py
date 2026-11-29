@@ -296,7 +296,8 @@ class PolicyConfig(BaseModel):
     version: str = "1.0"
     active_profile: str = "balanced"
     profiles: Dict[str, ProfileConfig] = Field(default_factory=dict)
-    workspace_root: str = "/Users/chendengshun/AI_defender"
+    # None = auto-detect (see aegis.paths.detect_workspace_root); resolved by PolicyManager
+    workspace_root: Optional[str] = None
     tool_rules: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     sensitive_paths: List[str] = Field(default_factory=list)
     blocked_domains: List[str] = Field(default_factory=list)

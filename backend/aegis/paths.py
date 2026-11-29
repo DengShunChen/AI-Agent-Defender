@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_POLICY_FILE = PACKAGE_DIR / "policies" / "default_policy.yaml"
@@ -66,3 +66,22 @@ PROTECTED_RELATIVE_FRAGMENTS = (
     ".claude/settings.local.json",
     ".aegis/",
 )
+
+
+def detect_workspace_root(start: Optional[str] = None) -> str:
+    """Directory an agent is expected to work in (the path-traversal / sandbox boundary).
+
+    Order: ``$AEGIS_WORKSPACE_ROOT`` > enclosing git repository of ``start`` (or the
+    current directory) > ``start`` / current directory itself. Never hardcoded per machine.
+    """
+    env = os.environ.get("AEGIS_WORKSPACE_ROOT", "").strip()
+    if env:
+        return str(Path(env).expanduser().resolve())
+    try:
+        base = (Path(start).expanduser() if start else Path.cwd()).resolve()
+    except OSError:
+        base = Path.cwd()
+    for d in (base, *base.parents):
+        if (d / ".git").exists():
+            return str(d)
+    return str(base)

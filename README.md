@@ -27,6 +27,7 @@
 - **SELF-001 防竄改規則**：阻擋 Agent 修改/刪除 `~/.aegis`、政策檔、`.claude/settings*.json`，或 `pkill`/`launchctl` 停止 AegisAgent。
 - **hook-guard fail-closed**：輸入格式錯誤或檢測失敗時直接阻擋（`AEGIS_HOOK_FAIL_OPEN=1` 可改回放行）。
 - Docker 只綁定 `127.0.0.1:8765`。
+- **工作區邊界自動判斷**（路徑穿越檢查與沙箱邊界用）：`AEGIS_WORKSPACE_ROOT` > 政策檔明確設定的 `workspace_root` > hook 收到的 Agent 專案目錄（`cwd`）> 目前目錄所在的 git repo > 目前目錄。不寫死任何機器路徑，自動判斷的值也不會寫回政策檔。
 
 > 限制：以「同一個 OS 使用者」執行的紅隊程序仍可能直接終止伺服器行程。要真正隔離，請以獨立的系統帳號執行 AegisAgent。
 
@@ -190,6 +191,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`123/123 PASSED`（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：`126/126 PASSED`（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

@@ -486,7 +486,7 @@ def run_iso27001_audit(
             severity="high",
             weight=8,
             evidence=f"workspace_root={ws_resolved} (exists={ws.exists()})",
-            remediation="Set `workspace_root` in policy to a dedicated project directory (never `/` or `$HOME`).",
+            remediation="Run AegisAgent from the project directory, or set AEGIS_WORKSPACE_ROOT / policy `workspace_root` to a dedicated project directory (never `/` or `$HOME`).",
         )
     )
 

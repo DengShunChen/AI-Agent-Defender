@@ -378,3 +378,57 @@ def test_api_remove_lures_is_admin_only(tmp_path):
     r = admin.post("/api/deception/remove", json={"target_dir": None})
     assert r.status_code == 200 and r.json()["removed_lures"] == 3
     assert r.json()["status"]["lures"] == [] or all(l["kind"] == "banner" for l in r.json()["status"]["lures"])
+
+
+# ---------------------------------------------------------------- workspace root (portability)
+def test_workspace_root_auto_detection(monkeypatch, tmp_path):
+    from aegis.paths import detect_workspace_root
+
+    repo = tmp_path / "proj"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "src" / "pkg").mkdir(parents=True)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.delenv("AEGIS_WORKSPACE_ROOT", raising=False)
+    assert detect_workspace_root(str(repo / "src" / "pkg")) == str(repo.resolve())  # git repo root
+    assert detect_workspace_root(str(plain)) == str(plain.resolve())               # no repo: the dir
+    monkeypatch.setenv("AEGIS_WORKSPACE_ROOT", str(plain))
+    assert detect_workspace_root(str(repo)) == str(plain.resolve())                # explicit pin wins
+
+
+def test_policy_does_not_persist_machine_specific_workspace(monkeypatch, tmp_path):
+    import yaml
+
+    from aegis.policies.manager import PolicyManager
+
+    monkeypatch.delenv("AEGIS_WORKSPACE_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    pol = tmp_path / "policy.yaml"
+    pol.write_text("active_profile: balanced\nprofiles:\n  balanced: {}\n")
+    m = PolicyManager(policy_path=pol)
+    assert m.workspace_auto and m.config.workspace_root == str(tmp_path.resolve())
+    m.save_to_disk()
+    assert yaml.safe_load(pol.read_text())["workspace_root"] is None  # stays portable
+
+    pol.write_text("active_profile: balanced\nprofiles:\n  balanced: {}\nworkspace_root: /srv/agents/proj\n")
+    m2 = PolicyManager(policy_path=pol)
+    assert not m2.workspace_auto and m2.config.workspace_root == "/srv/agents/proj"
+    m2.use_agent_cwd(str(tmp_path))  # explicit value is never overridden by the agent's cwd
+    assert m2.config.workspace_root == "/srv/agents/proj"
+    m2.save_to_disk()
+    assert yaml.safe_load(pol.read_text())["workspace_root"] == "/srv/agents/proj"
+
+
+def test_hook_guard_uses_agent_project_cwd_as_workspace(monkeypatch, tmp_path):
+    monkeypatch.delenv("AEGIS_WORKSPACE_ROOT", raising=False)
+    proj_a, proj_b = tmp_path / "projA", tmp_path / "projB"
+    for p in (proj_a, proj_b):
+        (p / ".git").mkdir(parents=True)
+        (p / "notes.md").write_text("hi")
+    inside = {"session_id": "ws-in", "cwd": str(proj_a / "sub"),
+              "tool_name": "Read", "tool_input": {"file_path": str(proj_a / "notes.md")}}
+    outside = {"session_id": "ws-out", "cwd": str(proj_a),
+               "tool_name": "Read", "tool_input": {"file_path": str(proj_b / "notes.md")}}
+    assert _hook(inside) == 0
+    res = _hook_result(outside)
+    assert res.exit_code == 2 and "Out-of-Workspace" in res.output

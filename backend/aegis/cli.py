@@ -425,6 +425,8 @@ def hook_guard(profile: str) -> None:
     try:
         engine = AegisEngine(db_path=default_db_path())
         engine.policy_manager.set_active_profile(profile)
+        # Claude Code sends the project directory as `cwd`: use it as this call's workspace
+        engine.policy_manager.use_agent_cwd(payload.get("cwd"))
         res = engine.inspect_tool_call(
             ToolCallRequest(
                 session_id=session_id,
