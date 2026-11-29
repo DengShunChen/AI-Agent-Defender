@@ -290,3 +290,40 @@ def test_api_deception_endpoints(tmp_path):
     st = client.get("/api/blueteam/status").json()
     assert len(st["deception"]["lures"]) == 3
     assert all("honey_values" not in l and "token_value" not in l for l in st["deception"]["lures"])
+
+
+# ---------------------------------------------------------------- service mode token handling
+def _serve(monkeypatch, token_file):
+    import types
+
+    import uvicorn
+
+    import aegis.api
+
+    captured = {}
+    # stand-in app: no background services, no port binding
+    monkeypatch.setattr(aegis.api, "create_app", lambda admin_token=None, start_services=False:
+                        types.SimpleNamespace(state=types.SimpleNamespace(admin_token=admin_token)))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: captured.update(app=app, **kw))
+    monkeypatch.setenv("AEGIS_ADMIN_TOKEN_FILE", str(token_file))
+    res = CliRunner().invoke(cli_main, ["serve", "--no-access-log"])
+    return res, captured
+
+
+def test_serve_token_file_is_used_and_never_printed(monkeypatch, tmp_path):
+    tf = tmp_path / "admin.token"
+    tf.write_text("file-token-123\n")
+    tf.chmod(0o600)
+    res, cap = _serve(monkeypatch, tf)
+    assert res.exit_code == 0, res.output
+    assert "file-token-123" not in res.output
+    assert cap["app"].state.admin_token == "file-token-123"
+    assert cap["access_log"] is False
+
+
+def test_serve_refuses_group_readable_token_file(monkeypatch, tmp_path):
+    tf = tmp_path / "admin.token"
+    tf.write_text("file-token-123\n")
+    tf.chmod(0o644)
+    res, cap = _serve(monkeypatch, tf)
+    assert res.exit_code == 1 and "chmod 600" in res.output and not cap

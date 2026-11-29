@@ -52,37 +52,54 @@ def main() -> None:
 @main.command()
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", default=8765, show_default=True, type=int)
-def serve(host: str, port: int) -> None:
+@click.option("--access-log/--no-access-log", default=True, show_default=True,
+              help="Per-request access log (turn off for long-running services).")
+def serve(host: str, port: int, access_log: bool) -> None:
     """Start the AegisAgent Security Gateway, Reverse Proxy, and SOC Web Console."""
     from aegis.api import create_app
     from aegis.security import generate_admin_token
 
-    # The admin token lives only in this process's memory: never in env vars (readable via
-    # `ps eww`) or on disk, so a red-team agent on the same host cannot simply read it.
-    # AEGIS_ADMIN_TOKEN_FILE may point to a 0600 file for unattended/container use.
+    # By default the admin token lives only in this process's memory: never in env vars
+    # (readable via `ps eww`) or on disk, so a red-team agent cannot simply read it.
+    # For unattended services (launchd/systemd/containers) AEGIS_ADMIN_TOKEN_FILE may point
+    # to a 0600 file; the token is then NOT printed, so it never lands in a log file.
     token = None
     token_file = os.environ.get("AEGIS_ADMIN_TOKEN_FILE", "").strip()
     if token_file:
+        tf = Path(token_file).expanduser()
         try:
-            token = Path(token_file).expanduser().read_text(encoding="utf-8").strip() or None
+            mode = tf.stat().st_mode & 0o777
+            token = tf.read_text(encoding="utf-8").strip() or None
         except OSError as exc:
             console.print(f"[bold red]Cannot read AEGIS_ADMIN_TOKEN_FILE: {exc}[/bold red]")
             sys.exit(1)
+        if mode & 0o077:
+            console.print(f"[bold red]Refusing AEGIS_ADMIN_TOKEN_FILE with permissions {oct(mode)}: "
+                          f"run `chmod 600 {tf}`[/bold red]")
+            sys.exit(1)
+        if not token:
+            console.print("[bold red]AEGIS_ADMIN_TOKEN_FILE is empty[/bold red]")
+            sys.exit(1)
+    from_file = token is not None
     token = token or generate_admin_token()
 
     app = create_app(admin_token=token, start_services=True)
     shown_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+    if from_file:
+        console_line = f"SOC Console (admin) : [green]http://{shown_host}:{port}/[/green]\n"
+        token_line = f"Admin token         : loaded from {token_file} (not printed)\n"
+    else:
+        console_line = f"SOC Console (admin) : [green]http://{shown_host}:{port}/#token={token}[/green]\n"
+        token_line = (f"Admin token         : [bold]{token}[/bold]\n"
+                      "[dim]The token is valid until this server stops. Do not paste it into an AI agent.[/dim]\n")
     console.print(
         Panel.fit(
-            f"[bold cyan]AegisAgent Security Gateway[/bold cyan]\n"
-            f"SOC Console (admin) : [green]http://{shown_host}:{port}/#token={token}[/green]\n"
-            f"OpenAI Proxy URL    : [yellow]http://{shown_host}:{port}/proxy/v1[/yellow]\n"
-            f"Admin token         : [bold]{token}[/bold]\n"
-            f"[dim]The token is valid until this server stops. Do not paste it into an AI agent.[/dim]",
+            "[bold cyan]AegisAgent Security Gateway[/bold cyan]\n" + console_line
+            + f"OpenAI Proxy URL    : [yellow]http://{shown_host}:{port}/proxy/v1[/yellow]\n" + token_line.rstrip("\n"),
             title="AegisAgent v1.0.0",
         )
     )
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, access_log=access_log)
 
 
 @main.command("scan-prompt")

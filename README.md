@@ -127,6 +127,25 @@ chmod +x install.sh start.sh
 - **紅隊演練 & 實驗室**：一鍵執行 36 項攻防基準測試 + 自訂負載即時檢測
 - **OpenAI 相容安全反向代理**：將任何 Agent 框架的 `base_url` 指向 `http://127.0.0.1:8765/proxy/v1`
 
+### 1b. macOS 常駐服務（launchd）
+以 LaunchAgent 常駐、開機登入後自動啟動、當掉自動重啟。常駐模式下 Token 存在 `~/.aegis/admin.token`（權限必須是 600，否則伺服器拒絕啟動），**不會印到 log**。
+
+```bash
+umask 077; mkdir -p ~/.aegis/logs
+backend/.venv/bin/python -c "import secrets; print(secrets.token_urlsafe(32))" > ~/.aegis/admin.token
+# plist：~/Library/LaunchAgents/com.aegisagent.server.plist
+#   ProgramArguments: backend/.venv/bin/aegis serve --host 127.0.0.1 --port 8765 --no-access-log
+#   EnvironmentVariables: AEGIS_ADMIN_TOKEN_FILE=~/.aegis/admin.token
+#   RunAtLoad / KeepAlive = true，log 在 ~/.aegis/logs/server.log
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.aegisagent.server.plist
+
+pbcopy < ~/.aegis/admin.token        # 複製 Token，貼到 SOC 主控台登入畫面
+launchctl kickstart -k gui/$(id -u)/com.aegisagent.server   # 重啟（更新程式碼後）
+launchctl bootout gui/$(id -u)/com.aegisagent.server        # 停止並移除
+```
+
+> Token 檔案在磁碟上：受 hook 保護的 Agent 讀不到 `~/.aegis`（SELF-001），但未受保護、同一使用者的程序可以讀取。
+
 ### 2. CLI 命令列工具
 ```bash
 cd backend
@@ -169,6 +188,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`118/118 PASSED`（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：`120/120 PASSED`（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）
