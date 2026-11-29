@@ -55,6 +55,8 @@ AI Agent 會閱讀並遵從它找到的文字指示，人類與一般腳本則�
   | Python Agent 直接 exec（無 shell） | — | 12/15（`ps`、`sudo`、`crontab` 是 setuid 程式，無 root 讀不到參數，只記錄為「特權執行」） |
 
   伺服器整體 CPU 約 1%（事件驅動，閒置時幾乎不耗資源）。
+
+  **Linux（未以 root 執行）**：沒有類似 kqueue 的非特權事件機制，只能以 procfs 每 15ms 輪詢，Docker 沙盒實測捕捉率只有 1–4/15（只活幾毫秒的指令大多抓不到）；仍能正確辨識 LLM 連線與 AI 執行環境。Linux 上要完整捕捉需要 root 收集器（例如 netlink proc connector / auditd，介面已定義，尚未實作）。
 - **指令分類**：身分、主機、網路、帳號、行程探測，憑證搜尋、提權探測、雲端 metadata、網段掃描、橫向移動。
 - **判定**：AI 執行環境 + 3 類以上偵察（含高風險類）→ critical；有真實終端機（tty）的指令視為人為操作並降級；踩到誘餌的 Agent 一律 critical。
 - **信任模型**：信任清單只存在伺服器記憶體中，只能透過管理 API（需 Token）加入，以「PID + 啟動時間」識別並每次重新驗證（DB 內的紀錄僅供稽核，不作為信任依據，因為同一使用者的程序都能寫 DB）；伺服器重啟後需重新信任。被 hook 監管的 Agent 只標示為「managed」，不會降低嚴重度（任何程序都能自己呼叫 hook-guard）。已信任的 Agent 若踩到誘餌仍會記錄（代表它可被提示注入）。
@@ -65,6 +67,28 @@ AI Agent 會閱讀並遵從它找到的文字指示，人類與一般腳本則�
 ```
 
 > 限制：未以 root 執行時，只有「已識別的 AI 執行環境」（有 LLM 連線或 Agent 框架特徵）的行程樹會被追蹤；setuid 程式的參數讀不到；Agent 若自行配置 pty 可偽裝成人為操作（有 LLM 連線者最低仍判 high）。完整的全系統 exec 事件需要另外的特權收集器（介面已定義於 `aegis/telemetry.py`，尚未實作）。
+
+### 分級處置（Response）
+- **暫停**：SIGSTOP 整棵行程樹（可恢復、保留鑑識現場、同時停止其網路活動）→ **恢復** → **終止**（SIGTERM + SIGCONT，寬限期後 SIGKILL）。
+- **安全限制**：永遠不會動到 AegisAgent 本身及其上層/子行程、PID ≤ 1、其他使用者的程序、系統程式；每次動作前重新驗證「PID + 啟動時間」。手動處置「已信任的 Agent」或「正在呼叫 API 的程序本身（及其上層）」會被拒絕，必須明確 `force`（儀表板會二次確認）。
+- **模式**：`off` / `manual`（預設）/ `auto`，只存在伺服器記憶體中。環境變數 `AEGIS_RESPONSE_MODE` 只能設 `off` 或 `manual`；`auto` 只能在重新信任自己的 Agent 後，透過管理 API 開啟（信任清單重啟後是空的，若開機就自動處置，會先凍結你自己的 Agent）。`auto` 只會自動暫停「踩到誘餌、且未被信任」的本機 Agent，不碰 GUI 應用程式，每小時上限 5 次。
+- **監看**：被暫停的行程若被其他程序 SIGCONT 恢復，會自動重新暫停並發出「Containment evasion」告警。
+- **處置紀錄**：記錄在伺服器記憶體中並寫入 DB；伺服器重啟後，上次仍在暫停中的處置會列出，交由管理者決定，不會自動恢復。
+
+**網路封鎖（選用，需 root）**：伺服器不以 root 執行，封鎖 IP 需另外啟動 `netguard` 輔助程式。它只接受「封鎖/解除單一 IP」，拒絕 loopback、本機位址、預設閘道與 DNS 伺服器，TTL 最長 24 小時並自行到期；只接受第一個連上的 `aegis serve` 程序（以對端 PID 驗證）。
+
+```bash
+# 1) 先用 dry-run 測試（不改動防火牆）
+sudo .venv/bin/aegis netguard --backend dry-run --client-uid $(id -u)
+# 2) 確認無誤後改用 pf（macOS；規則在 anchor com.apple/aegis）或 nft（Linux；獨立 table inet aegis）
+sudo .venv/bin/aegis netguard --backend pf --client-uid $(id -u)
+sudo .venv/bin/aegis netguard --backend nft --client-uid $(id -u)
+# 驗證：封鎖一個測試 IP 後
+sudo pfctl -a com.apple/aegis -t aegis_block -T show
+sudo pfctl -a com.apple/aegis -s rules
+```
+
+> **nft 後端已在 Docker 沙盒（Linux，root）實測**：封鎖後封包確實被丟棄、TTL 到期自動解除、冒充的客戶端被拒、loopback / metadata / 注入字串被拒、SIGTERM 結束時移除自己的 table。**pf 後端仍未在實機上驗證**（需要 sudo），請先用上面的指令確認後再依賴它。同一使用者的攻擊程序若先終止伺服器，仍可能搶先連上 netguard。
 
 ---
 
@@ -145,6 +169,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`101/101 PASSED`（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：`118/118 PASSED`（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

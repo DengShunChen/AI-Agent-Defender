@@ -79,6 +79,7 @@ class BlueTeamPatrol:
         self.deception.on_contain = self.contain_indicator
         self._seen_deception_seq = self.deception.status()["interaction_seq"]
         self.behavior: Optional[Any] = None  # set by create_app (Phase 2 BehaviorEngine)
+        self.response: Optional[Any] = None  # set by create_app (Phase 3 ResponseEngine)
         self.interval_seconds = max(10.0, interval_seconds)
         self.auto_contain = auto_contain
 
@@ -433,12 +434,25 @@ class BlueTeamPatrol:
         elif kind == "port" and actions:
             self.engine.store.add_indicator("port", re.sub(r"\D", "", indicator), reason=reason)
 
+        # Report honestly what was enforced: AegisAgent-level denylist (tool-call URLs) always;
+        # host packet filter only if the privileged netguard helper applied it.
+        enforced: Dict[str, Any] = {"app": bool(actions) and not actions[0].startswith("Skipped")}
+        if kind == "ip" and enforced["app"] and self.response is not None:
+            try:
+                enforced["network"] = self.response.block_ip(indicator.strip(), reason=reason)
+            except Exception as exc:
+                enforced["network"] = {"enforced": False, "reason": str(exc)}
+        else:
+            enforced["network"] = {"enforced": False, "reason": "no network-level enforcement for this kind"}
+
         record = {
             "containment_id": new_id("soar"),
             "indicator": indicator,
             "kind": kind,
             "reason": reason,
             "actions": actions,
+            "enforced": enforced,
+            # Commands an operator can run manually with root (NOT executed by AegisAgent)
             "macos_pfctl_cmd": pf_cmd,
             "linux_iptables_cmd": iptables_cmd,
             "timestamp": utc_now_iso(),

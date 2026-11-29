@@ -9,11 +9,12 @@ import {
   Sparkles,
   Swords,
 } from 'lucide-react';
-import type { AgentsStatus, BlueTeamStatus } from '../types';
+import type { AgentsStatus, BlueTeamStatus, ResponseStatus } from '../types';
 import type { Lang } from '../i18n';
 import { SeverityBadge } from './Badges';
 import { DeceptionPanel } from './DeceptionPanel';
 import { AgentsPanel } from './AgentsPanel';
+import { ResponsePanel } from './ResponsePanel';
 
 interface Props {
   lang: Lang;
@@ -30,6 +31,11 @@ interface Props {
   agents: AgentsStatus | null;
   onAllowAgent: (pid: number, note: string) => void;
   onRevokeAgent: (pid: number) => void;
+  response: ResponseStatus | null;
+  onSetResponseMode: (mode: string) => void;
+  onSuspendAgent: (pid: number, start: string) => void;
+  onKillAgent: (pid: number, start: string) => void;
+  onResumeAction: (actionId: string) => void;
 }
 
 export const BlueTeamTab: React.FC<Props> = ({
@@ -47,6 +53,11 @@ export const BlueTeamTab: React.FC<Props> = ({
   agents,
   onAllowAgent,
   onRevokeAgent,
+  response,
+  onSetResponseMode,
+  onSuspendAgent,
+  onKillAgent,
+  onResumeAction,
 }) => {
   const [indicator, setIndicator] = useState('');
   const [kind, setKind] = useState<'domain' | 'ip' | 'port' | 'session'>('ip');
@@ -154,7 +165,18 @@ export const BlueTeamTab: React.FC<Props> = ({
         />
       </div>
 
-      <AgentsPanel lang={lang} agents={agents} busy={busy} onAllow={onAllowAgent} onRevoke={onRevokeAgent} />
+      <AgentsPanel
+        lang={lang}
+        agents={agents}
+        busy={busy}
+        onAllow={onAllowAgent}
+        onRevoke={onRevokeAgent}
+        responseMode={response?.mode || 'manual'}
+        onSuspend={onSuspendAgent}
+        onKill={onKillAgent}
+      />
+
+      <ResponsePanel lang={lang} response={response} busy={busy} onSetMode={onSetResponseMode} onResume={onResumeAction} />
 
       <DeceptionPanel
         lang={lang}

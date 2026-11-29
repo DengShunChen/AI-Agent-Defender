@@ -402,3 +402,29 @@ export interface AgentsStatus {
   idle_ai_runtimes: number;
   allowlist: Array<{ value: string; label: string; reason: string; created_at: string }>;
 }
+
+export interface ResponseAction {
+  action_id: string;
+  kind: 'suspend' | 'kill' | 'block_ip';
+  pid?: number;
+  ip?: string;
+  start?: string;
+  command?: string;
+  trust?: string;
+  tree?: number[];
+  reason: string;
+  auto: boolean;
+  status: string;
+  evasions?: number;
+  created_at: string;
+}
+
+export interface ResponseStatus {
+  mode: 'off' | 'manual' | 'auto';
+  watchdog_running: boolean;
+  netguard: { available: boolean; reason?: string; backend?: string; blocked?: number };
+  auto_actions_last_hour: number;
+  auto_limit_per_hour: number;
+  actions: ResponseAction[];
+  recovered: ResponseAction[];
+}

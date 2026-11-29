@@ -562,6 +562,33 @@ def honeypot_deploy(target_dir: str | None) -> None:
     console.print(table)
 
 
+@main.command("netguard")
+@click.option("--backend", type=click.Choice(["pf", "nft", "dry-run"]), default="dry-run", show_default=True)
+@click.option("--socket-path", default=None, help="Unix socket (default /var/run/aegis-netguard.sock).")
+@click.option("--client-uid", type=int, default=None, help="Only accept `aegis serve` processes of this uid.")
+def netguard_cmd(backend: str, socket_path: str | None, client_uid: int | None) -> None:
+    """Privileged network-block helper (run as root). See aegis/netguard.py for the security model."""
+    from aegis.netguard import DEFAULT_SOCKET, DryRunBackend, NetguardServer, NftablesBackend, PeerPinner, PfBackend
+
+    if backend in {"pf", "nft"} and os.geteuid() != 0:
+        console.print(f"[bold red]The {backend} backend must run as root (sudo).[/bold red]")
+        sys.exit(1)
+    impl = {"pf": PfBackend, "nft": NftablesBackend, "dry-run": DryRunBackend}[backend]()
+    srv = NetguardServer(
+        impl,
+        socket_path=socket_path or DEFAULT_SOCKET,
+        pinner=PeerPinner(client_uid=client_uid),
+    )
+    import signal as _signal
+
+    # launchd / systemd / `kill` stop services with SIGTERM: tear down blocks and our
+    # firewall table cleanly instead of leaving rules behind.
+    for _sig in (_signal.SIGTERM, _signal.SIGINT, _signal.SIGHUP):
+        _signal.signal(_sig, lambda *_: srv.stop())
+    console.print(f"[bold cyan]netguard ({backend}) listening on {srv.socket_path}[/bold cyan]  SIGTERM/Ctrl+C stops it and removes all blocks")
+    srv.serve_forever()
+
+
 @main.group("agents")
 def agents_group() -> None:
     """AI-agent inventory and trust (talks to the running server's authenticated API)."""

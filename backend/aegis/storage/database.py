@@ -115,6 +115,15 @@ class AegisStore:
                     PRIMARY KEY (server_name, tool_name)
                 );
 
+                -- Phase 3 response actions (audit + post-restart recovery; the running
+                -- server's in-memory ledger is authoritative)
+                CREATE TABLE IF NOT EXISTS response_actions (
+                    action_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    action_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 -- Blue-team decisions shared with every AegisAgent process
                 -- (kind: domain | ip | port | honey_rule | decoy_path)
                 CREATE TABLE IF NOT EXISTS blue_indicators (
@@ -442,6 +451,27 @@ class AegisStore:
             )
             self._conn.commit()
             return cur.rowcount > 0
+
+    def save_response_action(self, action: Dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO response_actions (action_id, status, action_json, updated_at) VALUES (?, ?, ?, ?)",
+                (action["action_id"], action["status"], json.dumps(action, ensure_ascii=False), utc_now_iso()),
+            )
+            self._conn.commit()
+
+    def list_response_actions(self, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock:
+            if status:
+                rows = self._conn.execute(
+                    "SELECT action_json FROM response_actions WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT action_json FROM response_actions ORDER BY updated_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+            return [json.loads(r["action_json"]) for r in rows]
 
     def list_mcp_baselines(self) -> List[Dict[str, Any]]:
         with self._lock:

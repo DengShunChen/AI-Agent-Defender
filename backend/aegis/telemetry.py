@@ -224,7 +224,10 @@ class _DarwinProcAPI:
         n = self.lib.proc_pidinfo(pid, self.PROC_PIDTBSDINFO, self.ct.c_uint64(0), self.ct.byref(bi), self.ct.sizeof(bi))
         if n != self.ct.sizeof(bi):
             return None
-        return {"ppid": int(bi.pbi_ppid), "uid": int(bi.pbi_uid), "tty": "??" if bi.e_tdev == self.NODEV else "tty"}
+        # pbi_status: 1 SIDL, 2 SRUN, 3 SSLEEP, 4 SSTOP, 5 SZOMB
+        return {"ppid": int(bi.pbi_ppid), "uid": int(bi.pbi_uid), "tty": "??" if bi.e_tdev == self.NODEV else "tty",
+                "stopped": int(bi.pbi_status) == 4, "zombie": int(bi.pbi_status) == 5,
+                "start": f"{int(bi.pbi_start_tvsec)}.{int(bi.pbi_start_tvusec):06d}"}
 
     def command(self, pid: int) -> str:
         import struct
@@ -261,11 +264,13 @@ class _LinuxProcAPI:
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
                 stat = fh.read()
             fields = stat[stat.rindex(")") + 2:].split()
-            ppid, tty_nr = int(fields[1]), int(fields[4])
+            state, ppid, tty_nr = fields[0], int(fields[1]), int(fields[4])
+            starttime = fields[19]  # clock ticks since boot; stable identity for this pid
             uid = os.stat(f"/proc/{pid}").st_uid
         except (OSError, ValueError, IndexError):
             return None
-        return {"ppid": ppid, "uid": uid, "tty": "tty" if tty_nr else "??"}
+        return {"ppid": ppid, "uid": uid, "tty": "tty" if tty_nr else "??",
+                "stopped": state in {"T", "t"}, "zombie": state == "Z", "start": starttime}
 
     def command(self, pid: int) -> str:
         try:
@@ -603,4 +608,6 @@ def default_tree_watcher() -> Any:
     kq = KqueueTreeWatcher()
     if kq.available:
         return kq
-    return FocusedTreeWatcher(interval_seconds=float(os.environ.get("AEGIS_FOCUS_INTERVAL", "0.015")))
+    # No unprivileged exec events on Linux: watched roots are always "hot" (warm_every=1),
+    # otherwise a root whose children live a few ms would never get promoted.
+    return FocusedTreeWatcher(interval_seconds=float(os.environ.get("AEGIS_FOCUS_INTERVAL", "0.015")), warm_every=1)

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -25,7 +25,9 @@ from aegis.models import (
 from aegis.proxy.openai_proxy import create_proxy_router
 from aegis.behavior import BehaviorEngine
 from aegis.blue_team import BlueTeamPatrol
-from aegis.deception import DeceptionGrid
+from aegis.deception import DeceptionGrid, attribute_local_peer, is_local_peer
+from aegis.netguard import NetguardClient
+from aegis.response import ContainmentRefused, ResponseEngine
 from aegis.paths import default_db_path
 from aegis.security import AdminAuthMiddleware, generate_admin_token, token_matches
 from aegis.host_edr import HostEDRSentinel
@@ -61,6 +63,27 @@ class DeceptionDeployRequest(BaseModel):
 class AgentTrustRequest(BaseModel):
     pid: int
     note: str = ""
+
+
+class ResponseTargetRequest(BaseModel):
+    pid: int
+    reason: str = "manual containment from SOC console"
+    expected_start: Optional[str] = None
+    force: bool = False
+
+
+class ResponseActionRequest(BaseModel):
+    action_id: str
+
+
+class ResponseModeRequest(BaseModel):
+    mode: str
+
+
+class BlockIpRequest(BaseModel):
+    ip: str
+    ttl_seconds: int = 3600
+    reason: str = "manual network block"
 
 
 def create_app(
@@ -124,12 +147,26 @@ def create_app(
     app.state.blueteam = blueteam
     behavior = BehaviorEngine(engine, interval_seconds=float(os.environ.get("AEGIS_BEHAVIOR_INTERVAL", "2.0")))
     app.state.behavior = behavior
-    deception.on_hit = behavior.note_deception_hit
+    response = ResponseEngine(
+        engine,
+        trust_fn=behavior.trust_for,
+        extra_tree_fn=lambda root: [p for p, r in getattr(behavior.focus, "_owner", {}).items() if r == root],
+        netguard=NetguardClient(),
+    )
+    app.state.response = response
+
+    def _on_deception_hit(hit: Dict[str, Any]) -> None:
+        behavior.note_deception_hit(hit)
+        response.on_deception_hit(hit)
+
+    deception.on_hit = _on_deception_hit
     deception.trust_fn = behavior.trust_for
     blueteam.behavior = behavior
+    blueteam.response = response
     if start_services and str(resolved_db) != ":memory:":
         if os.environ.get("AEGIS_BEHAVIOR", "1") != "0":
             behavior.start()
+        response.start()
         edr.scan_once()
         edr.start()
         if os.environ.get("AEGIS_DECEPTION", "1") != "0":
@@ -139,6 +176,7 @@ def create_app(
 
         @app.on_event("shutdown")
         def _stop_services() -> None:
+            response.stop()
             behavior.stop()
             deception.stop()
             blueteam.stop()
@@ -404,6 +442,59 @@ def create_app(
     @app.post("/api/agents/revoke")
     def revoke_agent(req: AgentTrustRequest) -> Dict[str, Any]:
         return {"pid": req.pid, "revoked": behavior.revoke(req.pid)}
+
+    # --- Phase 3: graduated containment (admin-only; mode lives in memory) ---
+    def _refused(exc: ContainmentRefused) -> HTTPException:
+        return HTTPException(status_code=409, detail=str(exc))
+
+    def _requester_lineage(request: Request) -> set:
+        """PIDs of the local process that sent this request and its ancestors."""
+        client = request.client
+        if not client or not is_local_peer(str(client.host)):
+            return set()
+        attrib = attribute_local_peer(str(client.host), int(client.port))
+        return {int(p["pid"]) for p in attrib.get("ancestry") or []} | ({int(attrib["pid"])} if attrib.get("pid") else set())
+
+    @app.get("/api/response")
+    def get_response_status() -> Dict[str, Any]:
+        return response.status()
+
+    @app.post("/api/response/mode")
+    def set_response_mode(req: ResponseModeRequest) -> Dict[str, Any]:
+        try:
+            return {"mode": response.set_mode(req.mode)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/response/suspend")
+    def suspend_agent(req: ResponseTargetRequest, request: Request) -> Dict[str, Any]:
+        try:
+            return response.suspend(req.pid, reason=req.reason, expected_start=req.expected_start,
+                                    force=req.force, requester_lineage=_requester_lineage(request))
+        except ContainmentRefused as exc:
+            raise _refused(exc)
+
+    @app.post("/api/response/resume")
+    def resume_agent(req: ResponseActionRequest) -> Dict[str, Any]:
+        try:
+            return response.resume(req.action_id)
+        except ContainmentRefused as exc:
+            raise _refused(exc)
+
+    @app.post("/api/response/kill")
+    def kill_agent(req: ResponseTargetRequest, request: Request) -> Dict[str, Any]:
+        try:
+            return response.kill(req.pid, reason=req.reason, expected_start=req.expected_start,
+                                 force=req.force, requester_lineage=_requester_lineage(request))
+        except ContainmentRefused as exc:
+            raise _refused(exc)
+
+    @app.post("/api/response/block-ip")
+    def block_ip(req: BlockIpRequest) -> Dict[str, Any]:
+        try:
+            return response.block_ip(req.ip, req.ttl_seconds, req.reason)
+        except ContainmentRefused as exc:
+            raise _refused(exc)
 
     # --- Live WebSocket Stream for SOC Dashboard ---
     @app.websocket("/ws/events")

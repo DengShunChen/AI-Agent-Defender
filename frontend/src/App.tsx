@@ -20,6 +20,7 @@ import { COPY, type Lang } from './i18n';
 import type {
   AgentsStatus,
   ApprovalItem,
+  ResponseStatus,
   BlueTeamStatus,
   CustomRule,
   HookSnippetResponse,
@@ -78,11 +79,12 @@ export default function App() {
   const [blueTeamStatus, setBlueTeamStatus] = useState<BlueTeamStatus | null>(null);
   const [runningBlueTeam, setRunningBlueTeam] = useState(false);
   const [agentsStatus, setAgentsStatus] = useState<AgentsStatus | null>(null);
+  const [responseStatus, setResponseStatus] = useState<ResponseStatus | null>(null);
   const [blueTeamSim, setBlueTeamSim] = useState<Record<string, unknown> | null>(null);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [m, e, s, a, p, mcp, iso, edr, hs, bt, ag] = await Promise.all([
+      const [m, e, s, a, p, mcp, iso, edr, hs, bt, ag, rs] = await Promise.all([
         api.getMetrics(),
         api.getEvents({ limit: 120 }),
         api.getSessions(),
@@ -94,6 +96,7 @@ export default function App() {
         api.getHookSnippet(),
         api.getBlueTeamStatus(),
         api.getAgents(),
+        api.getResponse(),
       ]);
       setMetrics(m);
       setEvents(e);
@@ -106,6 +109,7 @@ export default function App() {
       setHookSnippet(hs);
       setBlueTeamStatus(bt);
       setAgentsStatus(ag);
+      setResponseStatus(rs);
     } catch (err) {
       console.error('Failed to refresh SOC telemetry:', err);
     }
@@ -146,8 +150,9 @@ export default function App() {
           if (msg.type === 'security_event' && msg.data) {
             setEvents((prev) => [msg.data as SecurityEvent, ...prev].slice(0, 150));
             const et = (msg.data as SecurityEvent).event_type;
-            if (et === 'behavior_alert' || et === 'deception_hit') {
+            if (et === 'behavior_alert' || et === 'deception_hit' || et === 'response_action') {
               api.getAgents().then(setAgentsStatus).catch(() => {});
+              api.getResponse().then(setResponseStatus).catch(() => {});
               api.getBlueTeamStatus().then(setBlueTeamStatus).catch(() => {});
             }
             api.getMetrics().then(setMetrics).catch(() => {});
@@ -483,6 +488,21 @@ export default function App() {
             agents={agentsStatus}
             onAllowAgent={(pid, note) => runBlueTeamAction(() => api.allowAgent(pid, note))}
             onRevokeAgent={(pid) => runBlueTeamAction(() => api.revokeAgent(pid))}
+            response={responseStatus}
+            onSetResponseMode={(mode) => runBlueTeamAction(() => api.setResponseMode(mode))}
+            onSuspendAgent={(pid, start) =>
+              runBlueTeamAction(() =>
+                withForceConfirm(lang, (force) =>
+                  api.suspendAgent(pid, start, 'manual containment from SOC console', force),
+                ),
+              )
+            }
+            onKillAgent={(pid, start) =>
+              runBlueTeamAction(() =>
+                withForceConfirm(lang, (force) => api.killAgent(pid, start, 'manual termination from SOC console', force)),
+              )
+            }
+            onResumeAction={(id) => runBlueTeamAction(() => api.resumeAction(id))}
           />
         )}
         {tab === 'hostEdr' && (
@@ -546,4 +566,28 @@ export default function App() {
       </main>
     </div>
   );
+}
+
+/**
+ * Containment of a trusted agent, or of the process that is calling the API, is refused
+ * (409) unless forced. Ask a second, explicit confirmation before overriding.
+ */
+async function withForceConfirm<T>(lang: Lang, call: (force: boolean) => Promise<T>): Promise<T | undefined> {
+  try {
+    return await call(false);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('API 409') && msg.includes('force')) {
+      const detail = msg.replace(/^API 409:\s*/, '');
+      const ok = window.confirm(
+        lang === 'zh'
+          ? `伺服器拒絕：${detail}\n\n這通常是你自己信任的 Agent，或正在呼叫 API 的程序本身。確定仍要強制執行？`
+          : `Refused by server: ${detail}\n\nThis is usually your own trusted agent or the process calling the API. Force anyway?`,
+      );
+      if (ok) return call(true);
+      return undefined;
+    }
+    window.alert(msg);
+    return undefined;
+  }
 }

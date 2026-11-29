@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, BadgeCheck, Bot, ShieldOff } from 'lucide-react';
+import { Activity, BadgeCheck, Bot, Pause, ShieldOff, Skull } from 'lucide-react';
 import type { AgentProfile, AgentsStatus } from '../types';
 import type { Lang } from '../i18n';
 
@@ -9,6 +9,9 @@ interface Props {
   busy: boolean;
   onAllow: (pid: number, note: string) => void;
   onRevoke: (pid: number) => void;
+  responseMode: string;
+  onSuspend: (pid: number, start: string) => void;
+  onKill: (pid: number, start: string) => void;
 }
 
 const levelStyle: Record<AgentProfile['level'], string> = {
@@ -21,7 +24,16 @@ const levelStyle: Record<AgentProfile['level'], string> = {
 const trustLabel = (t: AgentProfile['trust'], zh: boolean) =>
   t === 'allowlisted' ? (zh ? '已信任' : 'allowlisted') : t === 'managed' ? (zh ? '受 hook 監管' : 'managed') : zh ? '未知' : 'unknown';
 
-export const AgentsPanel: React.FC<Props> = ({ lang, agents, busy, onAllow, onRevoke }) => {
+export const AgentsPanel: React.FC<Props> = ({
+  lang,
+  agents,
+  busy,
+  onAllow,
+  onRevoke,
+  responseMode,
+  onSuspend,
+  onKill,
+}) => {
   const zh = lang === 'zh';
   const list = agents?.agents || [];
 
@@ -79,7 +91,35 @@ export const AgentsPanel: React.FC<Props> = ({ lang, agents, busy, onAllow, onRe
                   {trustLabel(a.trust, zh)}
                 </span>
                 {a.deception_confirmed && <span className="text-rose-300 font-bold">{zh ? '已踩誘餌' : 'lure hit'}</span>}
-                <span className="ml-auto">
+                <span className="ml-auto flex items-center gap-1.5">
+                  {responseMode !== 'off' && (
+                    <>
+                      <button
+                        onClick={() => {
+                          const msg = zh
+                            ? `暫停 pid ${a.pid} 的整棵行程樹？（可在「分級處置」恢復）\n${a.command}`
+                            : `Suspend the process tree of pid ${a.pid}? (resumable under Response)\n${a.command}`;
+                          if (window.confirm(msg)) onSuspend(a.pid, a.start);
+                        }}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30 cursor-pointer disabled:opacity-50"
+                      >
+                        <Pause className="w-3 h-3" /> {zh ? '暫停' : 'Suspend'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          const msg = zh
+                            ? `終止 pid ${a.pid} 的整棵行程樹？此動作無法復原。\n${a.command}`
+                            : `Terminate the process tree of pid ${a.pid}? This cannot be undone.\n${a.command}`;
+                          if (window.confirm(msg)) onKill(a.pid, a.start);
+                        }}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 cursor-pointer disabled:opacity-50"
+                      >
+                        <Skull className="w-3 h-3" /> {zh ? '終止' : 'Kill'}
+                      </button>
+                    </>
+                  )}
                   {a.trust === 'allowlisted' ? (
                     <button
                       onClick={() => onRevoke(a.pid)}

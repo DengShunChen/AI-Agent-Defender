@@ -1,5 +1,7 @@
 import type {
   AgentsStatus,
+  ResponseAction,
+  ResponseStatus,
   ApprovalItem,
   BlueTeamContainmentRecord,
   BlueTeamPatrolReport,
@@ -162,6 +164,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ target_dir: targetDir || null }),
     }),
+  getResponse: () => request<ResponseStatus>('/api/response'),
+  setResponseMode: (mode: string) =>
+    request<{ mode: string }>('/api/response/mode', { method: 'POST', body: JSON.stringify({ mode }) }),
+  suspendAgent: (pid: number, expected_start: string, reason: string, force = false) =>
+    request<ResponseAction>('/api/response/suspend', {
+      method: 'POST',
+      body: JSON.stringify({ pid, expected_start, reason, force }),
+    }),
+  killAgent: (pid: number, expected_start: string, reason: string, force = false) =>
+    request<ResponseAction>('/api/response/kill', {
+      method: 'POST',
+      body: JSON.stringify({ pid, expected_start, reason, force }),
+    }),
+  resumeAction: (action_id: string) =>
+    request<ResponseAction>('/api/response/resume', { method: 'POST', body: JSON.stringify({ action_id }) }),
   getAgents: () => request<AgentsStatus>('/api/agents'),
   allowAgent: (pid: number, note: string) =>
     request<{ pid: number }>('/api/agents/allow', { method: 'POST', body: JSON.stringify({ pid, note }) }),
