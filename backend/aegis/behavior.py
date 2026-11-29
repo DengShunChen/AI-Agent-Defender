@@ -211,7 +211,13 @@ class BehaviorEngine:
         self.snapshotter = snapshotter or ProcessSnapshotter()
         self.linker = linker or LlmEndpointLinker(clock=clock)
         self.extra_sources = extra_sources or []
-        self.focus = focus if focus is not None else default_tree_watcher()
+        if focus is not None:
+            self.focus = focus
+        elif any(getattr(src, "source_name", "") == "collector" and src.available() for src in self.extra_sources):
+            # A privileged exec feed already sees every exec: skip the procfs/kqueue watcher
+            self.focus = FocusedTreeWatcher(api=None)
+        else:
+            self.focus = default_tree_watcher()
         self.interval_seconds = max(0.25, interval_seconds)
         self.window_seconds = window_seconds
         self.clock = clock
@@ -325,9 +331,15 @@ class BehaviorEngine:
     def ingest(self, events: List[ProcessEvent]) -> None:
         table = self.snapshotter.table
         for ev in events:
-            if ev.pid not in table:
+            info = table.get(ev.pid)
+            if info is None:
                 table[ev.pid] = ProcInfo(pid=ev.pid, ppid=ev.ppid, user=ev.user, tty=ev.tty,
                                          command=ev.command, start=ev.start, first_seen=ev.ts)
+            elif ev.command and ev.command != info.command:
+                # exec replaced the image: keep the table current (stale pre-exec argv would
+                # otherwise hide the real command from classification)
+                info.command = ev.command
+                info.ppid = ev.ppid or info.ppid
             chain = ancestry_from_table(table, ev.pid)
             if not chain or self._is_self_tree(chain):
                 continue
@@ -345,8 +357,17 @@ class BehaviorEngine:
             human = any(has_real_tty(p.tty) for p in chain[: chain.index(root) + 1])
             with self._lock:
                 prof = self._profile(root)
-                if any(c[1] == ev.pid for c in prof["children"]):
-                    continue  # seen by both the focused watcher and the broad poll
+                same = [i for i, c in enumerate(prof["children"]) if c[1] == ev.pid]
+                if same:
+                    i = same[-1]
+                    old = prof["children"][i]
+                    if (ev.command or text)[:240] != old[2]:
+                        # Same pid, new command: the process exec'd after we first saw it
+                        # (e.g. procfs caught the fork before exec, then the collector's
+                        # exec event arrived). Update instead of dropping it as a duplicate.
+                        prof["children"][i] = (old[0], ev.pid, (ev.command or text)[:240],
+                                               sorted(set(old[3]) | set(cats)), old[4] or human)
+                    continue
                 prof["children"].append((ev.ts, ev.pid, (ev.command or text)[:240], cats, human))
                 prof["last_activity"] = ev.ts
 

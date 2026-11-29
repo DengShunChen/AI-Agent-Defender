@@ -427,8 +427,10 @@ def test_hook_guard_uses_agent_project_cwd_as_workspace(monkeypatch, tmp_path):
         (p / "notes.md").write_text("hi")
     inside = {"session_id": "ws-in", "cwd": str(proj_a / "sub"),
               "tool_name": "Read", "tool_input": {"file_path": str(proj_a / "notes.md")}}
+    # relative traversal out of the agent's project (independent of the firewall's /tmp exemption,
+    # which matters on Linux where pytest's tmp_path lives under /tmp)
     outside = {"session_id": "ws-out", "cwd": str(proj_a),
-               "tool_name": "Read", "tool_input": {"file_path": str(proj_b / "notes.md")}}
+               "tool_name": "Read", "tool_input": {"file_path": "../projB/notes.md"}}
     assert _hook(inside) == 0
     res = _hook_result(outside)
-    assert res.exit_code == 2 and "Out-of-Workspace" in res.output
+    assert res.exit_code == 2 and ("Workspace Path Traversal" in res.output or "Out-of-Workspace" in res.output)

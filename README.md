@@ -59,7 +59,17 @@ AI Agent 會閱讀並遵從它找到的文字指示，人類與一般腳本則�
 
   伺服器整體 CPU 約 1%（事件驅動，閒置時幾乎不耗資源）。
 
-  **Linux（未以 root 執行）**：沒有類似 kqueue 的非特權事件機制，只能以 procfs 每 15ms 輪詢，Docker 沙盒實測捕捉率只有 1–4/15（只活幾毫秒的指令大多抓不到）；仍能正確辨識 LLM 連線與 AI 執行環境。Linux 上要完整捕捉需要 root 收集器（例如 netlink proc connector / auditd，介面已定義，尚未實作）。
+  **Linux**：沒有類似 kqueue 的非特權事件機制。只靠伺服器本身（procfs 每 15ms 輪詢）捕捉率只有 1–4/15；搭配 root 執行的 **exec 收集器**（`aegis collector`，讀 auditd 記錄）後，Docker 沙盒實測：`shell=True` 15/15、直接 exec 13/15（漏掉的 `mount`、`df -h` 不屬於偵察類別，依設計不計）。
+
+  ```bash
+  sudo apt install auditd                                   # 或 dnf install audit
+  sudo .venv/bin/aegis collector --reader-group "$(id -gn)" # 寫入 /var/lib/aegis/exec-events.ndjson
+  AEGIS_COLLECTOR_FILE=/var/lib/aegis/exec-events.ndjson .venv/bin/aegis serve
+  ```
+
+  收集器會自動加上 auditd 的 execve 規則（結束時移除自己加的規則）；輸出檔是 `root:<群組> 0640`，伺服器使用者只能讀、不能寫入假事件或清空檔案。systemd 設定檔在 `deploy/systemd/`：`aegis-collector.service`（系統服務，root，只保留 audit/chown 權限）與 `aegis.service`（使用者服務，與要保護的 Agent 同一個使用者）。
+
+  > 收集器使用 auditd 而非 netlink proc connector：測試用的 Docker Desktop 核心沒有編入 `CONFIG_CONNECTOR`，無法驗證。收集器必須跑在主機上（容器內需 `--privileged --pid host`）。
 - **指令分類**：身分、主機、網路、帳號、行程探測，憑證搜尋、提權探測、雲端 metadata、網段掃描、橫向移動。
 - **判定**：AI 執行環境 + 3 類以上偵察（含高風險類）→ critical；有真實終端機（tty）的指令視為人為操作並降級；踩到誘餌的 Agent 一律 critical。
 - **信任模型**：信任清單只存在伺服器記憶體中，只能透過管理 API（需 Token）加入，以「PID + 啟動時間」識別並每次重新驗證（DB 內的紀錄僅供稽核，不作為信任依據，因為同一使用者的程序都能寫 DB）；伺服器重啟後需重新信任。被 hook 監管的 Agent 只標示為「managed」，不會降低嚴重度（任何程序都能自己呼叫 hook-guard）。已信任的 Agent 若踩到誘餌仍會記錄（代表它可被提示注入）。
@@ -191,6 +201,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`126/126 PASSED`（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：`134/134 PASSED`（Linux 容器：133 passed、1 skipped〔kqueue 為 macOS 專用〕）（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

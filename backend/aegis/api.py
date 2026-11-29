@@ -24,6 +24,7 @@ from aegis.models import (
 )
 from aegis.proxy.openai_proxy import create_proxy_router
 from aegis.behavior import BehaviorEngine
+from aegis.telemetry import CollectorFileSource
 from aegis.blue_team import BlueTeamPatrol
 from aegis.deception import DeceptionGrid, attribute_local_peer, is_local_peer
 from aegis.netguard import NetguardClient
@@ -145,7 +146,14 @@ def create_app(
         deception=deception,
     )
     app.state.blueteam = blueteam
-    behavior = BehaviorEngine(engine, interval_seconds=float(os.environ.get("AEGIS_BEHAVIOR_INTERVAL", "2.0")))
+    # Optional privileged exec-event feed (Linux: `aegis collector` + auditd)
+    collector_file = os.environ.get("AEGIS_COLLECTOR_FILE", "").strip()
+    extra_sources = [CollectorFileSource(collector_file)] if collector_file else []
+    behavior = BehaviorEngine(
+        engine,
+        interval_seconds=float(os.environ.get("AEGIS_BEHAVIOR_INTERVAL", "2.0")),
+        extra_sources=extra_sources,
+    )
     app.state.behavior = behavior
     response = ResponseEngine(
         engine,

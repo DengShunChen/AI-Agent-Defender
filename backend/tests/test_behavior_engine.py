@@ -277,3 +277,18 @@ def test_kqueue_watcher_catches_millisecond_commands():
     assert "whoami" in cmds
     assert any(c.endswith("uname -a") for c in cmds)
     assert agent.pid in w.hot_roots
+
+
+def test_exec_after_fork_updates_instead_of_dropping():
+    """Regression: a child first seen right after fork (still showing the parent's argv) and
+    then exec'ing a recon command must be classified, not dropped as a duplicate pid."""
+    b, snap, clock = make_engine(root_cmd="python3 /opt/agent.py")
+    clock.t += 1
+    snap.pending.append(ProcessEvent(ts=clock.t, pid=300, ppid=AGENT_PID, command="python3 /opt/agent.py"))
+    b.tick()
+    clock.t += 0.01
+    snap.pending.append(ProcessEvent(ts=clock.t, pid=300, ppid=AGENT_PID, command="hostname", source="collector"))
+    b.tick()
+    prof = b.profiles[AGENT_PID]
+    assert any(c[1] == 300 and c[2] == "hostname" and "host_info" in c[3] for c in prof["children"])
+    assert snap.table[300].command == "hostname"

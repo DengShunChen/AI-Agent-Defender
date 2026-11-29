@@ -1,0 +1,28 @@
+# AegisAgent server as a systemd *user* service (runs as the same user as the AI agents
+# it protects: an unprivileged process can only observe/contain its own user's processes).
+#
+# Install (as that user):
+#   umask 077; mkdir -p ~/.aegis
+#   python3 -c "import secrets; print(secrets.token_urlsafe(32))" > ~/.aegis/admin.token
+#   mkdir -p ~/.config/systemd/user && cp aegis.service ~/.config/systemd/user/
+#   # edit AEGIS_DIR below if the repository is not at ~/AI-Agent-Defender
+#   systemctl --user daemon-reload && systemctl --user enable --now aegis
+#   sudo loginctl enable-linger "$USER"     # keep running after logout
+[Unit]
+Description=AegisAgent security gateway & SOC console
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=AEGIS_DIR=%h/AI-Agent-Defender
+Environment=AEGIS_ADMIN_TOKEN_FILE=%h/.aegis/admin.token
+# Exec events from aegis-collector.service (optional; ignored if the file does not exist)
+Environment=AEGIS_COLLECTOR_FILE=/var/lib/aegis/exec-events.ndjson
+WorkingDirectory=%h
+ExecStart=/bin/sh -c 'cd "$AEGIS_DIR" && exec backend/.venv/bin/aegis serve --host 127.0.0.1 --port 8765 --no-access-log'
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=default.target

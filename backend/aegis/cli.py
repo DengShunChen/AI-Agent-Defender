@@ -608,6 +608,45 @@ def honeypot_remove(target_dir: str | None, url: str, token: str | None) -> None
         console.print(f"[yellow]Kept (content changed since deployment, review manually): {f}[/yellow]")
 
 
+@main.command("collector")
+@click.option("--audit-log", default="/var/log/audit/audit.log", show_default=True)
+@click.option("--output", default="/var/lib/aegis/exec-events.ndjson", show_default=True)
+@click.option("--reader-group", default=None, help="Group allowed to read the output (the AegisAgent server user's group).")
+@click.option("--install-rule/--no-install-rule", default=True, show_default=True,
+              help="Add the auditd execve rule if missing (removed again on exit if this run added it).")
+@click.option("--max-mb", default=50, show_default=True, type=int, help="Rotate the output file at this size.")
+def collector_cmd(audit_log: str, output: str, reader_group: str | None, install_rule: bool, max_mb: int) -> None:
+    """Linux privileged exec-event collector (run as root). See aegis/collector.py."""
+    import grp
+    import signal as _signal
+    import threading
+
+    from aegis.collector import install_audit_rule, remove_audit_rule, run_collector
+
+    if os.geteuid() != 0:
+        console.print("[bold red]The collector must run as root (it reads the audit log).[/bold red]")
+        sys.exit(1)
+    gid = None
+    if reader_group:
+        gid = int(reader_group) if reader_group.isdigit() else grp.getgrnam(reader_group).gr_gid
+    added = False
+    if install_rule:
+        try:
+            added = install_audit_rule()
+        except (RuntimeError, OSError) as exc:
+            console.print(f"[bold red]Cannot install audit rule: {exc}[/bold red]")
+            sys.exit(1)
+    stop = threading.Event()
+    for _sig in (_signal.SIGTERM, _signal.SIGINT, _signal.SIGHUP):
+        _signal.signal(_sig, lambda *_: stop.set())
+    console.print(f"[bold cyan]collector: {audit_log} -> {output} (reader gid={gid}, rule {'added' if added else 'already present'})[/bold cyan]")
+    try:
+        run_collector(audit_log, output, gid, max_mb * 1024 * 1024, stop)
+    finally:
+        if added:
+            remove_audit_rule()
+
+
 @main.command("netguard")
 @click.option("--backend", type=click.Choice(["pf", "nft", "dry-run"]), default="dry-run", show_default=True)
 @click.option("--socket-path", default=None, help="Unix socket (default /var/run/aegis-netguard.sock).")

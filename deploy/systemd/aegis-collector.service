@@ -1,0 +1,40 @@
+# AegisAgent privileged exec-event collector (Linux).
+# Reads auditd's log as root and writes exec events to /var/lib/aegis/exec-events.ndjson,
+# owned by root and readable (not writable) only by the group of the user running the
+# AegisAgent server. The server itself stays unprivileged.
+#
+# Install:
+#   sudo apt install auditd            # or: dnf install audit
+#   sudo cp aegis-collector.service /etc/systemd/system/
+#   sudo systemctl edit aegis-collector   # set AEGIS_BIN and AEGIS_READER_GROUP (see below)
+#   sudo systemctl enable --now aegis-collector
+[Unit]
+Description=AegisAgent exec-event collector (auditd -> NDJSON for the AegisAgent server)
+After=auditd.service
+Requires=auditd.service
+
+[Service]
+Type=simple
+# Path to the `aegis` executable and the server user's group: override with `systemctl edit`.
+Environment=AEGIS_BIN=/opt/aegis/backend/.venv/bin/aegis
+Environment=AEGIS_READER_GROUP=aegis
+ExecStart=/bin/sh -c 'exec "$AEGIS_BIN" collector --reader-group "$AEGIS_READER_GROUP" --output /var/lib/aegis/exec-events.ndjson'
+Restart=on-failure
+RestartSec=5
+# SIGTERM: the collector removes the audit rule it added and closes the output cleanly
+KillSignal=SIGTERM
+StateDirectory=aegis
+StateDirectoryMode=0755
+# Hardening: root, but only the capabilities it needs
+CapabilityBoundingSet=CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_CHOWN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aegis
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

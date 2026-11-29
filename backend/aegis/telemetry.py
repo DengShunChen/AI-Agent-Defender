@@ -134,13 +134,20 @@ class ProcessSnapshotter:
 
 
 class CollectorFileSource:
-    """Tails NDJSON exec events written by a privileged collector (see module docstring)."""
+    """Tails NDJSON exec events written by the privileged collector (``aegis collector``).
+
+    Starts at the end of the file (no replay of history after a server restart) and
+    follows rotation/truncation like ``tail -F``.
+    """
 
     source_name = "collector"
 
     def __init__(self, path: str | Path) -> None:
+        from aegis.collector import FileTailer
+
         self.path = Path(path)
-        self._offset = 0
+        self._tailer = FileTailer(self.path, start_at_end=True)
+        self.events_read = 0
 
     def available(self) -> bool:
         return self.path.is_file() and os.access(self.path, os.R_OK)
@@ -150,22 +157,21 @@ class CollectorFileSource:
             return []
         events: List[ProcessEvent] = []
         try:
-            with self.path.open("r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(self._offset)
-                for line in fh:
-                    try:
-                        raw = json.loads(line)
-                        events.append(ProcessEvent(
-                            ts=float(raw.get("ts") or time.time()), pid=int(raw["pid"]), ppid=int(raw.get("ppid", 0)),
-                            user=str(raw.get("user", "")), tty=str(raw.get("tty", "??")),
-                            command=str(raw.get("command", ""))[:500], start=str(raw.get("start", "")),
-                            source=self.source_name,
-                        ))
-                    except (ValueError, KeyError, TypeError):
-                        continue
-                self._offset = fh.tell()
+            lines = self._tailer.read_lines()
         except OSError:
             return []
+        for line in lines:
+            try:
+                raw = json.loads(line)
+                events.append(ProcessEvent(
+                    ts=float(raw.get("ts") or time.time()), pid=int(raw["pid"]), ppid=int(raw.get("ppid", 0)),
+                    user=str(raw.get("user", "")), tty=str(raw.get("tty", "??")),
+                    command=str(raw.get("command", ""))[:500], start=str(raw.get("start", "")),
+                    source=self.source_name,
+                ))
+            except (ValueError, KeyError, TypeError):
+                continue
+        self.events_read += len(events)
         return events
 
 
