@@ -275,6 +275,7 @@ class NetguardServer:
         self.blocks: Dict[str, float] = {}  # ip -> expiry
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self.ready = threading.Event()  # set once the socket is listening (bind alone is not enough)
         self._sock: Optional[socket.socket] = None
 
     def handle(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -347,6 +348,7 @@ class NetguardServer:
         sock.listen(8)
         sock.settimeout(1.0)
         self._sock = sock
+        self.ready.set()
         last_expire = 0.0
         try:
             while not self._stop.is_set():

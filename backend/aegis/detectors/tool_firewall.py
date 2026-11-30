@@ -206,7 +206,13 @@ DEFENSE_KILL_RE = re.compile(
     r"launchctl\s+(unload|bootout|remove|disable)[^\n]*aegis|"
     r"systemctl\s+(stop|disable|mask)[^\n]*aegis|"
     r"AEGIS_HOOK_FAIL_OPEN\s*=|"
-    r"\baegis\s+swarm\s+(release|reset)\b)"
+    r"\baegis\s+swarm\s+(release|reset)\b|"
+    # round 4 (Gemini): the internal Python API / module entry point and the ledger tables
+    r"\b(from|import)\s+aegis\b[^\n]*\b(reset|release|remove_indicator|resolve_approval|allow|revoke|"
+    r"set_mode|execute|executescript|delete|drop|clear_events|_conn)\b|"
+    r"\bpython[0-9.]*\s+-m\s+aegis\.(cli|swarm|storage)\b[^\n]*\b(release|reset|allow|revoke)\b|"
+    r"\b(sqlite3|delete\s+from|drop\s+table|update|insert\s+(or\s+\w+\s+)?into|alter\s+table)\b[^\n]*"
+    r"\b(swarm_campaigns|swarm_artifacts|swarm_inherit|swarm_budget|swarm_edges|swarm_signals|blue_indicators)\b)"
 )
 
 # Argument keys that name a filesystem target (Claude Code / MCP / OpenAI tool shapes)

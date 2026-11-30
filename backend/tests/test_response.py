@@ -317,10 +317,9 @@ def test_netguard_socket_end_to_end_with_peer_auth():
     srv = NetguardServer(backend, socket_path=path, policy=IpPolicy(protected=set()), pinner=pin)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
-    for _ in range(50):
-        if os.path.exists(path):
-            break
-        time.sleep(0.05)
+    # wait for listen(), not just the socket file: bind() creates the file before the server
+    # accepts connections (this race was the intermittent Linux failure)
+    assert srv.ready.wait(5)
     client = NetguardClient(path)
     assert client.block("203.0.113.77", 120)["ok"] is True
     assert "203.0.113.77" in backend.blocked

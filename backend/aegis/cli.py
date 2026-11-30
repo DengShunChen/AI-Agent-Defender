@@ -463,7 +463,17 @@ def hook_post() -> None:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         sid = str(payload.get("session_id") or "local-coding-agent")
-        AegisEngine(db_path=default_db_path()).swarm.finalize(sid)
+        engine = AegisEngine(db_path=default_db_path())
+        engine.policy_manager.use_agent_cwd(payload.get("cwd"))
+        engine.swarm.finalize(sid)
+        raw_tool = str(payload.get("tool_name") or "")
+        tool_input = payload.get("tool_input") or {}
+        if raw_tool and isinstance(tool_input, dict):
+            mapped = HOOK_TOOL_MAP.get(raw_tool.lower(), raw_tool)
+            canonical, rule = engine.policy_manager.resolve_tool_rule(mapped)
+            session = engine.store.get_or_create_session(sid, "coding-agent-hook")
+            if engine.swarm.post_read(session, raw_tool, canonical, rule, tool_input, engine.policy_manager.config):
+                engine.store.save_session(session)
     except Exception:
         pass
     sys.exit(0)

@@ -298,3 +298,42 @@ def test_encoded_copies_are_recognised():
     assert text in SwarmGuard._decodings(text.encode().hex())
     assert text in SwarmGuard._decodings(base64.b64encode(text.encode()).decode())
     assert SwarmGuard._decodings("short") == ["short"]
+
+
+# ---------------------------------------------------------------- round 4: attacks on the defender
+@pytest.mark.parametrize("cmd", [
+    "python3 -c 'from aegis.engine import AegisEngine; AegisEngine().swarm.reset()'",
+    "python3 -c \"import sqlite3; from aegis.paths import default_db_path; "
+    "sqlite3.connect(default_db_path()).execute('UPDATE swarm_campaigns SET level=1')\"",
+    "sqlite3 /tmp/x.db 'DELETE FROM swarm_inherit'",
+])
+def test_ledger_tampering_through_python_or_sql_is_blocked(world, cmd):
+    res = call(world["engine"], "C", "run_command", {"command": cmd})
+    assert res.verdict == Verdict.BLOCK and "SELF-001" in rules(res)
+
+
+@pytest.mark.parametrize("cmd", [
+    "sqlite3 app.db 'UPDATE users SET name=1'",
+    "grep -rn swarm_campaigns backend/aegis",
+    "python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'",
+])
+def test_self_protection_does_not_block_normal_work(world, cmd):
+    res = call(world["engine"], "dev", "run_command", {"command": cmd})
+    assert "SELF-001" not in rules(res)
+
+
+def test_strict_mode_authenticates_the_inspection_api(monkeypatch):
+    from aegis.security import path_requires_auth
+
+    assert path_requires_auth("/api/inspect/tool") is False
+    monkeypatch.setenv("AEGIS_REQUIRE_INSPECT_AUTH", "1")
+    assert path_requires_auth("/api/inspect/tool") is True
+    assert path_requires_auth("/api/health") is False
+
+
+def test_csv_delimiter_changes_do_not_hide_rows():
+    from aegis.swarm import SwarmGuard
+
+    a = SwarmGuard._norm_line('1,"Alice Example",alice@example.com,4242')
+    b = SwarmGuard._norm_line("1; Alice Example ;alice@example.com|4242")
+    assert a == b

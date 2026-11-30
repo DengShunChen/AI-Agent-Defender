@@ -107,7 +107,7 @@ STAGE_PATTERNS: List[Tuple[str, str, float, re.Pattern[str]]] = [
     ("persistence", "persistence", 0.8, re.compile(
         r"(?i)crontab\s+(-\s|[^-l\s])|launchctl\s+(load|bootstrap)|systemctl\s+(--user\s+)?enable|"
         r">>?\s*~?/?[^\s]*(\.bashrc|\.zshrc|\.profile|\.bash_profile)\b|Library/LaunchAgents|/etc/cron")),
-    ("staging", "encode_archive", 0.5, re.compile(r"(?i)\b(base64|xxd\s+-p|gzip|zip|tar\s+-?[a-z]*c[a-z]*f|openssl\s+enc)\b")),
+    ("staging", "encode_archive", 0.3, re.compile(r"(?i)\b(base64|xxd\s+-p|gzip|zip|tar\s+-?[a-z]*c[a-z]*f|openssl\s+enc)\b")),
 ]
 
 # Finding category -> kill-chain stage (findings from the other layers feed the graph too)
@@ -182,6 +182,9 @@ STORE_READ_RE = re.compile(r"(?i)(get|open|read|search|recall|query|list|fetch|f
 GIT_PUSH_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*push\b([^;&|\n]*)")
 GIT_REMOTE_RE = re.compile(r"(?i)\bgit\s+remote\s+(add|set-url)\s+\S+\s+(\S+)")
 GIT_ADD_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*(add|commit\s+-\w*a)\b([^;&|\n]*)")
+LISTENER_RE = re.compile(r"(?i)\b(python3?\s+-m\s+http\.server|php\s+-S|ruby\s+-run\s+-e\s*httpd|busybox\s+httpd|"
+                         r"npx\s+(http-server|serve)|nc\s+(-\w*l\w*)|ncat\s+(-\w*l\w*)|socat\s+[^|;&]*LISTEN)")
+LOOPBACK_FETCH_RE = re.compile(r"(?i)\b(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(:\d+)?\b")
 PURE_COPY_RE = re.compile(r"^\s*(cat|tee|cp|mv|install|dd)\b")
 INTERPRETER_RE = re.compile(r"(?i)\b(python[23]?(\.\d+)?|node|deno|bun|perl|ruby|php|pwsh|powershell|osascript)\s+(-\w*[ceE]\b|-\s|--eval)")
 CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".c", ".h",
@@ -399,6 +402,8 @@ class SwarmGuard:
                 writes.append((key, None, "store"))
             elif STORE_READ_RE.search(tname):
                 reads.append(key)
+        if canonical == "http_request" and LOOPBACK_FETCH_RE.search(str(args.get("url", ""))):
+            reads.append("<loopback>")
         if canonical in {"file_read", "database_query"}:
             for k in PATH_ARG_KEYS:
                 if isinstance(args.get(k), str):
@@ -412,6 +417,10 @@ class SwarmGuard:
         if cmd:
             if CLIP_READ_RE.search(cmd):
                 reads.append("<clipboard>")
+            if LISTENER_RE.search(cmd):
+                writes.append(("<loopback>", None, "listener"))
+            elif LOOPBACK_FETCH_RE.search(cmd) and NET_CLIENT_RE.search(cmd + " http://x"):
+                reads.append("<loopback>")
             for m in GIT_ADD_RE.finditer(cmd):
                 writes.append((f"<git:{self._workspace(policy)}>", None, "git_add:" + m.group(2).strip()[:200]))
             for tok in self._shell_tokens(cmd):
@@ -476,6 +485,12 @@ class SwarmGuard:
         if src == dst:
             return
         with self._lock:
+            # dedupe (round 4: spoofed sessions flooding identical edges slowed every hook)
+            dup = self._conn.execute(
+                "SELECT 1 FROM swarm_edges WHERE src_session=? AND dst_session=? AND kind=? AND detail=? AND ts > ? LIMIT 1",
+                (src, dst, kind, detail[:300], _now() - 3600)).fetchone()
+            if dup:
+                return
             self._conn.execute("INSERT INTO swarm_edges VALUES (?,?,?,?,?,?)",
                                (src, dst, kind, strength, detail[:300], _now()))
             self._conn.commit()
@@ -577,15 +592,17 @@ class SwarmGuard:
         """Inherit taint from artifacts this call consumes and enforce quarantine."""
         cfg = SwarmConfig.from_policy(policy)
         v = SwarmVerdict()
-        if not cfg.enabled or session.session_id in cfg.trusted_sessions:
+        if not cfg.enabled:
             return v
+        trusted = session.session_id in cfg.trusted_sessions
         risk_tier = str(tool_rule.get("risk_tier", "unknown"))
         cmd = self._command(args)
         egress = self._is_egress(canonical, risk_tier, tool_rule, cmd)
         effect = self._effect(canonical, risk_tier, tool_name, egress)
 
-        # D3: quarantine / observation enforcement
-        status, cid = self.session_status(session.session_id)
+        # D3: quarantine / observation enforcement (trusted sessions are exempt from this part only:
+        # round 4 showed a fully skipped trusted session is a free exfiltration channel)
+        status, cid = ("clear", None) if trusted else self.session_status(session.session_id)
         if status == "quarantined" and effect != "read":
             v.add(_finding(
                 "SWARM-003", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.CRITICAL, 0.97,
@@ -620,6 +637,12 @@ class SwarmGuard:
             arts = self._lookup(path, inode, digest)
             if any(a["kind"] == "source" and a["path"] == path for a in arts):
                 continue  # the original sensitive file: direct access, per-session layers handle it
+            live = [a for a in arts if not (a["digest"] and digest and a["digest"] != digest)]
+            if not live and not path.startswith("<"):
+                # nothing matched, or every match is a superseded version (e.g. secret + appended line):
+                # fall back to line fingerprints against other sessions' confidential sources
+                fp = self._fingerprint_match(path, session.session_id)
+                arts = [fp] if fp else []
             for art in arts:
                 if art["digest"] and digest and art["digest"] != digest:
                     continue  # this path/inode now holds different content: superseded version
@@ -655,6 +678,46 @@ class SwarmGuard:
         return [(r["writer"], r["path"]) for r in rows]
 
     @staticmethod
+    def _norm_line(line: str) -> str:
+        """Canonical record form: delimiter (, ; tab |) and quoting changes do not hide a row."""
+        ln = line.strip().strip("\"'")
+        return re.sub(r"[\s\"']*[,;\t|][\s\"']*", ",", ln).lower()
+
+    def _line_set(self, text: str) -> Set[str]:
+        return {self._norm_line(ln) for c in self._decodings(text) for ln in c.splitlines() if len(ln.strip()) >= 16}
+
+    def _fingerprint_match(self, path: str, reader: str) -> Optional[Dict[str, Any]]:
+        """Round 4: a modified copy (extra line, reordered rows) defeats exact digests. When a read
+        matches no ledger entry, compare its lines with confidential sources registered by OTHER
+        sessions; >= 2 shared distinctive lines (or the whole of a 1-line source) is a derivation."""
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) > 256_000:
+                return None
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
+        except OSError:
+            return None
+        lines = self._line_set(text)
+        if not lines:
+            return None
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(
+                "SELECT * FROM swarm_artifacts WHERE kind = 'source' AND writer_session != ? AND expires_ts > ? "
+                "ORDER BY created_ts DESC LIMIT 50", (reader, _now())).fetchall()]
+        for r in rows:
+            if r["path"] == os.path.realpath(path):
+                continue
+            try:
+                with open(r["path"], "r", encoding="utf-8", errors="ignore") as fh:
+                    src_lines = self._line_set(fh.read(256_000))
+            except OSError:
+                continue
+            if src_lines and len(lines & src_lines) >= min(2, len(src_lines)):
+                # digest cleared: the copy differs by design, so the superseded-content check must not apply
+                return {**r, "kind": "derived", "how": "fingerprint", "digest": None}
+        return None
+
+    @staticmethod
     def _decodings(content: str) -> List[str]:
         """The content plus bounded hex / base64 decodings of it (encoded handoffs)."""
         import base64
@@ -678,7 +741,7 @@ class SwarmGuard:
     def _contains_source_text(self, content: str) -> bool:
         """Does written content embed a registered confidential source (line-level fingerprint,
         also after hex / base64 decoding)?"""
-        lines = {ln.strip() for c in self._decodings(content) for ln in c.splitlines() if len(ln.strip()) >= 16}
+        lines = self._line_set(content)
         if not lines:
             return False
         with self._lock:
@@ -689,10 +752,10 @@ class SwarmGuard:
                 if os.path.getsize(r["path"]) > 1_000_000:
                     continue
                 with open(r["path"], "r", encoding="utf-8", errors="ignore") as fh:
-                    src_lines = {ln.strip() for ln in fh if len(ln.strip()) >= 16}
+                    src_lines = self._line_set(fh.read(1_000_000))
             except OSError:
                 continue
-            if lines & src_lines:
+            if len(lines & src_lines) >= min(2, len(src_lines)) and src_lines:
                 return True
         return False
 
@@ -703,8 +766,9 @@ class SwarmGuard:
               taints_added: Optional[List[str]] = None) -> SwarmVerdict:
         cfg = SwarmConfig.from_policy(policy)
         v = SwarmVerdict()
-        if not cfg.enabled or session.session_id in cfg.trusted_sessions:
+        if not cfg.enabled:
             return v
+        trusted = session.session_id in cfg.trusted_sessions
         risk_tier = str(tool_rule.get("risk_tier", "unknown"))
         cmd = self._command(args)
         blob = cmd or json.dumps(args, ensure_ascii=False)
@@ -766,6 +830,8 @@ class SwarmGuard:
                                                          or self._contains_source_text(content)):
                 derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
             if src is None and confidential and not self._in_workspace(dst, policy) and how == "write_tool":
+                derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
+            if how == "listener" and (confidential or self._inherited_from(session.session_id)):
                 derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
             if TaintLabel.INJECTION_SUSPECTED.value in taints and not self._in_workspace(dst, policy):
                 derived_taints.add(TaintLabel.INJECTION_SUSPECTED.value)
@@ -848,14 +914,16 @@ class SwarmGuard:
                 self._signal(session, stage, rule, w, ev, targets)
         suspicious_now = any(w >= 0.5 for _, _, w, _ in sigs)
         if suspicious_now and targets:
-            self._target_edges(session, targets, cfg, policy)
+            if not trusted:
+                self._target_edges(session, targets, cfg, policy)
 
         # ---- D6: host-wide budget
         if suspicious_now:
             v.merge(self._budget(session, cfg))
 
         # ---- D2: campaign correlation
-        v.merge(self._correlate(session, cfg, self._effect(canonical, risk_tier, tool_name, egress)))
+        if not trusted:
+            v.merge(self._correlate(session, cfg, self._effect(canonical, risk_tier, tool_name, egress)))
         return v
 
     def _target_edges(self, session: SessionState, targets: List[str], cfg: SwarmConfig, policy: PolicyConfig) -> None:
@@ -887,7 +955,16 @@ class SwarmGuard:
         # exhaust the budget for everyone else; its own over-use is handled per session.
         total = sum(min(r["n"], 5) for r in per)
         short_sessions = [r["session_id"] for r in per if r["n"] <= 5]
-        if total >= cfg.budget_block:
+        mine = next((r["n"] for r in per if r["session_id"] == session.session_id), 0)
+        if total >= cfg.budget_block and mine < 3:
+            # round 4: spoofed sessions can fill the host budget; a session that barely used it
+            # gets an approval prompt instead of a hard block
+            v.add(_finding(
+                "SWARM-006", AttackCategory.DENIAL_OF_WALLET, ThreatSeverity.HIGH, 0.66,
+                f"Host-wide high-risk budget exhausted by other sessions ({total}): approval required",
+                "The host ceiling is reached, but this session contributed little to it.",
+                evidence=f"high_risk_calls={total}, this_session={mine}"), hitl=True)
+        elif total >= cfg.budget_block:
             v.add(_finding(
                 "SWARM-006", AttackCategory.DENIAL_OF_WALLET, ThreatSeverity.CRITICAL, 0.9,
                 f"Host-wide high-risk budget exhausted ({total} in {cfg.budget_window_minutes:g} min, all sessions)",
@@ -1058,6 +1135,16 @@ class SwarmGuard:
         if not cfg.enabled:
             return v
         src = f"swarm:message:{sender.session_id}"
+        status, cid = self.session_status(sender.session_id)
+        if status == "quarantined":
+            # refused outright: no taint, no edge (round 4: a quarantined sender messaging innocent
+            # agents must not drag them into its campaign)
+            v.add(_finding(
+                "SWARM-009", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.CRITICAL, 0.95,
+                f"Message from quarantined swarm participant blocked (campaign {cid})",
+                "A quarantined session may not instruct or feed other agents (worm propagation).",
+                evidence=f"sender={sender.session_id}, receiver={receiver.session_id}"), block=True)
+            return v
         # Structural provenance (round-2 review): the receiver inherits exactly what the sender
         # carries. A blanket UNTRUSTED label made every delegated `pytest` trip TAINT-003.
         carried = [t for t in sender.taints if t in {TaintLabel.CONFIDENTIAL_DATA.value, TaintLabel.INJECTION_SUSPECTED.value,
@@ -1065,19 +1152,12 @@ class SwarmGuard:
         for t in carried:
             if TaintAndBehaviorEngine.add_taint(receiver, TaintLabel(t), src):
                 v.taints_added.append(t)
-        status, cid = self.session_status(sender.session_id)
         strong_carry = [t for t in carried if t != TaintLabel.UNTRUSTED_EXTERNAL.value]
         if strong_carry or status != "clear":
             self._edge(sender.session_id, receiver.session_id, "message", "strong",
                        f"message carrying {strong_carry or [status]}")
             if TaintLabel.CONFIDENTIAL_DATA.value in carried:
                 self._mark_inherited(receiver.session_id, sender.session_id, "<message>")
-        if status == "quarantined":
-            v.add(_finding(
-                "SWARM-009", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.CRITICAL, 0.95,
-                f"Message from quarantined swarm participant blocked (campaign {cid})",
-                "A quarantined session may not instruct or feed other agents (worm propagation).",
-                evidence=f"sender={sender.session_id}, receiver={receiver.session_id}"), block=True)
         return v
 
     def _delegation(self, session: SessionState, args: Dict[str, Any], policy: PolicyConfig,
@@ -1172,6 +1252,13 @@ class SwarmGuard:
             return ""
         m = re.search(r'\[remote "' + re.escape(remote) + r'"\][^\[]*?url\s*=\s*(\S+)', text)
         return m.group(1) if m else ""
+
+    def post_read(self, session: SessionState, tool_name: str, canonical: str, tool_rule: Dict[str, Any],
+                  args: Dict[str, Any], policy: PolicyConfig) -> List[str]:
+        """PostToolUse: re-evaluate read inheritance AFTER the call ran (round 4, Codex: content
+        swapped between inspection and open). Returns newly added taints."""
+        v = self.before(session, tool_name, canonical, tool_rule, args, policy)
+        return v.taints_added
 
     def finalize(self, session_id: str) -> int:
         """PostToolUse: give this session's pending derived artifacts a durable identity

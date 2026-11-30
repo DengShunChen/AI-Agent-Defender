@@ -402,7 +402,7 @@ def create_app(
                     # SwarmGuard: gives files created by a tool call a durable identity (never blocks)
                     "PostToolUse": [
                         {
-                            "matcher": "Bash|Write|Edit|MultiEdit",
+                            "matcher": "Bash|Read|Write|Edit|MultiEdit|Grep|WebFetch",
                             "hooks": [{"type": "command", "command": f"{aegis_bin} hook-post"}],
                         }
                     ],

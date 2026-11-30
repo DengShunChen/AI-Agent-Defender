@@ -15,6 +15,7 @@ the HTTP API. Therefore:
 from __future__ import annotations
 
 import hmac
+import os
 import secrets
 from typing import Optional
 
@@ -50,7 +51,10 @@ def extract_token(request: Request) -> Optional[str]:
 
 
 def path_requires_auth(path: str) -> bool:
-    if path in OPEN_EXACT_PATHS or path.startswith(OPEN_API_PREFIXES):
+    # AEGIS_REQUIRE_INSPECT_AUTH=1: the inspection API also needs the admin token, so local
+    # processes cannot forge session identities (round 4: budget poisoning via spoofed sessions)
+    strict = os.environ.get("AEGIS_REQUIRE_INSPECT_AUTH", "").strip() == "1"
+    if path in OPEN_EXACT_PATHS or (path.startswith(OPEN_API_PREFIXES) and not strict):
         return False
     if path.startswith("/proxy/"):
         return False
