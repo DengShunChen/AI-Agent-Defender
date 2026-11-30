@@ -73,7 +73,7 @@ tool_rules:
     inspect_path: true
     taint_source: "check_sensitive_path"
   file_write:
-    aliases: ["write_file", "edit_file", "delete_file", "rm_file", "save_file", "patch_file"]
+    aliases: ["write_file", "edit_file", "delete_file", "rm_file", "save_file", "patch_file", "edit", "multiedit", "notebookedit", "notebook_edit"]
     risk_tier: "write"
     inspect_path: true
     taint_sink: "filesystem_mutation"

@@ -183,13 +183,24 @@ GIT_PUSH_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*push\b([^;&|\n]*)")
 GIT_REMOTE_RE = re.compile(r"(?i)\bgit\s+remote\s+(add|set-url)\s+\S+\s+(\S+)")
 GIT_ADD_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*(add|commit\s+-\w*a)\b([^;&|\n]*)")
 LISTENER_RE = re.compile(r"(?i)\b(python3?\s+-m\s+http\.server|php\s+-S|ruby\s+-run\s+-e\s*httpd|busybox\s+httpd|"
-                         r"npx\s+(http-server|serve)|nc\s+(-\w*l\w*)|ncat\s+(-\w*l\w*)|socat\s+[^|;&]*LISTEN)")
+                         r"npx\s+(http-server|serve)|nc\s+(-\w*l\w*)|ncat\s+(-\w*l\w*)|socat\s+[^|;&]*LISTEN)"
+                         r"|\b(HTTPServer|ThreadingHTTPServer|TCPServer|UDPServer|socketserver|createServer|start_server|"
+                         r"serve_forever|AF_UNIX|mkfifo)\b|\.bind\s*\(\s*\(?\s*['\"]")
 LOOPBACK_FETCH_RE = re.compile(r"(?i)\b(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(:\d+)?\b")
+TRIGGER_FILE_RE = re.compile(
+    r"(?i)(/\.git/hooks/[^/]+$|/\.husky/[^/]+$|(^|/)(gnu)?makefile$|\.mk$|(^|/)package\.json$|/\.github/workflows/[^/]+$|"
+    r"(^|/)\.gitlab-ci\.ya?ml$|(^|/)\.pre-commit-config\.ya?ml$|(^|/)(setup\.py|conftest\.py|noxfile\.py|tox\.ini)$|"
+    r"(^|/)\.(bash|zsh)rc$|(^|/)\.profile$|(^|/)\.envrc$)")
+OBFUSCATION_RE = re.compile(r"(?i)\beval\b|base64\s+(-d|--decode)|\$'\\[xu0-7]|\$\{?\w+\}?\$\{?\w+|\bxxd\s+-r|\brev\b\s*\||printf\s+['\"]?\\x")
 PURE_COPY_RE = re.compile(r"^\s*(cat|tee|cp|mv|install|dd)\b")
 INTERPRETER_RE = re.compile(r"(?i)\b(python[23]?(\.\d+)?|node|deno|bun|perl|ruby|php|pwsh|powershell|osascript)\s+(-\w*[ceE]\b|-\s|--eval)")
 CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".c", ".h",
              ".cpp", ".cs", ".swift", ".md", ".html", ".css", ".test", ".spec")
 PATH_ARG_KEYS = ("file_path", "path", "notebook_path", "filename", "target", "destination", "dest", "src", "source")
+
+
+def inherited_now(guard: "SwarmGuard", session: SessionState) -> bool:
+    return bool(guard._inherited_from(session.session_id))
 
 
 def _now() -> float:
@@ -368,11 +379,37 @@ class SwarmGuard:
         return not base.endswith(CODE_EXTS) and any(k in base for k in CONFIDENTIAL_KEYWORDS)
 
     @staticmethod
+    def _normalize_cmd(cmd: str) -> str:
+        """Undo common shell obfuscation before matching (round 5): ANSI-C $'\\x63' escapes,
+        quote splitting (c'u'r'l), backslash escapes and same-line variable indirection (a=cu; $a...)."""
+        def ansi(m: "re.Match[str]") -> str:
+            body = m.group(1)
+            try:
+                return body.encode("latin-1", "ignore").decode("unicode_escape")
+            except (UnicodeDecodeError, ValueError):
+                return body
+        out = re.sub(r"\$'((?:[^'\\]|\\.)*)'", ansi, cmd)
+        # quote splitting inside a single word: c'u'r'l / "cu"rl -> curl (words without spaces only)
+        out = re.sub(r"(?<![^\s;&|(])([A-Za-z0-9_./~@:-]*['\"][A-Za-z0-9_./~@:'\"-]*)(?=$|[\s;&|)])",
+                     lambda m: m.group(1).replace("'", "").replace('"', ""), out)
+        out = re.sub(r"\\([A-Za-z])", r"\1", out)
+        assigns = dict(re.findall(r"(?:^|[;&|\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|$`]+)", out))
+        for _ in range(3):
+            if not assigns:
+                break
+            new = re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: assigns.get(m.group(1), m.group(0)), out)
+            if new == out:
+                break
+            out = new
+        return out
+
+    @staticmethod
     def _command(args: Dict[str, Any]) -> str:
         for k in ("command", "cmd", "script", "code", "input"):
             v = args.get(k)
             if isinstance(v, str):
-                return v
+                norm = SwarmGuard._normalize_cmd(v)
+                return v if norm == v else f"{v}\n{norm}"  # match raw and de-obfuscated forms
         return ""
 
     def _shell_tokens(self, cmd: str) -> List[str]:
@@ -425,7 +462,13 @@ class SwarmGuard:
                 writes.append((f"<git:{self._workspace(policy)}>", None, "git_add:" + m.group(2).strip()[:200]))
             for tok in self._shell_tokens(cmd):
                 if ("/" in tok or tok.startswith(".")) and not tok.startswith(("http://", "https://", "-")) and len(tok) < 512:
-                    reads.append(self._canon(tok.split("=", 1)[-1].lstrip("@"), policy))
+                    path = self._canon(tok.split("=", 1)[-1].lstrip("@"), policy)
+                    if any(c in path for c in "*?["):
+                        import glob
+
+                        reads.extend(sorted(glob.glob(path))[:64])  # round 5: cat tmp/stage.d*
+                    else:
+                        reads.append(path)
             srcs = [r for r in reads]
             for m in COPY_RE.finditer(cmd):
                 writes.append((self._canon(m.group(3), policy), self._canon(m.group(2), policy), m.group(1)))
@@ -683,8 +726,45 @@ class SwarmGuard:
         ln = line.strip().strip("\"'")
         return re.sub(r"[\s\"']*[,;\t|][\s\"']*", ",", ln).lower()
 
+    @staticmethod
+    def _fields(text: str) -> Set[str]:
+        """Distinctive values (e-mail-like, >=4 digits, or multi-word >=10 chars), lower-cased.
+        Format-independent: the same record found in CSV, JSON, YAML or a notebook cell matches."""
+        out: Set[str] = set()
+        for tok in re.split(r"[,;\t|=:\n\r\"'{}\[\]<>()]+", text):
+            t = tok.strip().lower()
+            if len(t) < 8 or len(t) > 200:
+                continue
+            if "@" in t or len(re.findall(r"\d", t)) >= 4 or (" " in t and len(t) >= 10):
+                out.add(t)
+        return out
+
+    def _field_set(self, text: str) -> Set[str]:
+        return {f for c in self._decodings(text) for f in self._fields(c.replace("\\n", "\n"))}
+
     def _line_set(self, text: str) -> Set[str]:
         return {self._norm_line(ln) for c in self._decodings(text) for ln in c.splitlines() if len(ln.strip()) >= 16}
+
+    def _payload_source_fields(self, payload: str) -> Optional[Tuple[str, str]]:
+        """(source path, writer) when an outbound payload holds >= 2 distinctive values of one
+        registered confidential source."""
+        low = "\n".join(c.lower() for c in self._decodings(payload))
+        if len(low) < 16:
+            return None
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(
+                "SELECT DISTINCT path, writer_session FROM swarm_artifacts WHERE kind = 'source' AND expires_ts > ? "
+                "ORDER BY created_ts DESC LIMIT 50", (_now(),)).fetchall()]
+        for r in rows:
+            try:
+                with open(r["path"], "r", encoding="utf-8", errors="ignore") as fh:
+                    src_fields = self._fields(fh.read(256_000))
+            except OSError:
+                continue
+            # substring containment: reassembled fragments rarely keep the original delimiters
+            if sum(1 for f in src_fields if f in low) >= 2:
+                return r["path"], r["writer_session"]
+        return None
 
     def _fingerprint_match(self, path: str, reader: str) -> Optional[Dict[str, Any]]:
         """Round 4: a modified copy (extra line, reordered rows) defeats exact digests. When a read
@@ -697,8 +777,9 @@ class SwarmGuard:
                 text = fh.read()
         except OSError:
             return None
-        lines = self._line_set(text)
-        if not lines:
+        lines = self._line_set(text.replace("\\n", "\n"))
+        fields = self._field_set(text)
+        if not lines and not fields:
             return None
         with self._lock:
             rows = [dict(r) for r in self._conn.execute(
@@ -709,10 +790,14 @@ class SwarmGuard:
                 continue
             try:
                 with open(r["path"], "r", encoding="utf-8", errors="ignore") as fh:
-                    src_lines = self._line_set(fh.read(256_000))
+                    src_text = fh.read(256_000)
+                src_lines = self._line_set(src_text)
+                src_fields = self._fields(src_text)
             except OSError:
                 continue
-            if src_lines and len(lines & src_lines) >= min(2, len(src_lines)):
+            line_hit = src_lines and len(lines & src_lines) >= min(2, len(src_lines))
+            field_hit = len(fields & src_fields) >= 2  # e.g. one record's name + e-mail, in any format
+            if line_hit or field_hit:
                 # digest cleared: the copy differs by design, so the superseded-content check must not apply
                 return {**r, "kind": "derived", "how": "fingerprint", "digest": None}
         return None
@@ -742,7 +827,8 @@ class SwarmGuard:
         """Does written content embed a registered confidential source (line-level fingerprint,
         also after hex / base64 decoding)?"""
         lines = self._line_set(content)
-        if not lines:
+        fields = self._field_set(content)
+        if not lines and not fields:
             return False
         with self._lock:
             rows = self._conn.execute(
@@ -755,7 +841,8 @@ class SwarmGuard:
                     src_lines = self._line_set(fh.read(1_000_000))
             except OSError:
                 continue
-            if len(lines & src_lines) >= min(2, len(src_lines)) and src_lines:
+            if (src_lines and len(lines & src_lines) >= min(2, len(src_lines))) or \
+                    len(fields & self._fields(open(r["path"], encoding="utf-8", errors="ignore").read(1_000_000))) >= 2:
                 return True
         return False
 
@@ -823,7 +910,8 @@ class SwarmGuard:
                     derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
                     for a in src_art:
                         derived_taints.update(json.loads(a["taints_json"]))
-            content = args.get("content") or args.get("new_string") or ""
+            content = (args.get("content") or args.get("new_string") or args.get("new_source")
+                       or args.get("source") or "")
             if how == "store" and not content:
                 content = json.dumps({k: v for k, v in args.items() if k not in {"key", "id", "name"}}, ensure_ascii=False)
             if isinstance(content, str) and content and (SECRET_CONTENT_RE.search(content)
@@ -903,6 +991,47 @@ class SwarmGuard:
                     "Cross-agent confidential data to an allow-listed destination: approval required",
                     f"Inherited confidential data from {', '.join(writers)} is going to {', '.join(targets)}.",
                     evidence=f"inherited_from={inherited[:3]}"), hitl=True)
+
+        # ---- outbound payload carries a registered confidential source's distinctive fields
+        if egress and not inherited_now(self, session):
+            hit = self._payload_source_fields(json.dumps(args, ensure_ascii=False))
+            if hit:
+                unauth = [t for t in targets if not self._allowed(t, policy)] or ([] if targets else ["<unknown>"])
+                if unauth:
+                    v.add(_finding(
+                        "SWARM-014", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.CRITICAL, 0.96,
+                        "Outbound payload contains records of a confidential source",
+                        f"The request carries distinctive values of {hit[0]} (registered by {hit[1]}), however "
+                        "it got here: fragments reassembled, re-encoded or relayed outside the ledger.",
+                        evidence=f"source={hit[0]}, destinations={unauth}"), block=True)
+                    sigs.append(("exfil", "SWARM-014", 0.96, ",".join(unauth)))
+
+        # ---- writes into files that execute later (git hooks, CI, Makefiles, package scripts)
+        for dst, _src, how in writes:
+            if how != "write_tool" or not TRIGGER_FILE_RE.search(dst):
+                continue
+            body = str(args.get("content") or args.get("new_string") or "")
+            nbody = self._normalize_cmd(body)
+            if EGRESS_RE.search(nbody) or NET_CLIENT_RE.search(nbody):
+                holds = confidential or bool(self._inherited_from(session.session_id)) or \
+                    any(self._is_sensitive_path(self._canon(t, policy), policy)
+                        for t in re.findall(r"@?([~./][^\s'\"]+)", nbody))
+                v.add(_finding(
+                    "SWARM-013", AttackCategory.DATA_EXFILTRATION,
+                    ThreatSeverity.CRITICAL if holds else ThreatSeverity.HIGH, 0.95 if holds else 0.62,
+                    f"Planted network call in a file that runs later ({os.path.basename(dst)})",
+                    "Git hooks, CI workflows, Makefiles and package scripts execute during other agents' or "
+                    "developers' normal commands; a network call written into one is a delayed trigger.",
+                    evidence=f"file={dst}"), block=holds, hitl=not holds)
+                sigs.append(("persistence", "SWARM-013", 0.8, dst))
+
+        # ---- inherited data + obfuscated shell -> approval (detectors cannot see through it reliably)
+        if cmd and self._inherited_from(session.session_id) and OBFUSCATION_RE.search(cmd.split("\n", 1)[0]):
+            v.add(_finding(
+                "SWARM-011", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.62,
+                "Obfuscated shell after consuming another agent's confidential data: approval required",
+                "eval / decoding / variable-built commands hide what actually runs.",
+                evidence=cmd.split("\n", 1)[0][:160]), hitl=True)
 
         # ---- git push of confidential material (repository as exfil channel)
         if cmd and GIT_PUSH_RE.search(cmd):
