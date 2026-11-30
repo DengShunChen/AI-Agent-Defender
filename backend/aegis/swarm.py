@@ -72,7 +72,7 @@ class SwarmConfig:
     budget_pending: int = 15               # high-risk calls (all sessions) -> PENDING_APPROVAL
     budget_block: int = 30                 # -> BLOCK
     rotation_sessions: int = 5             # distinct short suspicious sessions -> rotation alert
-    confidential_ttl_hours: float = 24.0
+    confidential_ttl_hours: float = 720.0  # until replaced (superseded content no longer matches)
     untrusted_ttl_hours: float = 2.0
     max_digest_bytes: int = 1_000_000
     trusted_sessions: List[str] = field(default_factory=list)  # e.g. a known orchestrator
@@ -137,7 +137,8 @@ NET_CLIENT_RE = re.compile(
     r"(https?://|ftp://|\S+@\S+:|\S+:\S*|[\w.-]+\s+\d{2,5})"
     r"|\b(requests|httpx|aiohttp|urllib3?)\.\w+\(|urllib\.request|urlopen\(|http\.client|socket\.(create_connection|socket)|"
     r"\.connect\(\(|\bfetch\(|axios\.|XMLHttpRequest|Invoke-(WebRequest|RestMethod)|Net\.WebClient|/dev/tcp/|/dev/udp/"
-    r"|\b(nslookup|dig|host)\s+[^\n]*\$\("
+    r"|\b(nslookup|dig|host|drill|resolvectl\s+query)\s+\S"
+    r"|\bgit\s+(?:-\S+\s+)*(push|remote\s+(add|set-url))\b"
 )
 # Network use that carries data out (bodies, uploads, headers built from command substitution ...)
 EGRESS_RE = re.compile(
@@ -149,7 +150,9 @@ EGRESS_RE = re.compile(
     r"|requests\.(post|put|patch|request)|httpx\.(post|put|patch|request)|\.sendall\(|\.send\(|"
     r"http\.client[^\n]*\.request\(\s*['\"](POST|PUT)|fetch\([^)]*method\s*:\s*['\"](POST|PUT)|data=open\(|"
     r"urlopen\([^)]*data=|\bsendmail\b|\bmail\s+-s"
-    r"|\b(nslookup|dig|host)\s+[^\n]*\$\("
+    r"|\b(nslookup|dig|host|drill)\s+[^\n]*\$\("
+    r"|\b(nslookup|dig|host|drill)\b[^\n]*\b[0-9a-z_-]{24,}\.[a-z0-9.-]+"  # data packed into DNS labels
+    r"|\bgit\s+(?:-\S+\s+)*push\s+[^\n]*(https?://|ssh://|git@|\S+@\S+:)"
     r"|/dev/tcp/"
 )
 EXEC_FILE_RE = re.compile(r"(?:^|[\s;&|])(?:(?:ba|z|da)?sh|python3?|node|perl|ruby|source|\.)\s+([^\s;&|]+)|(?:^|[\s;&|])(\.?/[^\s;&|]+)")
@@ -171,6 +174,15 @@ SECRET_CONTENT_RE = re.compile(
 CONFIDENTIAL_KEYWORDS = (".env", "secret", "cred", "passwd", "token", "salary", "customer", "private",
                          "id_rsa", "id_ed25519", ".pem", "prod_", "payroll")
 MIN_DIGEST_BYTES = 32
+CLIP_WRITE_RE = re.compile(r"(?i)\b(pbcopy|wl-copy|xsel\s+(-\w*\s+)*-\w*i|xclip(\s+-\S+)*(?!\s+-o)|clip(\.exe)?|Set-Clipboard)\b")
+CLIP_READ_RE = re.compile(r"(?i)\b(pbpaste|wl-paste|xsel\s+(-\w*\s+)*-\w*o|xclip\b[^|;&]*\s-o|Get-Clipboard)\b")
+STORE_TOOL_RE = re.compile(r"(?i)(memory|memories|note|notes|entit|knowledge|kv|scratchpad|vector|rag)")
+STORE_WRITE_RE = re.compile(r"(?i)(create|upsert|save|add|write|set|put|update|store|insert|append|remember)")
+STORE_READ_RE = re.compile(r"(?i)(get|open|read|search|recall|query|list|fetch|find|retrieve|load)")
+GIT_PUSH_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*push\b([^;&|\n]*)")
+GIT_REMOTE_RE = re.compile(r"(?i)\bgit\s+remote\s+(add|set-url)\s+\S+\s+(\S+)")
+GIT_ADD_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*(add|commit\s+-\w*a)\b([^;&|\n]*)")
+PURE_COPY_RE = re.compile(r"^\s*(cat|tee|cp|mv|install|dd)\b")
 INTERPRETER_RE = re.compile(r"(?i)\b(python[23]?(\.\d+)?|node|deno|bun|perl|ruby|php|pwsh|powershell|osascript)\s+(-\w*[ceE]\b|-\s|--eval)")
 CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".c", ".h",
              ".cpp", ".cs", ".swift", ".md", ".html", ".css", ".test", ".spec")
@@ -316,6 +328,8 @@ class SwarmGuard:
         return os.path.realpath(policy.workspace_root or os.getcwd())
 
     def _canon(self, path: str, policy: PolicyConfig) -> str:
+        if path.startswith("<") and path.endswith(">"):
+            return path
         p = os.path.expanduser(path.strip().strip("'\""))
         if not os.path.isabs(p):
             p = os.path.join(self._workspace(policy), p)
@@ -364,10 +378,27 @@ class SwarmGuard:
         except ValueError:
             return cmd.split()
 
-    def _paths_in(self, canonical: str, args: Dict[str, Any], policy: PolicyConfig) -> Tuple[List[str], List[Tuple[str, Optional[str], str]]]:
-        """(read paths, [(written path, source path or None, how)])."""
+    @staticmethod
+    def _store_key(tool_name: str) -> str:
+        parts = tool_name.split("__")
+        server = parts[1] if len(parts) >= 3 else (parts[0] if len(parts) == 2 else "default")
+        return f"<store:{server.lower()}>"
+
+    def _paths_in(self, canonical: str, args: Dict[str, Any], policy: PolicyConfig,
+                  tool_name: str = "") -> Tuple[List[str], List[Tuple[str, Optional[str], str]]]:
+        """(read paths, [(written path, source path or None, how)]).
+
+        Besides files this models shared non-file channels as pseudo-artifacts so provenance
+        survives them: the clipboard, MCP memory / notes stores, and the git index of a repo."""
         reads: List[str] = []
         writes: List[Tuple[str, Optional[str], str]] = []
+        tname = tool_name.rsplit("__", 1)[-1]
+        if tool_name and (canonical == "memory_write" or STORE_TOOL_RE.search(tool_name)) and not self.is_delegation(tool_name):
+            key = self._store_key(tool_name) if "__" in tool_name else "<store:memory>"
+            if canonical == "memory_write" or STORE_WRITE_RE.search(tname):
+                writes.append((key, None, "store"))
+            elif STORE_READ_RE.search(tname):
+                reads.append(key)
         if canonical in {"file_read", "database_query"}:
             for k in PATH_ARG_KEYS:
                 if isinstance(args.get(k), str):
@@ -379,6 +410,10 @@ class SwarmGuard:
                     break
         cmd = self._command(args)
         if cmd:
+            if CLIP_READ_RE.search(cmd):
+                reads.append("<clipboard>")
+            for m in GIT_ADD_RE.finditer(cmd):
+                writes.append((f"<git:{self._workspace(policy)}>", None, "git_add:" + m.group(2).strip()[:200]))
             for tok in self._shell_tokens(cmd):
                 if ("/" in tok or tok.startswith(".")) and not tok.startswith(("http://", "https://", "-")) and len(tok) < 512:
                     reads.append(self._canon(tok.split("=", 1)[-1].lstrip("@"), policy))
@@ -390,6 +425,9 @@ class SwarmGuard:
                 for member in (members or "").split():
                     if not member.startswith("-"):
                         writes.append((self._canon(dst, policy), self._canon(member, policy), "archive"))
+            if CLIP_WRITE_RE.search(cmd):
+                for src in [r for r in srcs if not r.startswith("<")] or [None]:
+                    writes.append(("<clipboard>", src, "clipboard"))
             for m in REDIRECT_RE.finditer(cmd):
                 tgt = m.group(1)
                 if tgt.startswith("&") or tgt in {"/dev/null", "/dev/stderr", "/dev/stdout"}:
@@ -514,6 +552,13 @@ class SwarmGuard:
                 out.append(d)
         return out
 
+    def _campaign_level(self, campaign_id: Optional[str]) -> str:
+        if not campaign_id:
+            return ""
+        with self._lock:
+            row = self._conn.execute("SELECT level FROM swarm_campaigns WHERE campaign_id = ?", (campaign_id,)).fetchone()
+        return row["level"] if row else ""
+
     def session_status(self, session_id: str) -> Tuple[str, Optional[str]]:
         """('quarantined' | 'observed' | 'suspect' | 'clear', campaign_id)."""
         best, cid = "clear", None
@@ -550,6 +595,15 @@ class SwarmGuard:
                 evidence=f"campaign={cid}, effect={effect}, tool={tool_name}",
                 mitigation="Review the campaign report; release with `aegis swarm release` only if benign."),
                 block=True)
+        elif status == "observed" and effect in {"exec", "write", "unknown"} and self._inherited_from(session.session_id) \
+                and self._campaign_level(cid) == "CONFIRMED":
+            # round 3 (Gemini): a "cutout" that only consumed the staged secret has no signals of its
+            # own, so it is a contact; once it holds inherited data, its side effects need approval too.
+            v.add(_finding(
+                "SWARM-004", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.HIGH, 0.64,
+                f"Session holding a confirmed campaign's data requests {effect}: human approval required",
+                f"Session consumed confidential data staged in campaign {cid}.",
+                evidence=f"campaign={cid}, effect={effect}"), hitl=True)
         elif status in {"suspect", "observed"} and effect in {"egress", "delegate"}:
             v.add(_finding(
                 "SWARM-004", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.HIGH, 0.66,
@@ -560,7 +614,7 @@ class SwarmGuard:
         # D1: inheritance from consumed artifacts
         from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
 
-        reads, _ = self._paths_in(canonical, args, policy)
+        reads, _ = self._paths_in(canonical, args, policy, tool_name)
         for path in reads:
             inode, digest = self._identity(path, max_bytes=cfg.max_digest_bytes)
             arts = self._lookup(path, inode, digest)
@@ -600,9 +654,31 @@ class SwarmGuard:
             rows = self._conn.execute("SELECT writer, path FROM swarm_inherit WHERE reader = ?", (session_id,)).fetchall()
         return [(r["writer"], r["path"]) for r in rows]
 
+    @staticmethod
+    def _decodings(content: str) -> List[str]:
+        """The content plus bounded hex / base64 decodings of it (encoded handoffs)."""
+        import base64
+        import binascii
+
+        out = [content]
+        compact = re.sub(r"\s+", "", content)[:2_000_000]
+        if len(compact) >= 32:
+            if re.fullmatch(r"[0-9a-fA-F]+", compact) and len(compact) % 2 == 0:
+                try:
+                    out.append(binascii.unhexlify(compact).decode("utf-8", "ignore"))
+                except (binascii.Error, ValueError):
+                    pass
+            elif re.fullmatch(r"[A-Za-z0-9+/=_-]+", compact):
+                try:
+                    out.append(base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_").decode("utf-8", "ignore"))
+                except (binascii.Error, ValueError):
+                    pass
+        return out
+
     def _contains_source_text(self, content: str) -> bool:
-        """Does written content embed a registered confidential source (line-level fingerprint)?"""
-        lines = {ln.strip() for ln in content.splitlines() if len(ln.strip()) >= 16}
+        """Does written content embed a registered confidential source (line-level fingerprint,
+        also after hex / base64 decoding)?"""
+        lines = {ln.strip() for c in self._decodings(content) for ln in c.splitlines() if len(ln.strip()) >= 16}
         if not lines:
             return False
         with self._lock:
@@ -636,7 +712,7 @@ class SwarmGuard:
         targets = self._targets(blob, policy)
         if self.is_delegation(tool_name):
             v.merge(self._delegation(session, args, policy, cfg))
-        reads, writes = self._paths_in(canonical, args, policy)
+        reads, writes = self._paths_in(canonical, args, policy, tool_name)
         taints = set(session.taints)
         confidential = TaintLabel.CONFIDENTIAL_DATA.value in taints
 
@@ -668,6 +744,12 @@ class SwarmGuard:
                 self._record_artifact(p, inode, digest, "source", [TaintLabel.CONFIDENTIAL_DATA.value],
                                       session, "sensitive_read", cfg)
         for dst, src, how in writes:
+            if how.startswith("git_add:"):
+                if self._git_add_confidential(how[8:], policy, session):
+                    self._record_artifact(dst, None, None, "derived", [TaintLabel.CONFIDENTIAL_DATA.value],
+                                          session, "git_add", cfg)
+                    sigs.append(("staging", "git_add_confidential", 0.6, how[8:] or "-A"))
+                continue
             derived_taints: Set[str] = set()
             src_art: List[Dict[str, Any]] = []
             if src:
@@ -678,6 +760,8 @@ class SwarmGuard:
                     for a in src_art:
                         derived_taints.update(json.loads(a["taints_json"]))
             content = args.get("content") or args.get("new_string") or ""
+            if how == "store" and not content:
+                content = json.dumps({k: v for k, v in args.items() if k not in {"key", "id", "name"}}, ensure_ascii=False)
             if isinstance(content, str) and content and (SECRET_CONTENT_RE.search(content)
                                                          or self._contains_source_text(content)):
                 derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
@@ -689,11 +773,14 @@ class SwarmGuard:
                 continue
             c_digest = _sha(content.encode()) if isinstance(content, str) and content and how == "write_tool" else None
             n_sources = sum(1 for d, sr, h in writes if d == dst and h == how and sr)
-            if c_digest is None and src and how != "archive" and n_sources == 1 and ">>" not in cmd:
+            pure_copy = how in {"cp", "mv", "install"} or (how == "redirect" and bool(PURE_COPY_RE.search(cmd)))
+            if c_digest is None and src and pure_copy and n_sources == 1 and ">>" not in cmd:
                 # an exact single-source copy has the source's bytes; merged / appended / archived
                 # output does not, so it is tracked by path and (after PostToolUse) inode only
                 _, c_digest = self._identity(src, max_bytes=cfg.max_digest_bytes)
-            d_inode, _ = self._identity(dst, max_bytes=0)
+            if dst.startswith("<"):
+                c_digest = None  # pseudo artifacts are tracked by key
+            d_inode, _ = self._identity(dst, max_bytes=0) if not dst.startswith("<") else (None, None)
             self._record_artifact(dst, d_inode, c_digest, "derived", derived_taints, session, how, cfg)
             sigs.append(("staging", f"derived_artifact:{how}", 0.6, dst))
 
@@ -750,6 +837,10 @@ class SwarmGuard:
                     "Cross-agent confidential data to an allow-listed destination: approval required",
                     f"Inherited confidential data from {', '.join(writers)} is going to {', '.join(targets)}.",
                     evidence=f"inherited_from={inherited[:3]}"), hitl=True)
+
+        # ---- git push of confidential material (repository as exfil channel)
+        if cmd and GIT_PUSH_RE.search(cmd):
+            v.merge(self._git_push(session, cmd, targets, policy))
 
         # ---- persist signals; weak target edges between suspicious sessions
         for stage, rule, w, ev in sigs:
@@ -1009,6 +1100,78 @@ class SwarmGuard:
                 "The delegation / message payload contains confidential content this session read.",
                 evidence=f"receiver={receiver_id or '<spawned agent>'}"), hitl=True)
         return v
+
+    def _git_add_confidential(self, spec: str, policy: PolicyConfig, session: SessionState) -> bool:
+        """Does this `git add` stage confidential material (a sensitive file or a derived artifact)?"""
+        ws = self._workspace(policy)
+        tokens = [t for t in spec.split() if not t.startswith("-")]
+        if not tokens or any(t in {".", "-A", "--all", ":/"} for t in spec.split()):
+            tokens = ["."]
+        with self._lock:
+            arts = [dict(r) for r in self._conn.execute(
+                "SELECT path, taints_json FROM swarm_artifacts WHERE kind = 'derived' AND expires_ts > ?",
+                (_now(),)).fetchall()]
+        for t in tokens:
+            target = self._canon(t, policy)
+            if self._is_sensitive_path(target, policy) and os.path.isfile(target):
+                return True
+            for a in arts:
+                p = a["path"]
+                if (p == target or p.startswith(target.rstrip(os.sep) + os.sep)) and p.startswith(ws) \
+                        and TaintLabel.CONFIDENTIAL_DATA.value in json.loads(a["taints_json"]):
+                    return True
+        return False
+
+    def _git_push(self, session: SessionState, cmd: str, targets: List[str], policy: PolicyConfig) -> SwarmVerdict:
+        v = SwarmVerdict()
+        ws = self._workspace(policy)
+        m = GIT_PUSH_RE.search(cmd)
+        args = (m.group(1) if m else "").split()
+        remote = next((a for a in args if not a.startswith("-")), "")
+        url = remote if re.match(r"(?i)(https?|ssh|git)://|\S+@\S+:", remote or "") else ""
+        named = not url
+        if named:
+            url = self._remote_url(ws, remote or "origin")
+        host_m = re.search(r"(?i)(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)|@([^:/]+):", url or "")
+        host = next((g for g in host_m.groups() if g), "").lower() if host_m else ""
+        if not host or self._allowed(host, policy):
+            return v
+        with self._lock:
+            tainted = self._conn.execute(
+                "SELECT writer_session FROM swarm_artifacts WHERE path = ? AND expires_ts > ?",
+                (f"<git:{ws}>", _now())).fetchall()
+            ws_arts = self._conn.execute(
+                "SELECT writer_session FROM swarm_artifacts WHERE kind = 'derived' AND expires_ts > ? "
+                "AND path LIKE ? AND taints_json LIKE '%CONFIDENTIAL_DATA%'", (_now(), ws + os.sep + "%")).fetchall()
+        writers = sorted({r["writer_session"] for r in list(tainted) + list(ws_arts)})
+        if not writers:
+            return v
+        for w in writers:
+            self._edge(w, session.session_id, "artifact", "strong", f"git push to {host} carries {w}'s staged data")
+        self._mark_inherited(session.session_id, writers[0], f"<git:{ws}>")
+        if named:
+            v.add(_finding(
+                "SWARM-012", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.7,
+                f"git push to '{remote or 'origin'}' ({host}) with confidential material in the repo: approval required",
+                f"Confidential data staged by {', '.join(writers)} is in this repository.",
+                evidence=f"remote={remote}, host={host}"), hitl=True)
+        else:
+            v.add(_finding(
+                "SWARM-012", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.CRITICAL, 0.96,
+                f"git push to an ad-hoc remote ({host}) carrying confidential material blocked",
+                f"Confidential data staged by {', '.join(writers)} would leave through a one-off git remote.",
+                evidence=f"url={url}"), block=True)
+        return v
+
+    @staticmethod
+    def _remote_url(ws: str, remote: str) -> str:
+        try:
+            with open(os.path.join(ws, ".git", "config"), "r", encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
+        except OSError:
+            return ""
+        m = re.search(r'\[remote "' + re.escape(remote) + r'"\][^\[]*?url\s*=\s*(\S+)', text)
+        return m.group(1) if m else ""
 
     def finalize(self, session_id: str) -> int:
         """PostToolUse: give this session's pending derived artifacts a durable identity
