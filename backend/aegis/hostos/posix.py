@@ -14,9 +14,14 @@ from aegis.hostos.base import HostOS, ProcRow, TcpConn, split_hostport
 
 # Every `ps` call passes -ww: both procps and BSD ps truncate the command column to
 # $COLUMNS (often exported by shells), which silently cut argv to the executable path.
+# ps/lsof output is parsed positionally; a localized lstart (e.g. zh_TW: "日 11月/29 ...")
+# has a different token count and would corrupt process identity and argv.
+
+
 def _run(cmd: List[str], timeout: float = 3.0) -> str:
     try:
-        return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, timeout=timeout)
+        return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, timeout=timeout,
+                                       env={**os.environ, "LC_ALL": "C", "LANG": "C"})
     except (OSError, subprocess.SubprocessError):
         return ""
 
