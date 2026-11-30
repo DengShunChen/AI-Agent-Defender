@@ -24,6 +24,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 OPEN_API_PREFIXES = ("/api/inspect/",)
+# Read-only, always open: hook-guard processes (which never hold the admin token) ask the
+# server for its tamper-proof, in-memory SwarmGuard state.
+ALWAYS_OPEN_PREFIXES = ("/api/swarm/authority/",)
 OPEN_EXACT_PATHS = {"/api/health"}
 PROTECTED_DOC_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
 
@@ -54,7 +57,7 @@ def path_requires_auth(path: str) -> bool:
     # AEGIS_REQUIRE_INSPECT_AUTH=1: the inspection API also needs the admin token, so local
     # processes cannot forge session identities (round 4: budget poisoning via spoofed sessions)
     strict = os.environ.get("AEGIS_REQUIRE_INSPECT_AUTH", "").strip() == "1"
-    if path in OPEN_EXACT_PATHS or (path.startswith(OPEN_API_PREFIXES) and not strict):
+    if path in OPEN_EXACT_PATHS or path.startswith(ALWAYS_OPEN_PREFIXES) or (path.startswith(OPEN_API_PREFIXES) and not strict):
         return False
     if path.startswith("/proxy/"):
         return False

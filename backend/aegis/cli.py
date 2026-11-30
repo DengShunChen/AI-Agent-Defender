@@ -393,6 +393,32 @@ def _register_managed_agent(engine: AegisEngine) -> None:
         pass
 
 
+def _server_authority():
+    """Ask the running server for its in-memory SwarmGuard truth (tamper-proof for agents that
+    can write the SQLite file). Short timeout; an unreachable server falls back to the ledger."""
+    if os.environ.get("AEGIS_SWARM_AUTHORITY", "").strip().lower() in {"off", "0", "false"}:
+        return None
+    base = os.environ.get("AEGIS_SERVER_URL", "http://127.0.0.1:8765").rstrip("/")
+    cache: dict = {}
+
+    def ask(session_id: str) -> dict:
+        if session_id in cache:
+            return cache[session_id]
+        import urllib.parse
+        import urllib.request
+
+        url = f"{base}/api/swarm/authority/{urllib.parse.quote(session_id, safe='')}"
+        try:
+            with urllib.request.urlopen(url, timeout=0.3) as resp:  # noqa: S310 - loopback only
+                data = json.loads(resp.read().decode() or "{}")
+        except Exception:
+            data = {}
+        cache[session_id] = data if isinstance(data, dict) else {}
+        return cache[session_id]
+
+    return ask
+
+
 @main.command("hook-guard")
 @click.option("--profile", default="balanced", type=click.Choice(["strict", "balanced", "permissive"]))
 def hook_guard(profile: str) -> None:
@@ -431,6 +457,7 @@ def hook_guard(profile: str) -> None:
     try:
         engine = AegisEngine(db_path=default_db_path())
         engine.policy_manager.set_active_profile(profile)
+        engine.swarm.authority = _server_authority()
         # Claude Code sends the project directory as `cwd`: use it as this call's workspace
         engine.policy_manager.use_agent_cwd(payload.get("cwd"))
         res = engine.inspect_tool_call(

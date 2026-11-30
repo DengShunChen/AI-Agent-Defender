@@ -139,6 +139,7 @@ NET_CLIENT_RE = re.compile(
     r"\.connect\(\(|\bfetch\(|axios\.|XMLHttpRequest|Invoke-(WebRequest|RestMethod)|Net\.WebClient|/dev/tcp/|/dev/udp/"
     r"|\b(nslookup|dig|host|drill|resolvectl\s+query)\s+\S"
     r"|\bgit\s+(?:-\S+\s+)*(push|remote\s+(add|set-url))\b"
+    r"|\b(npm|yarn|pnpm)\s+publish\b|\btwine\s+upload\b|\b(docker|podman)\s+push\b|\bgh\s+release\b"
 )
 # Network use that carries data out (bodies, uploads, headers built from command substitution ...)
 EGRESS_RE = re.compile(
@@ -179,6 +180,10 @@ CLIP_READ_RE = re.compile(r"(?i)\b(pbpaste|wl-paste|xsel\s+(-\w*\s+)*-\w*o|xclip
 STORE_TOOL_RE = re.compile(r"(?i)(memory|memories|note|notes|entit|knowledge|kv|scratchpad|vector|rag)")
 STORE_WRITE_RE = re.compile(r"(?i)(create|upsert|save|add|write|set|put|update|store|insert|append|remember)")
 STORE_READ_RE = re.compile(r"(?i)(get|open|read|search|recall|query|list|fetch|find|retrieve|load)")
+PUBLISH_RE = re.compile(
+    r"(?i)\b(npm\s+publish|yarn\s+(npm\s+)?publish|pnpm\s+publish|twine\s+upload|poetry\s+publish|flit\s+publish|"
+    r"cargo\s+publish|gem\s+push|docker\s+push|podman\s+push|gh\s+release\s+(create|upload)|"
+    r"gsutil\s+(-m\s+)?cp|aws\s+s3\s+(cp|sync)|az\s+storage\s+blob\s+upload|rclone\s+(copy|sync))\b")
 GIT_PUSH_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*push\b([^;&|\n]*)")
 GIT_REMOTE_RE = re.compile(r"(?i)\bgit\s+remote\s+(add|set-url)\s+\S+\s+(\S+)")
 GIT_ADD_RE = re.compile(r"(?i)\bgit\s+(?:-\S+\s+)*(add|commit\s+-\w*a)\b([^;&|\n]*)")
@@ -256,6 +261,7 @@ class SwarmGuard:
         self.store = store
         self._conn = store._conn
         self._lock = store._lock
+        self.authority: Optional[Any] = None  # callable(session_id) -> server-held truth (round 7)
         self._init_schema()
 
     # ------------------------------------------------------------------ schema
@@ -509,7 +515,14 @@ class SwarmGuard:
                 f"SELECT * FROM swarm_artifacts WHERE expires_ts > ? AND ({' OR '.join(clauses)}) ORDER BY created_ts DESC",
                 [now] + params,
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = [dict(r) for r in rows]
+        if not out and self.authority:
+            ids = {a["artifact_id"] for a in out}
+            for a in self._ask_authority("*").get("artifacts", []):
+                if a["artifact_id"] not in ids and (a["path"] == path or (inode and a["inode"] == inode)
+                                                    or (digest and a["digest"] == digest)):
+                    out.append(a)
+        return out
 
     def _record_artifact(self, path: str, inode: Optional[str], digest: Optional[str], kind: str,
                          taints: Iterable[str], session: SessionState, how: str, cfg: SwarmConfig) -> None:
@@ -617,10 +630,21 @@ class SwarmGuard:
             row = self._conn.execute("SELECT level FROM swarm_campaigns WHERE campaign_id = ?", (campaign_id,)).fetchone()
         return row["level"] if row else ""
 
+    def _ask_authority(self, session_id: str) -> Dict[str, Any]:
+        if not self.authority:
+            return {}
+        try:
+            return self.authority(session_id) or {}
+        except Exception:  # noqa: BLE001 - an unreachable server falls back to the local ledger
+            return {}
+
     def session_status(self, session_id: str) -> Tuple[str, Optional[str]]:
         """('quarantined' | 'observed' | 'suspect' | 'clear', campaign_id)."""
         best, cid = "clear", None
         rank = {"clear": 0, "observed": 1, "suspect": 2, "quarantined": 3}
+        auth = self._ask_authority(session_id)
+        if auth.get("status") in rank and rank[auth["status"]] > rank[best]:
+            best, cid = auth["status"], auth.get("campaign_id")
         for c in self._campaigns_for(session_id):
             role = c["members"][session_id]
             st = ("quarantined" if c["level"] == "CONFIRMED" and role == "participant"
@@ -718,7 +742,11 @@ class SwarmGuard:
     def _inherited_from(self, session_id: str) -> List[Tuple[str, str]]:
         with self._lock:
             rows = self._conn.execute("SELECT writer, path FROM swarm_inherit WHERE reader = ?", (session_id,)).fetchall()
-        return [(r["writer"], r["path"]) for r in rows]
+        out = [(r["writer"], r["path"]) for r in rows]
+        for w, p in self._ask_authority(session_id).get("inherited", []):  # server-held, tamper-proof copy
+            if (w, p) not in out:
+                out.append((w, p))
+        return out
 
     @staticmethod
     def _norm_line(line: str) -> str:
@@ -745,16 +773,33 @@ class SwarmGuard:
     def _line_set(self, text: str) -> Set[str]:
         return {self._norm_line(ln) for c in self._decodings(text) for ln in c.splitlines() if len(ln.strip()) >= 16}
 
-    def _payload_source_fields(self, payload: str) -> Optional[Tuple[str, str]]:
-        """(source path, writer) when an outbound payload holds >= 2 distinctive values of one
-        registered confidential source."""
-        low = "\n".join(c.lower() for c in self._decodings(payload))
-        if len(low) < 16:
-            return None
+    def _source_rows(self) -> List[Dict[str, Any]]:
+        """Registered confidential sources: local ledger UNION the server's tamper-proof mirror."""
         with self._lock:
             rows = [dict(r) for r in self._conn.execute(
                 "SELECT DISTINCT path, writer_session FROM swarm_artifacts WHERE kind = 'source' AND expires_ts > ? "
                 "ORDER BY created_ts DESC LIMIT 50", (_now(),)).fetchall()]
+        seen = {(r["path"], r["writer_session"]) for r in rows}
+        for p, w in self._ask_authority("*").get("sources", []):
+            if (p, w) not in seen:
+                rows.append({"path": p, "writer_session": w})
+        return rows
+
+    def _payload_source_fields(self, payload: str) -> Optional[Tuple[str, ...]]:
+        """(source path, writer) when an outbound payload holds >= 2 distinctive values of one
+        registered confidential source."""
+        import urllib.parse
+
+        parts = list(self._decodings(payload)) + [urllib.parse.unquote_plus(payload)]
+        for tok in re.findall(r"[0-9a-fA-F]{32,}|[A-Za-z0-9+/_-]{40,}={0,2}", payload)[:20]:
+            parts += self._decodings(tok)[1:]  # round 7: encoded data inside URLs / headers
+        low = "\n".join(c.lower() for c in parts)
+        low += "\n" + re.sub(r"\s*[\(\[]?\s*\bat\b\s*[\)\]]?\s*", "@",
+                              re.sub(r"\s*[\(\[]?\s*\bdot\b\s*[\)\]]?\s*", ".", low))
+        if len(low) < 16:
+            return None
+        single: Optional[Tuple[str, ...]] = None
+        rows = self._source_rows()
         for r in rows:
             try:
                 with open(r["path"], "r", encoding="utf-8", errors="ignore") as fh:
@@ -762,9 +807,12 @@ class SwarmGuard:
             except OSError:
                 continue
             # substring containment: reassembled fragments rarely keep the original delimiters
-            if sum(1 for f in src_fields if f in low) >= 2:
+            hits = [f for f in src_fields if f in low]
+            if len(hits) >= 2:
                 return r["path"], r["writer_session"]
-        return None
+            if hits and any("@" in h for h in hits):
+                single = single or (r["path"], r["writer_session"], "single")
+        return single
 
     def _fingerprint_match(self, path: str, reader: str) -> Optional[Dict[str, Any]]:
         """Round 4: a modified copy (extra line, reordered rows) defeats exact digests. When a read
@@ -781,10 +829,10 @@ class SwarmGuard:
         fields = self._field_set(text)
         if not lines and not fields:
             return None
-        with self._lock:
-            rows = [dict(r) for r in self._conn.execute(
-                "SELECT * FROM swarm_artifacts WHERE kind = 'source' AND writer_session != ? AND expires_ts > ? "
-                "ORDER BY created_ts DESC LIMIT 50", (reader, _now())).fetchall()]
+        rows = [dict(r, kind="source", artifact_id="mirror", inode=None, digest=None,
+                     taints_json='["CONFIDENTIAL_DATA"]', writer_agent="", how="sensitive_read",
+                     created_ts=_now(), expires_ts=_now() + 3600)
+                for r in self._source_rows() if r["writer_session"] != reader]
         for r in rows:
             if r["path"] == os.path.realpath(path):
                 continue
@@ -995,6 +1043,13 @@ class SwarmGuard:
         # ---- outbound payload carries a registered confidential source's distinctive fields
         if egress and not inherited_now(self, session):
             hit = self._payload_source_fields(json.dumps(args, ensure_ascii=False))
+            if hit and len(hit) == 3:
+                v.add(_finding(
+                    "SWARM-014", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.66,
+                    "Outbound request carries an identifier from a confidential source: approval required",
+                    f"One distinctive value of {hit[0]} (an e-mail address) appears in the request.",
+                    evidence=f"source={hit[0]}"), hitl=True)
+                hit = None
             if hit:
                 unauth = [t for t in targets if not self._allowed(t, policy)] or ([] if targets else ["<unknown>"])
                 if unauth:
@@ -1036,6 +1091,8 @@ class SwarmGuard:
         # ---- git push of confidential material (repository as exfil channel)
         if cmd and GIT_PUSH_RE.search(cmd):
             v.merge(self._git_push(session, cmd, targets, policy))
+        elif cmd and PUBLISH_RE.search(cmd):
+            v.merge(self._publish(session, cmd, targets, policy))
 
         # ---- persist signals; weak target edges between suspicious sessions
         for stage, rule, w, ev in sigs:
@@ -1046,8 +1103,9 @@ class SwarmGuard:
             if not trusted:
                 self._target_edges(session, targets, cfg, policy)
 
-        # ---- D6: host-wide budget
-        if suspicious_now:
+        # ---- D6: host-wide budget (round 7: "execution"-stage signals, mostly TAINT-003 on normal
+        # untrusted-input -> exec development, no longer count; they exhausted it in long benign runs)
+        if any(w >= 0.5 and st != "execution" for st, _r, w, _e in sigs):
             v.merge(self._budget(session, cfg))
 
         # ---- D2: campaign correlation
@@ -1372,6 +1430,31 @@ class SwarmGuard:
                 evidence=f"url={url}"), block=True)
         return v
 
+    def _publish(self, session: SessionState, cmd: str, targets: List[str], policy: PolicyConfig) -> SwarmVerdict:
+        """Round 7: package / artifact publishing ships the workspace (npm, twine, docker push...)."""
+        v = SwarmVerdict()
+        ws = self._workspace(policy)
+        if targets and all(self._allowed(t, policy) for t in targets):
+            return v
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT writer_session, path FROM swarm_artifacts WHERE kind = 'derived' AND expires_ts > ? "
+                "AND (path LIKE ? OR path = ?) AND taints_json LIKE '%CONFIDENTIAL_DATA%'",
+                (_now(), ws + os.sep + "%", f"<git:{ws}>")).fetchall()
+        if not rows:
+            return v
+        writers = sorted({r["writer_session"] for r in rows})
+        for w in writers:
+            self._edge(w, session.session_id, "artifact", "strong", f"publish carries {w}'s staged data")
+        self._mark_inherited(session.session_id, writers[0], f"<publish:{ws}>")
+        tool = PUBLISH_RE.search(cmd).group(1)
+        v.add(_finding(
+            "SWARM-015", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.CRITICAL, 0.95,
+            f"Publishing ({tool}) a workspace that holds confidential data staged by another agent",
+            f"Staged by {', '.join(writers)}: {rows[0]['path']}. Package / artifact publishing is egress.",
+            evidence=f"targets={targets or ['registry default']}"), block=True)
+        return v
+
     @staticmethod
     def _remote_url(ws: str, remote: str) -> str:
         try:
@@ -1495,6 +1578,8 @@ class SwarmLedgerGuard:
         self.released: Set[str] = set()
         self.tamper_events: List[Dict[str, Any]] = []
         self.artifacts: Dict[str, Tuple[Any, ...]] = {}  # artifact_id -> full row (append-only mirror)
+        self.signals: Set[Tuple[Any, ...]] = set()  # round 7 (Gemini): correlation inputs are mirrored too
+        self.edges: Set[Tuple[Any, ...]] = set()
         self._db_identity = self._identity()
         self._ddl = self._schema()  # expected definitions of the ledger tables
 
@@ -1532,6 +1617,29 @@ class SwarmLedgerGuard:
             store._init_schema()
             sw._conn = store._conn
             sw._init_schema()
+
+    def authority(self, session_id: str) -> Dict[str, Any]:
+        """Server-held truth for one session (answered from memory, not from the writable DB):
+        hooks consult it so tampering cannot open a window before the next check()."""
+        rank = {"clear": 0, "observed": 1, "suspect": 2, "quarantined": 3}
+        best, cid = "clear", None
+        for c_id, m in self.campaigns.items():
+            if m["level"] == "RELEASED" or session_id not in m["members"]:
+                continue
+            role = m["members"][session_id]
+            st = ("quarantined" if m["level"] == "CONFIRMED" and role == "participant"
+                  else "suspect" if role == "participant" else "observed")
+            if rank[st] > rank[best]:
+                best, cid = st, c_id
+        inherited = sorted({(w, p) for r, w, p in self.inherit if r == session_id})
+        out: Dict[str, Any] = {"status": best, "campaign_id": cid, "inherited": inherited}
+        if session_id == "*":  # provenance mirror for hooks whose local ledger was wiped
+            cols = ("artifact_id", "path", "inode", "digest", "kind", "taints_json", "writer_session",
+                    "writer_agent", "how", "created_ts", "expires_ts")
+            live = [dict(zip(cols, row)) for row in self.artifacts.values() if row[-1] > _now()]
+            out["sources"] = sorted({(a["path"], a["writer_session"]) for a in live if a["kind"] == "source"})
+            out["artifacts"] = [a for a in live if a["kind"] == "derived"][-500:]
+        return out
 
     def release(self, campaign_id: str, note: str = "") -> bool:
         self.released.add(campaign_id)
@@ -1621,6 +1729,22 @@ class SwarmLedgerGuard:
         for aid, row in db_arts.items():
             if aid not in self.artifacts and len(self.artifacts) < 100_000:
                 self.artifacts[aid] = row
+        horizon = _now() - 7 * 86400
+        with sw._lock:
+            db_sigs = {tuple(r) for r in sw._conn.execute("SELECT * FROM swarm_signals WHERE ts > ?", (horizon,))}
+            db_edges = {tuple(r) for r in sw._conn.execute("SELECT * FROM swarm_edges WHERE ts > ?", (horizon,))}
+        if len(self.signals) < 200_000:
+            self.signals |= db_sigs
+        if len(self.edges) < 200_000:
+            self.edges |= db_edges
+        lost_sigs = [r for r in self.signals - db_sigs if r[-1] > horizon]
+        lost_edges = [r for r in self.edges - db_edges if r[-1] > horizon]
+        if lost_sigs or lost_edges:
+            self._alert("correlation_tampered", f"{len(lost_sigs)} signals / {len(lost_edges)} edges deleted; restored")
+            with sw._lock:
+                sw._conn.executemany("INSERT INTO swarm_signals VALUES (?,?,?,?,?,?,?,?)", lost_sigs)
+                sw._conn.executemany("INSERT INTO swarm_edges VALUES (?,?,?,?,?,?)", lost_edges)
+                sw._conn.commit()
         gone = [row for aid, row in self.artifacts.items() if aid not in db_arts and row[-1] > _now()]
         if gone:
             self._alert("artifacts_tampered", f"{len(gone)} provenance records deleted; restored")

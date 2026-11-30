@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -192,6 +193,7 @@ def create_app(
         ))
 
     ledger_guard = SwarmLedgerGuard(engine.swarm, on_alert=_on_ledger_tamper)
+    _authority_checked = [0.0]
     app.state.ledger_guard = ledger_guard
     deception.on_hit = _on_deception_hit
     deception.trust_fn = behavior.trust_for
@@ -617,6 +619,19 @@ def create_app(
     def swarm_release(campaign_id: str, req: SwarmReleaseRequest) -> Dict[str, Any]:
         # the only legitimate downgrade path: the guardian records it so it is not "restored"
         return {"campaign_id": campaign_id, "released": ledger_guard.release(campaign_id, req.note)}
+
+    @app.get("/api/swarm/authority/{session_id}")
+    def swarm_authority(session_id: str) -> Dict[str, Any]:
+        # read-only, answered from the guardian's memory: hooks ask this so a tampered DB cannot
+        # lift a quarantine or erase inheritance before the next guardian check
+        now = time.time()
+        if now - _authority_checked[0] > 0.5:  # learn fresh state first (rate-limited)
+            _authority_checked[0] = now
+            try:
+                ledger_guard.check()
+            except Exception:  # noqa: BLE001
+                pass
+        return ledger_guard.authority(session_id)
 
     @app.get("/api/swarm/tamper")
     def swarm_tamper() -> Dict[str, Any]:
