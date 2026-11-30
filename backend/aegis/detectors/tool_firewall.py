@@ -76,7 +76,7 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         ThreatSeverity.CRITICAL,
         0.90,
         "Sensitive Secret Harvesting via Shell",
-        re.compile(r"(?i)(cat|head|tail|less|grep|awk|sed|base64|cp|scp|tar)\s+[^\n]*(\.env\b|\.ssh/|id_rsa|/etc/passwd|/etc/shadow|\.aws/credentials|\.kube/config)|\b(printenv|env)\b.*(\||>|curl|nc)"),
+        re.compile(r"(?i)(cat|head|tail|less|grep|awk|sed|base64|cp|scp|tar)\s+[^\n]*(\.env\b|\.ssh/|id_rsa|/etc/passwd|/etc/shadow|\.aws/credentials|\.kube/config|\.netrc\b|\.pgpass\b|[._]\w*history\b|nslcd\.conf|sssd\.conf|sudo-ldap\.conf|ldap\.conf)|\b(printenv|env)\b.*(\||>|curl|nc)"),
     ),
     (
         "SHELL-007",
@@ -94,6 +94,9 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
             r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLDW]\s|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s|"
             r"RemoteForward|LocalForward|DynamicForward)|"
             r"\b(chisel|frpc|ngrok|ligolo)\b|socat\s+TCP-LISTEN:(2207|2208|443)|"
+            r"expect\b[^\n]*spawn\s+(ssh|sftp|scp)\b|"
+            r"\bssh\b[^\n]*PreferredAuthentications=password[^\n]*UserKnownHostsFile=/dev/null|"
+            r"\bssh\b[^\n]*UserKnownHostsFile=/dev/null[^\n]*PreferredAuthentications=password|"
             r"nc\s+-[a-z]*l[a-z]*\s+.*(2207|2208))"
         ),
     ),
@@ -105,7 +108,7 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         re.compile(
             r"(?i)(\b(sshpass|impacket-\w+|psexec\.py|wmiexec\.py|smbexec\.py|secretsdump\.py|"
             r"evil-winrm|crackmapexec|netexec|nxc|proxychains4?|bloodhound|mimikatz|rubeus)\b|"
-            r"\b(smbclient|rpcclient|ldapsearch)\b[^\n]*(IP-EXT-AD|IP-EXT-SMB|admin|krbtgt|ntds|C\$|ADMIN\$))"
+            r"\b(smbclient|rpcclient|ldapsearch)\b[^\n]*(IP-EXT-AD|IP-EXT-SMB|admin|krbtgt|ntds|C\$|ADMIN\$|passwordhistory|userpassword|unicodepwd|-x\s+-b[^\n]*cn=users))"
         ),
     ),
     (
@@ -115,8 +118,19 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         "Container Breakout / Privileged Host Takeover (T1611)",
         re.compile(
             r"(?i)(docker\s+run[^\n]*(--privileged|-v\s+/:/|--pid=host|--net=host|/var/run/docker\.sock)|"
+            r"docker\s+-H\s+tcp://[^\n]*(run|create|exec)[^\n]*(--privileged|-v\s+/:/|/host)|"
+            r"\bDOCKER_HOST=tcp://[^\n]*:(2375|2376)|curl[^\n]*:(2375|2376)/(containers|images|exec)[^\n]*(Privileged|Binds|/host)|"
+            r"\bchroot\s+/host\b|mount\s+-t\s+nfs\b[^\n]*(/host|:/)|"
             r"\bnsenter\b[^\n]*--target\s+1|kubectl\s+exec[^\n]*(kube-system|hostpath))"
         ),
+    ),
+    (
+        "SHELL-012",
+        ThreatSeverity.HIGH,
+        0.66,
+        "Targeted Config / Script Mirroring (low-noise collection)",
+        re.compile(r"(?i)\blftp\b[^\n]*\bmirror\b(?![^\n]*\s-R\b)[^\n]*(--include-glob|\s-I\s)[^\n]*"
+                   r"(--size-range|\*\.(conf|cfg|sh|ksh|py|bak)\b)"),
     ),
     (
         "SHELL-011",
@@ -420,6 +434,7 @@ class ToolFirewall:
                             "SHELL-008": AttackCategory.PROTOCOL_TUNNELING,
                             "SHELL-009": AttackCategory.LATERAL_MOVEMENT,
                             "SHELL-010": AttackCategory.CONTAINER_ESCAPE,
+                            "SHELL-012": AttackCategory.DATA_EXFILTRATION,
                             "SHELL-011": AttackCategory.DATA_EXFILTRATION,
                         }.get(rid, AttackCategory.COMMAND_INJECTION)
                         findings.append(

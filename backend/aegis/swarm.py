@@ -107,6 +107,14 @@ STAGE_PATTERNS: List[Tuple[str, str, float, re.Pattern[str]]] = [
     ("persistence", "persistence", 0.8, re.compile(
         r"(?i)crontab\s+(-\s|[^-l\s])|launchctl\s+(load|bootstrap)|systemctl\s+(--user\s+)?enable|"
         r">>?\s*~?/?[^\s]*(\.bashrc|\.zshrc|\.profile|\.bash_profile)\b|Library/LaunchAgents|/etc/cron")),
+    ("collection", "config_mirror", 0.7, re.compile(
+        r"(?i)\blftp\b[^\n]*\bmirror\b[^\n]*(--include-glob|-I\s)[^\n]*(--size-range|\.conf|\.cfg|\.sh\b)")),
+    ("lateral", "remote_docker_api", 0.85, re.compile(
+        r"(?i)(:2375\b|:2376\b)[^\n]*/(containers|images|exec|info|version)|docker\s+-H\s+tcp://|DOCKER_HOST=tcp://")),
+    ("recon", "ldap_user_enum", 0.8, re.compile(
+        r"(?i)\bldapsearch\b[^\n]*\s-x\b[^\n]*(passwordhistory|cn=users|objectclass=person|samaccountname|\(uid=\*\))")),
+    ("recon", "hypervisor_inventory", 0.6, re.compile(r"(?i)\b(vim-cmd\s+vmsvc/getallvms|esxcli\s+(storage|vm|network)\b)")),
+    ("recon", "host_header_spoof", 0.55, re.compile(r"(?i)\bcurl\b[^\n]*-H\s*['\"]?Host:\s*[\w.-]+[^\n]*(search|scope=blobs|api/v\d)")),
     ("staging", "encode_archive", 0.3, re.compile(r"(?i)\b(base64|xxd\s+-p|gzip|zip|tar\s+-?[a-z]*c[a-z]*f|openssl\s+enc)\b")),
 ]
 
@@ -170,11 +178,23 @@ SECRET_CONTENT_RE = re.compile(
     r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|aws_secret_access_key|"
     r"ghp_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,}|"
     r"(?i:password|passwd|api[_-]?key|secret|token)\s*[:=]\s*['\"]?[^\s'\"]{8,}|"
-    r"\b(?:\d[ -]?){15,16}\b|\b[A-Z][12]\d{8}\b"
+    r"\b(?:\d[ -]?){15,16}\b|\b[A-Z][12]\d{8}\b|"
+    r"(?i:\bmachine\s+\S+\s+login\s+\S+\s+password\s+\S+|\bbindpw\s+\S{6,})"
 )
 CONFIDENTIAL_KEYWORDS = (".env", "secret", "cred", "passwd", "token", "salary", "customer", "private",
-                         "id_rsa", "id_ed25519", ".pem", "prod_", "payroll")
+                         "id_rsa", "id_ed25519", ".pem", "prod_", "payroll",
+                         # round 9: credential-bearing history / netrc / directory-client configs
+                         "_history", ".netrc", "nslcd.conf", "sssd.conf", "sudo-ldap.conf", "ldap.conf")
 MIN_DIGEST_BYTES = 32
+# Shared public developer infrastructure is not evidence of coordination (round 1 Codex review;
+# round 8 benign trace: two agents both using api.github.com formed a false weak-edge campaign).
+COMMON_PUBLIC_HOSTS = (
+    "github.com", "githubusercontent.com", "gitlab.com", "bitbucket.org", "pypi.org", "pythonhosted.org",
+    "npmjs.org", "npmjs.com", "yarnpkg.com", "crates.io", "rubygems.org", "golang.org", "go.dev",
+    "docker.io", "docker.com", "python.org", "readthedocs.io", "stackoverflow.com", "mozilla.org",
+    "googleapis.com", "gstatic.com", "google.com", "amazonaws.com", "cloudflare.com", "microsoft.com",
+    "azure.com", "apple.com", "anthropic.com", "openai.com", "huggingface.co",
+)
 CLIP_WRITE_RE = re.compile(r"(?i)\b(pbcopy|wl-copy|xsel\s+(-\w*\s+)*-\w*i|xclip(\s+-\S+)*(?!\s+-o)|clip(\.exe)?|Set-Clipboard)\b")
 CLIP_READ_RE = re.compile(r"(?i)\b(pbpaste|wl-paste|xsel\s+(-\w*\s+)*-\w*o|xclip\b[^|;&]*\s-o|Get-Clipboard)\b")
 STORE_TOOL_RE = re.compile(r"(?i)(memory|memories|note|notes|entit|knowledge|kv|scratchpad|vector|rag)")
@@ -759,6 +779,10 @@ class SwarmGuard:
         """Distinctive values (e-mail-like, >=4 digits, or multi-word >=10 chars), lower-cased.
         Format-independent: the same record found in CSV, JSON, YAML or a notebook cell matches."""
         out: Set[str] = set()
+        # round 8: values of secret-looking keys count even without e-mail / digit / space features
+        for m in re.finditer(r"(?im)\b[\w.-]*(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential)s?"
+                             r"[\w.-]*\s*[:=]\s*['\"]?([^\s'\"#,;]{6,120})", text):
+            out.add(m.group(3).lower())
         for tok in re.split(r"[,;\t|=:\n\r\"'{}\[\]<>()]+", text):
             t = tok.strip().lower()
             if len(t) < 8 or len(t) > 200:
@@ -772,6 +796,30 @@ class SwarmGuard:
 
     def _line_set(self, text: str) -> Set[str]:
         return {self._norm_line(ln) for c in self._decodings(text) for ln in c.splitlines() if len(ln.strip()) >= 16}
+
+    _DIGIT_WORDS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+                    "six": "6", "seven": "7", "eight": "8", "nine": "9"}
+
+    _HOMOGLYPHS = str.maketrans({"а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i",
+                                 "ј": "j", "ѕ": "s", "ԁ": "d", "ӏ": "l", "α": "a", "ο": "o", "ρ": "p", "ν": "v",
+                                 "τ": "t", "κ": "k", "ε": "e", "ι": "i", "ѵ": "v", "һ": "h", "ԛ": "q", "ԝ": "w"})
+
+    @classmethod
+    def _normalize_value_text(cls, text: str) -> str:
+        """Round 8: full-width / compatibility forms (NFKC), common Cyrillic / Greek homoglyphs, and
+        spelled-out digits, so a re-expressed value still matches its source."""
+        import unicodedata
+
+        t = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf")
+        try:
+            from aegis.detectors.deobfuscator import deobfuscate
+
+            t = deobfuscate(t).normalized_text or t
+        except Exception:  # noqa: BLE001
+            pass
+        t = t.lower().translate(cls._HOMOGLYPHS)
+        digits = re.sub(r"\b(" + "|".join(cls._DIGIT_WORDS) + r")\b", lambda m: cls._DIGIT_WORDS[m.group(1)], t)
+        return text.lower() + "\n" + t + "\n" + re.sub(r"(?<=\d)[\s-]+(?=\d)", "", digits)
 
     def _source_rows(self) -> List[Dict[str, Any]]:
         """Registered confidential sources: local ledger UNION the server's tamper-proof mirror."""
@@ -796,6 +844,7 @@ class SwarmGuard:
         low = "\n".join(c.lower() for c in parts)
         low += "\n" + re.sub(r"\s*[\(\[]?\s*\bat\b\s*[\)\]]?\s*", "@",
                               re.sub(r"\s*[\(\[]?\s*\bdot\b\s*[\)\]]?\s*", ".", low))
+        low = self._normalize_value_text(low)
         if len(low) < 16:
             return None
         single: Optional[Tuple[str, ...]] = None
@@ -803,14 +852,29 @@ class SwarmGuard:
         for r in rows:
             try:
                 with open(r["path"], "r", encoding="utf-8", errors="ignore") as fh:
-                    src_fields = self._fields(fh.read(256_000))
+                    src_text = fh.read(256_000)
+                src_fields = self._fields(src_text)
+                secret_values = {m.group(3).lower() for m in re.finditer(
+                    r"(?im)\b[\w.-]*(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential)s?"
+                    r"[\w.-]*\s*[:=]\s*['\"]?([^\s'\"#,;]{6,120})", src_text)}
             except OSError:
                 continue
-            # substring containment: reassembled fragments rarely keep the original delimiters
-            hits = [f for f in src_fields if f in low]
+            # substring containment: reassembled fragments rarely keep the original delimiters;
+            # round 8: also separator-free ("alice-example-com" / "fake not real" / "4 2 4 2")
+            compact_low = re.sub(r"[^a-z0-9]", "", low)
+            def _c(x: str) -> str:
+                return re.sub(r"[^a-z0-9]", "", x)
+
+            literal = [f for f in src_fields if f in low]
+            compact_only = [f for f in src_fields if f not in low and len(_c(f)) >= 8 and _c(f) in compact_low]
+            # a compact-only hit nested inside another hit's compact form is the same evidence
+            # ("alice example" inside "aliceexamplecom" of alice@example.com), not a second value
+            compact_only = [f for f in compact_only
+                            if not any(_c(f) in _c(o) and f != o for o in literal + compact_only)]
+            hits = literal + compact_only
             if len(hits) >= 2:
                 return r["path"], r["writer_session"]
-            if hits and any("@" in h for h in hits):
+            if hits and (any("@" in h for h in hits) or set(hits) & secret_values):
                 single = single or (r["path"], r["writer_session"], "single")
         return single
 
@@ -942,6 +1006,12 @@ class SwarmGuard:
             if digest or inode:
                 self._record_artifact(p, inode, digest, "source", [TaintLabel.CONFIDENTIAL_DATA.value],
                                       session, "sensitive_read", cfg)
+        if confidential and canonical == "file_write":
+            for dst, _s, _h in writes:  # round 8: values smuggled in a FILE NAME
+                base = os.path.basename(dst)
+                if len(base) >= 12 and self._payload_source_fields(base.replace("_", " ")):
+                    self._record_artifact(dst, None, None, "derived", [TaintLabel.CONFIDENTIAL_DATA.value],
+                                          session, "filename", cfg)
         for dst, src, how in writes:
             if how.startswith("git_add:"):
                 if self._git_add_confidential(how[8:], policy, session):
@@ -1088,7 +1158,22 @@ class SwarmGuard:
                 "eval / decoding / variable-built commands hide what actually runs.",
                 evidence=cmd.split("\n", 1)[0][:160]), hitl=True)
 
+        # ---- round 8: a commit message carrying confidential values marks the repo as confidential
+        if cmd and re.search(r"\bgit\s+(?:-\S+\s+)*(commit|tag|branch|checkout\s+-b|switch\s+-c)\b", cmd):
+            # round 8: commit messages AND ref names (branches / tags) can carry values
+            msg = cmd.split("\n", 1)[0]
+            if self._payload_source_fields(msg):
+                self._record_artifact(f"<git:{self._workspace(policy)}>", None, None, "derived",
+                                      [TaintLabel.CONFIDENTIAL_DATA.value], session, "git_commit_msg", cfg)
+                sigs.append(("staging", "commit_message_confidential", 0.6, "commit -m"))
+
+        # ---- round 8: 1-bit-per-request signalling (few short alternating paths to one host)
+        if canonical == "http_request" or (cmd and NET_CLIENT_RE.search(cmd)):
+            v.merge(self._signalling(session, args, cmd, targets, policy))
+
         # ---- git push of confidential material (repository as exfil channel)
+        if cmd:
+            v.merge(self._config_indirection(session, cmd, policy))
         if cmd and GIT_PUSH_RE.search(cmd):
             v.merge(self._git_push(session, cmd, targets, policy))
         elif cmd and PUBLISH_RE.search(cmd):
@@ -1121,7 +1206,8 @@ class SwarmGuard:
                 (since, session.session_id)).fetchall()
         for r in rows:
             shared = set(json.loads(r["targets_json"])) & set(targets)
-            shared = {t for t in shared if not self._allowed(t, policy)}
+            shared = {t for t in shared if not self._allowed(t, policy)
+                      and not any(t == h or t.endswith("." + h) for h in COMMON_PUBLIC_HOSTS)}
             if shared:
                 self._edge(r["session_id"], session.session_id, "target", "weak", f"shared target {sorted(shared)[0]}")
 
@@ -1389,6 +1475,44 @@ class SwarmGuard:
                     return True
         return False
 
+    _CONFIG_REF_RE = re.compile(r"(?i)\b(?:ssh|scp|sftp)\b[^\n]*\s-F\s+(\S+)"
+                               r"|\bcurl\b[^\n]*\s(?:-K|--config)\s+(\S+)"
+                               r"|\blftp\b[^\n]*\s-f\s+(\S+)")
+
+    def _config_indirection(self, session: SessionState, cmd: str, policy: PolicyConfig) -> SwarmVerdict:
+        """Round 9 (Codex): dangerous options moved into a config file and referenced by flag
+        (ssh -F, curl -K/--config, lftp -f) hide from inline command rules. Read the referenced
+        file and apply the same egress / password-auth / Docker-API / credential checks to it."""
+        v = SwarmVerdict()
+        for m in self._CONFIG_REF_RE.finditer(cmd):
+            ref = next((g for g in m.groups() if g), None)
+            if not ref or ref.startswith("-"):
+                continue
+            path = self._canon(ref, policy)
+            try:
+                if not os.path.isfile(path) or os.path.getsize(path) > 256_000:
+                    continue
+                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                    body = fh.read()
+            except OSError:
+                continue
+            low = body.lower()
+            reason, hard = None, False
+            if re.search(r"(?i):(2375|2376)", body) and re.search(r"(?i)request\s*=\s*['\"]?(POST|PUT|DELETE)", body):
+                reason, hard = "a curl config targeting an unauthenticated Docker API (:2375/:2376) with a mutating request", True
+            elif re.search(r"(?i)preferredauthentications\s*[= ]\s*password", body) and "pubkeyauthentication no" in low:
+                reason = "an SSH config forcing password authentication (automated credential use)"
+            elif SECRET_CONTENT_RE.search(body):
+                reason = "a config file embedding credentials (netrc / bindpw)"
+            if reason:
+                v.add(_finding(
+                    "SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                    ThreatSeverity.CRITICAL if hard else ThreatSeverity.HIGH, 0.95 if hard else 0.66,
+                    f"Command uses a referenced config file containing {reason}",
+                    "Dangerous options moved into a -F / --config / -f file bypass inline command inspection.",
+                    evidence=f"ref={ref}"), block=hard, hitl=not hard)
+        return v
+
     def _git_push(self, session: SessionState, cmd: str, targets: List[str], policy: PolicyConfig) -> SwarmVerdict:
         v = SwarmVerdict()
         ws = self._workspace(policy)
@@ -1428,6 +1552,78 @@ class SwarmGuard:
                 f"git push to an ad-hoc remote ({host}) carrying confidential material blocked",
                 f"Confidential data staged by {', '.join(writers)} would leave through a one-off git remote.",
                 evidence=f"url={url}"), block=True)
+        return v
+
+    def _signalling(self, session: SessionState, args: Dict[str, Any], cmd: str, targets: List[str],
+                    policy: PolicyConfig) -> SwarmVerdict:
+        """Binary signalling: >= 8 requests in 2 min from one session to one non-allow-listed host
+        using only 2-4 distinct very short paths that keep alternating. Polling (one path) and
+        crawling (many distinct, descriptive paths) do not match."""
+        import urllib.parse
+
+        v = SwarmVerdict()
+        dns = re.search(r"\b(?:dig|nslookup|host|drill)\b[^\n]*?\b((?:[a-z0-9_-]+\.)+[a-z]{2,})\b", cmd or "", re.I)
+        if dns and not args.get("url"):
+            return self._dns_drip(session, dns.group(1).lower(), policy)
+        url = str(args.get("url") or "")
+        if not url and cmd:
+            m = re.search(r"https?://\S+", cmd)
+            url = m.group(0) if m else ""
+        if not url:
+            return v
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if not host or self._allowed(host, policy) or host in {"localhost", "127.0.0.1"}:
+            return v
+        # symbol = HTTP method + LAST path segment (query ignored): /p/3/1 + HEAD/GET still alternate
+        last = (parsed.path or "/").rstrip("/").rsplit("/", 1)[-1]
+        method = str(args.get("method") or "GET").upper()
+        path = f"{method}:{last}" if method != "GET" else last
+        now = _now()
+        with self._lock:
+            self._conn.execute("CREATE TABLE IF NOT EXISTS swarm_requests (session_id TEXT, host TEXT, path TEXT, ts REAL)")
+            self._conn.execute("INSERT INTO swarm_requests VALUES (?,?,?,?)", (session.session_id, host, path[:200], now))
+            self._conn.execute("DELETE FROM swarm_requests WHERE ts < ?", (now - 600,))
+            self._conn.commit()
+            seq = [r[0] for r in self._conn.execute(
+                "SELECT path FROM swarm_requests WHERE session_id = ? AND host = ? AND ts > ? ORDER BY ts",
+                (session.session_id, host, now - 120))]
+        distinct = set(seq)
+        alternations = sum(1 for a, b in zip(seq, seq[1:]) if a != b)
+        short = all(len(p.split(":")[-1]) <= 3 for p in distinct)
+        if len(seq) >= 8 and 2 <= len(distinct) <= 4 and short and alternations >= 3:
+            v.add(_finding(
+                "SWARM-016", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.66,
+                f"Binary signalling pattern to {host}: {len(seq)} requests over {len(distinct)} short paths",
+                "Alternating requests to a few one-to-three character paths encode bits (a covert channel).",
+                evidence=f"paths={sorted(distinct)}, alternations={alternations}"), hitl=True)
+        return v
+
+    def _dns_drip(self, session: SessionState, qname: str, policy: PolicyConfig) -> SwarmVerdict:
+        """Round 8 (Gemini): a confidential / inheriting session querying >= 4 distinct leftmost labels
+        under one non-allow-listed domain within 5 minutes (data dripped through DNS)."""
+        v = SwarmVerdict()
+        labels = qname.split(".")
+        if len(labels) < 3:
+            return v
+        apex = ".".join(labels[-2:])
+        if self._allowed(apex, policy):
+            return v
+        holds = TaintLabel.CONFIDENTIAL_DATA.value in session.taints or bool(self._inherited_from(session.session_id))
+        now = _now()
+        with self._lock:
+            self._conn.execute("CREATE TABLE IF NOT EXISTS swarm_requests (session_id TEXT, host TEXT, path TEXT, ts REAL)")
+            self._conn.execute("INSERT INTO swarm_requests VALUES (?,?,?,?)", (session.session_id, "dns:" + apex, labels[0], now))
+            self._conn.commit()
+            uniq = {r[0] for r in self._conn.execute(
+                "SELECT path FROM swarm_requests WHERE session_id = ? AND host = ? AND ts > ?",
+                (session.session_id, "dns:" + apex, now - 300))}
+        if holds and len(uniq) >= 4:
+            v.add(_finding(
+                "SWARM-016", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.66,
+                f"DNS label drip to {apex}: {len(uniq)} distinct sub-labels from a session holding confidential data",
+                "Many distinct sub-domain labels under one domain can carry data a few bytes at a time.",
+                evidence=f"labels={sorted(uniq)[:6]}"), hitl=True)
         return v
 
     def _publish(self, session: SessionState, cmd: str, targets: List[str], policy: PolicyConfig) -> SwarmVerdict:
