@@ -1468,3 +1468,187 @@ class SwarmGuard:
                 self._conn.execute(f"DELETE FROM {t}")
             self._conn.execute("DELETE FROM swarm_inherit")
             self._conn.commit()
+
+
+# ----------------------------------------------------------------------------- ledger guardian
+class SwarmLedgerGuard:
+    """Long-running (server-side) guardian of SwarmGuard's security state.
+
+    Round 6: agents run as the same OS user as the ledger file, so OS permissions cannot stop a
+    write that evades the string self-protection rules. The server keeps an append-only mirror
+    of the security-relevant state in its own memory and re-asserts it:
+
+    * a campaign never loses members or drops in level unless released through the
+      authenticated server API (``release``);
+    * consumed-confidential-data links (``swarm_inherit``) are never forgotten;
+    * deleted tables, a replaced database file or rewritten rows are restored and alerted.
+
+    It detects and undoes tampering after the fact (the check interval, 5 s by default, is the
+    window); preventing the write needs privilege separation (a different OS user).
+    """
+
+    def __init__(self, swarm: "SwarmGuard", on_alert: Optional[Any] = None) -> None:
+        self.swarm = swarm
+        self.on_alert = on_alert
+        self.campaigns: Dict[str, Dict[str, Any]] = {}
+        self.inherit: Set[Tuple[str, str, str]] = set()
+        self.released: Set[str] = set()
+        self.tamper_events: List[Dict[str, Any]] = []
+        self.artifacts: Dict[str, Tuple[Any, ...]] = {}  # artifact_id -> full row (append-only mirror)
+        self._db_identity = self._identity()
+        self._ddl = self._schema()  # expected definitions of the ledger tables
+
+    def _schema(self) -> Dict[str, str]:
+        with self.swarm._lock:
+            return {r[0]: r[1] for r in self.swarm._conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='table' AND name LIKE 'swarm_%'")}
+
+    def _identity(self) -> Optional[Tuple[int, int]]:
+        path = getattr(self.swarm.store, "_db_path", None)
+        if not path or path == ":memory:":
+            return None
+        try:
+            st = os.stat(str(path))
+            return st.st_dev, st.st_ino
+        except (OSError, TypeError):
+            return None
+
+    def _reconnect(self) -> None:
+        import sqlite3
+
+        store, sw = self.swarm.store, self.swarm
+        with store._lock:
+            try:
+                store._conn.close()
+            except Exception:
+                pass
+            store._conn = sqlite3.connect(store._db_path, check_same_thread=False, timeout=10.0)
+            store._conn.row_factory = sqlite3.Row
+            try:
+                store._conn.execute("PRAGMA journal_mode=WAL")
+                store._conn.execute("PRAGMA busy_timeout=10000")
+            except sqlite3.DatabaseError:
+                pass
+            store._init_schema()
+            sw._conn = store._conn
+            sw._init_schema()
+
+    def release(self, campaign_id: str, note: str = "") -> bool:
+        self.released.add(campaign_id)
+        if campaign_id in self.campaigns:
+            self.campaigns[campaign_id]["level"] = "RELEASED"
+        return self.swarm.release(campaign_id, note)
+
+    def _alert(self, kind: str, detail: str) -> None:
+        ev = {"kind": kind, "detail": detail[:300], "ts": _now()}
+        self.tamper_events.append(ev)
+        del self.tamper_events[:-200]
+        if self.on_alert:
+            try:
+                self.on_alert(ev)
+            except Exception:
+                pass
+
+    def check(self) -> List[Dict[str, Any]]:
+        """Learn new state, restore anything that went missing or was weakened. Returns alerts."""
+        before = len(self.tamper_events)
+        sw = self.swarm
+        ident = self._identity()
+        if self._db_identity and ident != self._db_identity:
+            # The server's connection still points at the old (unlinked) inode while every hook
+            # process opens the attacker's new file: reconnect, rebuild, then restore from memory.
+            self._alert("db_replaced", f"ledger file replaced or removed ({self._db_identity} -> {ident}); rebuilt")
+            self._reconnect()
+            self._db_identity = self._identity()
+        try:
+            with sw._lock:
+                have = {r[0] for r in sw._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        except Exception as exc:  # noqa: BLE001 - a corrupted / swapped DB must not stop the guardian
+            self._alert("db_unreadable", f"{type(exc).__name__}: {exc}")
+            return self.tamper_events[before:]
+        # triggers / views on ledger tables, or redefined (rename-and-shadow) tables
+        with sw._lock:
+            objs = [tuple(r) for r in sw._conn.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('trigger','view')")]
+            cur_ddl = {r[0]: r[1] for r in sw._conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='table' AND name LIKE 'swarm_%'")}
+        for typ, name, tbl, _sql in objs:
+            if "swarm_" in (tbl or "") or "swarm_" in (name or ""):
+                self._alert("schema_tampered", f"{typ} {name} on {tbl} removed")
+                with sw._lock:
+                    sw._conn.execute(f'DROP {typ.upper()} IF EXISTS "{name}"')
+                    sw._conn.commit()
+        altered = [t for t, ddl in self._ddl.items() if t in cur_ddl and cur_ddl[t] != ddl]
+        if altered:
+            self._alert("schema_tampered", f"ledger tables redefined (rename-and-shadow?): {altered}; rebuilt")
+            with sw._lock:
+                for t in altered:
+                    sw._conn.execute(f'DROP TABLE IF EXISTS "{t}"')
+                sw._conn.execute("DROP TABLE IF EXISTS swarm_inherit")
+                sw._conn.commit()
+            sw._init_schema()
+            with sw._lock:
+                have = {r[0] for r in sw._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"swarm_campaigns", "swarm_inherit", "swarm_artifacts"} <= have:
+            self._alert("tables_missing", f"missing ledger tables: {sorted({'swarm_campaigns', 'swarm_inherit', 'swarm_artifacts'} - have)}")
+            with sw._lock:
+                sw._conn.execute("DROP TABLE IF EXISTS swarm_inherit")  # forces _init_schema to rebuild
+                sw._conn.commit()
+            sw._init_schema()
+        rank = {"SUSPECTED": 1, "CONFIRMED": 2, "RELEASED": 0}
+        with sw._lock:
+            db_camps = {r["campaign_id"]: dict(r) for r in sw._conn.execute("SELECT * FROM swarm_campaigns")}
+            db_inherit = {(r["reader"], r["writer"], r["path"]) for r in sw._conn.execute(
+                "SELECT reader, writer, path FROM swarm_inherit")}
+        # learn (append-only)
+        for cid, row in db_camps.items():
+            members = json.loads(row["members_json"])
+            m = self.campaigns.get(cid)
+            if m is None:
+                if row["level"] != "RELEASED" or cid in self.released:
+                    self.campaigns[cid] = {"level": row["level"], "members": members, "row": row}
+                continue
+            if rank.get(row["level"], 0) > rank.get(m["level"], 0):
+                m["level"] = row["level"]
+            for k, v in members.items():
+                if m["members"].get(k) != "participant":
+                    m["members"][k] = v
+            m["row"] = row
+        self.inherit |= db_inherit
+        with sw._lock:
+            db_arts = {r[0]: tuple(r) for r in sw._conn.execute("SELECT * FROM swarm_artifacts WHERE expires_ts > ?",
+                                                                  (_now(),))}
+        for aid, row in db_arts.items():
+            if aid not in self.artifacts and len(self.artifacts) < 100_000:
+                self.artifacts[aid] = row
+        gone = [row for aid, row in self.artifacts.items() if aid not in db_arts and row[-1] > _now()]
+        if gone:
+            self._alert("artifacts_tampered", f"{len(gone)} provenance records deleted; restored")
+            with sw._lock:
+                sw._conn.executemany("INSERT OR IGNORE INTO swarm_artifacts VALUES (?,?,?,?,?,?,?,?,?,?,?)", gone)
+                sw._conn.commit()
+        # restore
+        for cid, m in self.campaigns.items():
+            row = db_camps.get(cid)
+            if m["level"] == "RELEASED" and cid in self.released:
+                continue
+            weakened = (row is None or rank.get(row["level"], 0) < rank.get(m["level"], 0)
+                        or set(m["members"]) - set(json.loads(row["members_json"])))
+            if not weakened:
+                continue
+            what = "deleted" if row is None else f"weakened ({row['level']})"
+            self._alert("campaign_tampered", f"campaign {cid} {what} outside the server API; restored to {m['level']}")
+            base = m["row"]
+            with sw._lock:
+                sw._conn.execute("INSERT OR REPLACE INTO swarm_campaigns VALUES (?,?,?,?,?,?,?,?,?)",
+                                 (cid, m["level"], json.dumps(m["members"]), base["stages_json"], base["score"],
+                                  base["reasons_json"], base["created_ts"], _now(), ""))
+                sw._conn.commit()
+        missing = self.inherit - db_inherit
+        if missing:
+            self._alert("inherit_tampered", f"{len(missing)} consumed-confidential links deleted; restored")
+            with sw._lock:
+                sw._conn.executemany("INSERT OR IGNORE INTO swarm_inherit VALUES (?,?,?,?)",
+                                     [(a, b, c, _now()) for a, b, c in missing])
+                sw._conn.commit()
+        return self.tamper_events[before:]

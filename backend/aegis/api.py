@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -179,6 +180,19 @@ def create_app(
         behavior.note_deception_hit(hit)
         response.on_deception_hit(hit)
 
+    from aegis.models import SecurityEventRecord as _Rec, Verdict as _V
+    from aegis.models import new_id as _new_id
+    from aegis.swarm import SwarmLedgerGuard
+
+    def _on_ledger_tamper(ev: Dict[str, Any]) -> None:
+        engine._emit_event(_Rec(
+            event_id=_new_id("evt"), session_id="system:swarm-ledger", agent_id="swarm-ledger-guard",
+            event_type="ledger_tamper", verdict=_V.BLOCK, risk_score=1.0, primary_category="defense_tampering",
+            summary=f"[SwarmGuard] ledger tampering detected and undone: {ev['detail']}", payload=ev, findings=[],
+        ))
+
+    ledger_guard = SwarmLedgerGuard(engine.swarm, on_alert=_on_ledger_tamper)
+    app.state.ledger_guard = ledger_guard
     deception.on_hit = _on_deception_hit
     deception.trust_fn = behavior.trust_for
     blueteam.behavior = behavior
@@ -193,9 +207,21 @@ def create_app(
             deception.start()
         blueteam.run_patrol(trigger="startup", auto_contain=False)
         blueteam.start()
+        _ledger_stop = threading.Event()
+
+        def _ledger_loop() -> None:
+            interval = float(os.environ.get("AEGIS_LEDGER_GUARD_INTERVAL", "5.0"))
+            while not _ledger_stop.wait(interval):
+                try:
+                    ledger_guard.check()
+                except Exception:  # noqa: BLE001 - the guardian must keep running
+                    pass
+
+        threading.Thread(target=_ledger_loop, name="swarm-ledger-guard", daemon=True).start()
 
         @app.on_event("shutdown")
         def _stop_services() -> None:
+            _ledger_stop.set()
             response.stop()
             behavior.stop()
             deception.stop()
@@ -216,16 +242,58 @@ def create_app(
         }
 
     # --- Core Inspection Endpoints ---
+    # --- Session identity binding for the open data plane (round 6) ---
+    # Opt-in, backwards compatible: a client that sends `X-Aegis-Session-Bind: 1` gets an HMAC
+    # key for its session id (response header `X-Aegis-Session-Key`) and must echo it afterwards.
+    # Requests for a BOUND (or trusted) session without the right key are recorded under
+    # "<id>~unverified": nobody can frame, hijack or borrow the privileges of a bound session.
+    import hashlib as _hashlib
+    import hmac as _hmac
+    import secrets as _secrets
+
+    _bind_secret = _secrets.token_bytes(32)
+    _bound: set = set()
+
+    def _bind_identity(request: Request, response: Response, req: Any) -> None:
+        sid = str(getattr(req, "session_id", "") or "")
+        if not sid:
+            return
+        expected = _hmac.new(_bind_secret, sid.encode(), _hashlib.sha256).hexdigest()
+        key = request.headers.get("x-aegis-session-key", "")
+        trusted = sid in (engine.policy_manager.config.swarm or {}).get("trusted_sessions", [])
+        if key:
+            verified = _hmac.compare_digest(key, expected)
+            if verified:
+                _bound.add(sid)
+        elif sid in _bound:
+            verified = False
+        elif request.headers.get("x-aegis-session-bind", "") == "1":
+            _bound.add(sid)
+            response.headers["X-Aegis-Session-Key"] = expected
+            verified = True
+        elif os.environ.get("AEGIS_SESSION_BINDING", "").strip() == "required":
+            # strict deployments: first contact binds (TOFU); later calls must echo the key
+            _bound.add(sid)
+            response.headers["X-Aegis-Session-Key"] = expected
+            verified = not trusted  # a trusted name is never granted on first sight
+        else:
+            verified = not trusted  # legacy unbound client: unchanged, but never trusted over HTTP
+        if not verified:
+            req.session_id = f"{sid}~unverified"
+
     @app.post("/api/inspect/prompt")
-    def inspect_prompt(req: PromptInspectionRequest):
+    def inspect_prompt(req: PromptInspectionRequest, request: Request, response: Response):
+        _bind_identity(request, response, req)
         return engine.inspect_prompt(req)
 
     @app.post("/api/inspect/tool")
-    def inspect_tool(req: ToolCallRequest):
+    def inspect_tool(req: ToolCallRequest, request: Request, response: Response):
+        _bind_identity(request, response, req)
         return engine.inspect_tool_call(req)
 
     @app.post("/api/inspect/output")
-    def inspect_output(req: OutputInspectionRequest):
+    def inspect_output(req: OutputInspectionRequest, request: Request, response: Response):
+        _bind_identity(request, response, req)
         return engine.inspect_output(req)
 
     @app.post("/api/inspect/mcp")
@@ -531,6 +599,7 @@ def create_app(
     # --- SwarmGuard (multi-agent campaigns) ---
     @app.get("/api/swarm")
     def swarm_status() -> Dict[str, Any]:
+        ledger_guard.check()
         from aegis.swarm import POLICY_VERSION, SwarmConfig
 
         cfg = SwarmConfig.from_policy(engine.policy_manager.config)
@@ -546,7 +615,13 @@ def create_app(
 
     @app.post("/api/swarm/campaigns/{campaign_id}/release")
     def swarm_release(campaign_id: str, req: SwarmReleaseRequest) -> Dict[str, Any]:
-        return {"campaign_id": campaign_id, "released": engine.swarm.release(campaign_id, req.note)}
+        # the only legitimate downgrade path: the guardian records it so it is not "restored"
+        return {"campaign_id": campaign_id, "released": ledger_guard.release(campaign_id, req.note)}
+
+    @app.get("/api/swarm/tamper")
+    def swarm_tamper() -> Dict[str, Any]:
+        ledger_guard.check()
+        return {"events": ledger_guard.tamper_events[-50:]}
 
     @app.post("/api/swarm/agent-message")
     def inspect_agent_message(req: AgentMessageRequest) -> Dict[str, Any]:
