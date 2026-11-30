@@ -35,3 +35,14 @@ jobs:
         env:
           AEGIS_HOSTOS: psutil
         run: python -m pytest -q
+
+  redteam-sandbox:
+    # Multi-agent red-team replay + full suite inside the isolated container
+    # (no network, read-only rootfs, non-root, all capabilities dropped).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SwarmGuard red-team replay (sandboxed)
+        run: deploy/sandbox/run_redteam.sh
+      - name: Full test suite (sandboxed)
+        run: deploy/sandbox/run_redteam.sh pytest

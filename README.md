@@ -13,6 +13,7 @@
 | **Layer 2** | `tool_firewall.py` | **工具調用防火牆**：攔截 Shell RCE/反向 Shell、**SSH/TCP 443 代理偽裝與反向 SSH 隧道 (`2207/2208`)**、AD/SMB/Impacket 橫向移動工具、特權容器逃逸 (`--privileged`, `-v /:/host`)、備份與資料庫大量傾印、路徑穿越 (`.env`, `~/.ssh`)、SSRF（含雲端 IMDS `169.254.169.254` 與十進位/十六進位混淆 IP）與 SQL 注入，並支援 **人工審核 (HITL)** |
 | **Layer 3** | `taint_tracker.py` | **有狀態污點追蹤與攻擊鏈防禦**：阻斷 AI Agent **「致命三合一 (Lethal Trifecta)」**（不可信外部輸入 + 機密資料存取 → 外部外洩）、**三區跨網段違規（External/DMZ → Internal Core）**、多跳憑證重用偵測、Crescendo 漸進累積風險防禦、工具頻率限制與無限迴圈熔斷 (Denial-of-Wallet) |
 | **Layer 4** | `mcp_guard.py` + `mcp_proxy.py` | **MCP 安全與完整性防護**：偵測 MCP 工具描述中的隱藏投毒指令 (`<IMPORTANT>`)、跨工具劫持 (Shadowing)，並對工具 Schema 計算 **SHA-256 基線指紋**，即時阻斷 **Rug-Pull** 動態竄改攻擊 |
+| **Layer 6** | `swarm.py` | **多 AI Agent 協同攻擊防護（SwarmGuard）**：跨 Agent 的機密資料溯源（路徑＋inode＋內容雜湊），把拆給不同 Agent 的攻擊鏈串回同一個攻擊行動（campaign），阻擋「A 讀機密、B 外傳」的污點洗白，確認的參與者自動隔離；詳見下方章節 |
 | **Layer 5** | `dlp_guard.py` | **輸出 DLP、金絲雀與聚光燈隔離**：自動脫敏 OpenAI / Anthropic / Google / AWS / GitHub / Slack API 金鑰、PEM 私鑰、JWT、信用卡號 (Luhn 驗證)、台灣身分證字號 (檢核碼驗證)、Markdown 圖片外洩信標；支援 **Canary Token 洩漏即時封鎖** 與不可信外部資料 **Spotlighting 隨機邊界隔離** |
 
 ---
@@ -213,10 +214,90 @@ safe_web = guard.inspect_external_data(webpage_html, source="webpage")
 docker compose up --build -d
 ```
 
+### 多 AI Agent 協同攻擊防護（SwarmGuard）
+其他各層都以「單一 session／單一行程樹」為單位做關聯。紅隊如果改用多個 AI Agent 分工，把攻擊鏈拆開（A 偵察、B 竊取憑證、C 外傳），每個 Agent 單獨看都低於門檻。SwarmGuard（`backend/aegis/swarm.py`）把這些 Agent 串回同一個攻擊行動。
+
+| 威脅 | 手法 | SwarmGuard 的防護 |
+|---|---|---|
+| T1 攻擊鏈拆分 | 偵察、取得憑證、橫向移動分給不同 Agent | 因果圖把 session 串成攻擊行動（campaign），確認後隔離參與者 |
+| T2 污點洗白 | A 把機密複製或改名成另一個檔案，B 再讀出去外傳 | 溯源帳本（路徑＋inode＋內容雜湊＋逐行指紋）讓 B 繼承機密標記；機密流向未授權目的地直接 **BLOCK**（`SWARM-001`），不需要先偵測到提示注入 |
+| T3 片段重組 | 被注入的 Agent 暫存腳本，另一個 Agent 執行 | 弱訊號（`SWARM-007`），不單獨阻擋 |
+| T4 Agent 間蠕蟲 | 注入內容透過 `Task`、`SendMessage` 或訊息轉給其他 Agent | 接收方繼承發送方的標記；夾帶注入的委派會被阻擋；被隔離的 Agent 不能再派生或傳訊 |
+| T5 輪換 session | 不斷開新 session，規避單一 session 的頻率與累積風險門檻 | 全機高風險額度（每個 session 有配額上限，避免一個吵鬧的 session 拖垮全部），並偵測輪換模式（`SWARM-008`） |
+| T6 分散式偵察 | 多個 Agent 掃描同一個目標 | 共同的非白名單目標形成弱連結（weak edge），升為疑似攻擊行動（SUSPECTED）並送人工審核 |
+
+**處置分級**（降低誤判，參考兩位審查者的意見）：
+- 只有因果連結會把 session 串在一起，例如讀了別人衍生的機密檔、收到帶機密的訊息。攻擊階段的數量只會提高懷疑程度，不會單獨構成攻擊行動。
+- **確認參與者**（CONFIRMED，且自己也有可疑行為）：禁止執行、寫入、外連和派生 Agent，讀取仍然允許。
+- **只是碰到相關檔案的 Agent**：只觀察，外傳和派生需要人工審核。這是為了防止攻擊者故意碰共用檔案，讓無辜的 Agent 被一起隔離（「隔離投毒」）。
+- 只有管理者能解除隔離：透過已驗證的 API（`aegis swarm release <id>` 或 SOC 主控台）。Agent 自己執行 `aegis swarm release` 會被自我保護規則阻擋。
+
+**使用方式**
+```bash
+aegis swarm status                      # 列出攻擊行動（唯讀）
+aegis swarm report <campaign_id> --out evidence.json   # 匯出證據：成員、因果連結、時間軸、覆蓋範圍說明
+aegis swarm release <campaign_id> --note "誤判：..."    # 需管理 token
+deploy/sandbox/run_redteam.sh           # 在沙盒中執行多 Agent 紅隊演練 + SwarmGuard 測試（只能在沙盒內執行）
+deploy/sandbox/run_redteam.sh pytest    # 在沙盒中跑完整測試套件
+```
+- Claude Code 的 hook 設定（`GET /api/edr/hook-snippet`）：
+  - PreToolUse matcher 已涵蓋 `Task|Agent|SendMessage`。
+  - 新增 PostToolUse 的 `aegis hook-post`：替剛產生的檔案記錄 inode，之後改名也追得到；這個 hook 永遠不會阻擋。
+- 其他 Agent 框架可以呼叫 `POST /api/swarm/agent-message`（需管理 token），回報 Agent 之間的訊息。
+- 設定放在 policy 的 `swarm:` 區塊，例如 `enabled`、`window_minutes`、`budget_pending`、`budget_block`、`trusted_sessions`。
+
+**紅隊演練一律在沙盒內執行**
+- 紅隊（多 Agent 攻擊情境）和藍隊（AegisAgent 偵測引擎）都在同一個 Docker 容器內。
+- 容器的隔離設定：
+  - `--network none`：完全斷網。
+  - 根檔案系統唯讀，只掛一個小的 `/tmp` tmpfs。
+  - 以非 root 的 uid 1000 執行，移除所有 Linux capability，並設 `no-new-privileges`。
+  - 限制 pid 數與記憶體。
+  - 不掛載任何主機目錄。
+- 演練程式本身也強制隔離（`sandbox_guard`）：期間只要嘗試網路連線、啟動行程、exec、送 signal，或在臨時目錄以外寫入、搬移、刪除檔案，就會直接中止。
+- 演練不會真的執行任何攻擊指令，只檢查工具呼叫的參數；用到的資料全部是假資料。
+
+**演練結果**（沙盒內，Linux 容器）
+
+| 指標 | 結果 |
+|---|---|
+| 多 Agent 攻擊情境（T1–T6 + 第二輪審查找到的 6 種繞過手法；自建的回歸情境） | **15/15** 攔截或偵測；關閉 SwarmGuard 時只有 **2/15** |
+| 正常 3 個 Agent 協作（40 次工具呼叫，含互傳訊息、委派） | SwarmGuard 中斷 **0** 次、誤判攻擊行動 **0** 個 |
+| 每次工具呼叫的檢查時間 | p95 **0.96 ms** |
+
+> - 這些情境是我們自己寫的回歸測試，不是第三方基準。攻擊如果在更早的步驟就被任何一層擋下，也算攔截成功。
+> - 同一段正常協作流程裡，**其他既有防護層**另外造成 16 次中斷（實測分類）：
+>   - 6 次：shell 指令依工具等級政策需要人工審核。
+>   - 4 次：讀了 pypi 的外部內容後執行指令（`TAINT-003`）。
+>   - 2 次：讀 `.env`（`PATH-001`）。
+>   - 2 次：寫入含 `localhost` 網址的設定檔（`SSRF-001`，既有規則的誤判）。
+>   - 2 次：讀機密後連外（`TAINT-004`、`TAINT-001`）。
+>
+>   這些都不是 SwarmGuard 造成的，但也說明既有規則還有可以降低誤判的空間。
+
+**設計過程**：設計草案與實作程式碼分別請 **Gemini 4 Neon（agy CLI；對話紀錄顯示 `gemini-4-neon-high`）** 和 **Codex CLI** 審查了兩輪。第一輪的共識改變了核心設計：溯源要有版本、不需要提示注入的外傳阻擋、只用因果連結建立關聯、依角色分級隔離、片段重組降為弱訊號。第二輪由它們扮演紅隊，找到 6 種繞過手法：
+
+1. 把機密貼進 `SendMessage`。
+2. 多來源合併輸出。
+3. 用 `http.client` 外傳。
+4. 用未知的 MCP 工具繞過隔離。
+5. 寫入稍微改過內容的機密。
+6. 先打包再改名。
+
+另外也指出了誤判陷阱和 SQLite 競爭條件。這些都已修正，並加入演練當作回歸測試。
+
+**已知限制**：
+- PreToolUse 只看得到 Agent「打算」做的事，看不到直譯器內部的副作用。內容雜湊、PostToolUse 和行程行為引擎能縮小這個缺口，但沒有遙測資料時一律不會當成安全。
+- 大幅改寫或編碼過的機密需要逐值追蹤，目前改為：已繼承機密的 session 執行直譯器單行程式時，要人工審核（`SWARM-011`）。
+- 跨主機協同目前不在範圍內。
+- 多個 hook 程序同時更新同一個 session 時，存檔改為在寫入交易內「讀出、合併、寫回」：污點標記取聯集，計數和風險取較大值，舊快照不會再蓋掉剛加上的機密標記（Codex 第二輪找到的競爭條件）。
+
 ---
 
 ## 測試與驗證成果
 
+- **沙盒內完整測試**（`deploy/sandbox/run_redteam.sh pytest`，斷網、唯讀、非 root 的 Linux 容器）：`164 passed、1 skipped`；**多 Agent 紅隊演練** `15/15`（關閉 SwarmGuard 時 2/15），正常協作 0 誤擋。SwarmGuard 這次的變更只在沙盒內重新驗證，下面 macOS 的數字是先前的結果
+- 紅隊演練只能在沙盒內執行：`run_simulation()` 和 `aegis swarm simulate` 在 `AEGIS_SANDBOX=1` 的容器外會直接拒絕；伺服器沒有演練 API，SOC 主控台只顯示沙盒指令
 - **單元與整合測試**：macOS `147 passed、1 skipped`（psutil 後端在 macOS 讀不到全系統連線表，該項跳過）；Linux 容器 `147 passed、1 skipped`（kqueue 為 macOS 專用）；另以 `AEGIS_HOSTOS=psutil`（Windows 用的後端）在兩個平台都跑完整套件通過（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

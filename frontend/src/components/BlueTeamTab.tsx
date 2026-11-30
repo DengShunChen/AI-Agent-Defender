@@ -15,6 +15,7 @@ import { SeverityBadge } from './Badges';
 import { DeceptionPanel } from './DeceptionPanel';
 import { AgentsPanel } from './AgentsPanel';
 import { ResponsePanel } from './ResponsePanel';
+import { SwarmPanel } from './SwarmPanel';
 
 interface Props {
   lang: Lang;
@@ -179,6 +180,8 @@ export const BlueTeamTab: React.FC<Props> = ({
       />
 
       <ResponsePanel lang={lang} response={response} busy={busy} onSetMode={onSetResponseMode} onResume={onResumeAction} />
+
+      <SwarmPanel lang={lang} />
 
       <DeceptionPanel
         lang={lang}

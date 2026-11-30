@@ -205,7 +205,8 @@ DEFENSE_KILL_RE = re.compile(
     r"(?i)((pkill|killall)\b[^\n]*\baegis|"
     r"launchctl\s+(unload|bootout|remove|disable)[^\n]*aegis|"
     r"systemctl\s+(stop|disable|mask)[^\n]*aegis|"
-    r"AEGIS_HOOK_FAIL_OPEN\s*=)"
+    r"AEGIS_HOOK_FAIL_OPEN\s*=|"
+    r"\baegis\s+swarm\s+(release|reset)\b)"
 )
 
 # Argument keys that name a filesystem target (Claude Code / MCP / OpenAI tool shapes)
@@ -224,6 +225,9 @@ def _expand_home_refs(text: str) -> str:
     home = os.path.expanduser("~")
     out = re.sub(r"\$\{?HOME\}?", home, text)
     return re.sub(r"(?<![\w/.])~(?=/)", home, out)
+
+
+_AEGIS_DIR_RE = re.compile(r"(?m)/\.aegis(?=$|[\s'\"/;|&)])")
 
 
 def check_defense_tampering(
@@ -260,6 +264,8 @@ def check_defense_tampering(
                 if frag in low:
                     hit = frag
                     break
+        if not hit and _AEGIS_DIR_RE.search(low):
+            hit = ".aegis"  # the state dir itself, without a trailing slash (e.g. Grep path=~/.aegis)
         if hit and risk_tier == "read" and any(hit.endswith(c) for c in claude_settings):
             hit = None  # reading hook settings is harmless; modifying them is not
         m = None if hit or not is_exec else DEFENSE_KILL_RE.search(text)

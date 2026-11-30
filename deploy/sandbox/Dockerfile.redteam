@@ -1,0 +1,17 @@
+# AegisAgent red-team sandbox: the multi-agent attack replay runs here, never on the host.
+# Runtime isolation is applied by run_redteam.sh (no network, read-only rootfs, non-root,
+# all capabilities dropped, pid / memory limits). Network is only used at build time (pip).
+FROM python:3.11-slim
+RUN apt-get update && apt-get install -y --no-install-recommends procps lsof \
+    && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 agent
+WORKDIR /app
+COPY pyproject.toml ./
+COPY aegis ./aegis
+RUN pip install --no-cache-dir -q -e '.[dev]'
+COPY tests ./tests
+ENV AEGIS_SANDBOX=1 \
+    AEGIS_HOME=/tmp/aegis \
+    HOME=/tmp/home \
+    PYTHONDONTWRITEBYTECODE=1
+USER agent
+CMD ["sh", "-c", "aegis swarm simulate && python -m pytest -q -p no:cacheprovider tests/test_swarm.py"]

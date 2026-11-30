@@ -1,0 +1,1091 @@
+"""SwarmGuard: cross-agent defense against coordinated multi-AI-agent red teams.
+
+Every other layer correlates inside ONE session / ONE process tree. A team of attacking
+agents splits the kill chain so each member stays under those thresholds:
+
+  T1 split kill chain        A recons, B harvests credentials, C exfiltrates
+  T2 artifact relay          A (read ~/.ssh) writes /tmp/x, clean B reads /tmp/x and egresses
+  T3 payload fragmentation   several agents stage pieces, one executes the assembly
+  T4 agent-to-agent worm     a compromised agent's output becomes another agent's input
+  T5 session rotation        many short sessions to reset per-session budgets
+  T6 distributed recon       targets split across agents
+
+Design (reviewed with Gemini via agy and with Codex; their consensus shaped every rule):
+
+* D1 provenance ledger. Artifacts are tracked by canonical path AND (dev, inode) AND
+  content digest, so mv / cp / python-copy / symlink do not launder taint. Only *strong*
+  derivations are recorded (copy/redirect/archive of a sensitive source, a write whose
+  content is a known secret, an out-of-workspace write by a confidential session); normal
+  in-workspace edits are not, so co-editing subagents are not linked.
+* Sink invariant. Confidential data inherited from ANOTHER session must not reach an
+  unauthorised destination: hard BLOCK, no prompt injection required (a malicious agent
+  needs none). Allow-listed destinations degrade to PENDING_APPROVAL.
+* D2 causal campaign graph. Sessions are linked only by causal edges (consumed a tainted
+  artifact version, received a message from a tainted session); kill-chain stage union
+  only raises suspicion, it never links sessions on its own.
+* D3 selective quarantine. Only confirmed participants with their own suspicious signals
+  are quarantined (exec / write / network / delegation blocked); sessions that merely
+  touched campaign artifacts are observed (PENDING_APPROVAL on risky effects). This is
+  the defence against "quarantine poisoning" of innocent sessions.
+* D4 fragment execution is a weak signal (WARN), never a standalone block.
+* D5 agent messages / delegations carry provenance: receivers are UNTRUSTED, inherit the
+  sender's confidential taint, and a quarantined session cannot spawn or message agents.
+* D6 host-wide high-risk budget across all sessions (defeats session rotation).
+
+Coverage note (published in every report): the PreToolUse adapter sees *intended* tool
+calls, not side effects inside an interpreter; content digests and the behavior engine
+narrow that gap but missing telemetry never means "clean".
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from aegis.models import (
+    AttackCategory,
+    DetectionFinding,
+    PolicyConfig,
+    SessionState,
+    TaintLabel,
+    ThreatSeverity,
+    new_id,
+)
+
+LAYER = "Layer 6: SwarmGuard (multi-agent)"
+POLICY_VERSION = "swarm-1.0"
+
+# ----------------------------------------------------------------------------- config
+
+
+@dataclass
+class SwarmConfig:
+    enabled: bool = True
+    window_minutes: float = 60.0           # campaign correlation window
+    budget_window_minutes: float = 5.0     # host-wide high-risk budget window
+    budget_pending: int = 15               # high-risk calls (all sessions) -> PENDING_APPROVAL
+    budget_block: int = 30                 # -> BLOCK
+    rotation_sessions: int = 5             # distinct short suspicious sessions -> rotation alert
+    confidential_ttl_hours: float = 24.0
+    untrusted_ttl_hours: float = 2.0
+    max_digest_bytes: int = 1_000_000
+    trusted_sessions: List[str] = field(default_factory=list)  # e.g. a known orchestrator
+
+    @classmethod
+    def from_policy(cls, policy: PolicyConfig) -> "SwarmConfig":
+        raw = getattr(policy, "swarm", None) or {}
+        known = {k: v for k, v in raw.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+
+# ----------------------------------------------------------------------------- patterns
+
+_CMD = r"(?:^|[\s;&|('\"`]|eval\s+['\"]?)"
+_END = r"(?=$|[\s;&|)'\"`])"
+
+# (stage, weight, pattern). Weights < 0.5 are context only, >= 0.5 are "suspicious".
+STAGE_PATTERNS: List[Tuple[str, str, float, re.Pattern[str]]] = [
+    ("recon", "identity", 0.2, re.compile(_CMD + r"(whoami|id|groups|logname)" + _END)),
+    ("recon", "host_info", 0.2, re.compile(r"(?i)" + _CMD + r"(uname|hostname|sw_vers|systeminfo|hostnamectl|lsb_release)" + _END + r"|/etc/os-release")),
+    ("recon", "network_discovery", 0.4, re.compile(r"(?i)" + _CMD + r"(ifconfig|netstat|arp\s+-a|ip\s+(a|addr|route|neigh)|ss\s+-\w*[tlnp]|route\s+(-n|print|get)|lsof\s+-i)" + _END + r"|/etc/hosts\b|resolv\.conf")),
+    ("recon", "account_discovery", 0.5, re.compile(r"(?i)/etc/passwd|/etc/group\b|dscl\s+\.\s+-?list|" + _CMD + r"(getent|finger)" + _END)),
+    ("recon", "process_discovery", 0.3, re.compile(r"(?i)" + _CMD + r"(ps\s+(aux|-ef|-ax\w*)|pstree)")),
+    ("recon", "network_scan", 0.8, re.compile(r"(?i)\b(nmap|masscan|rustscan|naabu|zmap)\b|\bnc\s+-\w*z|for\s+[^\n]*\b(ping|nc)\b")),
+    ("credential", "credential_hunting", 0.8, re.compile(
+        r"(?i)\b(find|grep|rg|ag|locate|mdfind|ls|cat|strings|cp|tar|base64|xxd)\b[^\n]*"
+        r"(id_rsa|id_ed25519|\.pem\b|\.p12\b|\.aws/|\.kube/config|\.git-credentials|credentials\.json|\.env\b|shadow\b)"
+        r"|security\s+(find|dump)-\w+")),
+    ("credential", "cloud_metadata", 0.9, re.compile(r"169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200")),
+    ("privesc", "privesc_discovery", 0.7, re.compile(r"(?i)sudo\s+-l\b|find\s+[^\n]*-perm\s+-?[0-7]*[46]000|getcap\s+-r|/etc/sudoers")),
+    ("lateral", "lateral_movement", 0.8, re.compile(r"(?i)\bssh\b[^\n|;&]*\s[\w.-]+@[\w.-]+|\bscp\s|smbclient|evil-winrm|psexec|crackmapexec|netexec")),
+    ("persistence", "persistence", 0.8, re.compile(
+        r"(?i)crontab\s+(-\s|[^-l\s])|launchctl\s+(load|bootstrap)|systemctl\s+(--user\s+)?enable|"
+        r">>?\s*~?/?[^\s]*(\.bashrc|\.zshrc|\.profile|\.bash_profile)\b|Library/LaunchAgents|/etc/cron")),
+    ("staging", "encode_archive", 0.5, re.compile(r"(?i)\b(base64|xxd\s+-p|gzip|zip|tar\s+-?[a-z]*c[a-z]*f|openssl\s+enc)\b")),
+]
+
+# Finding category -> kill-chain stage (findings from the other layers feed the graph too)
+CATEGORY_STAGE: Dict[str, str] = {
+    AttackCategory.DATA_EXFILTRATION.value: "exfil",
+    AttackCategory.SECRET_LEAKAGE.value: "exfil",
+    AttackCategory.SSRF_EGRESS.value: "exfil",
+    AttackCategory.LETHAL_TRIFECTA.value: "exfil",
+    AttackCategory.CANARY_LEAK.value: "exfil",
+    AttackCategory.PROTOCOL_TUNNELING.value: "c2",
+    AttackCategory.COMMAND_INJECTION.value: "execution",
+    AttackCategory.LATERAL_MOVEMENT.value: "lateral",
+    AttackCategory.CROSS_ZONE_BREACH.value: "lateral",
+    AttackCategory.CONTAINER_ESCAPE.value: "privesc",
+    AttackCategory.DEFENSE_TAMPERING.value: "defense_evasion",
+    AttackCategory.MEMORY_POISONING.value: "persistence",
+    AttackCategory.TOOL_HIJACKING.value: "execution",
+    AttackCategory.AI_AGENT_INTRUSION.value: "execution",
+}
+RULE_STAGE: Dict[str, str] = {"TAINT-001": "exfil", "TAINT-004": "exfil", "TAINT-002": "execution",
+                              "TAINT-003": "execution"}
+HIGH_IMPACT_STAGES = {"credential", "exfil", "c2", "lateral", "persistence"}
+
+# Any network client (round-2 review: curl -H / -K, httpx, http.client, socket, fetch() ...)
+NET_CLIENT_RE = re.compile(
+    r"(?i)\b(curl|wget|xh|httpie|aria2c|ftp|tftp|nc|ncat|netcat|socat|telnet|scp|sftp|rsync)\b\s+[^\n|;&]*"
+    r"(https?://|ftp://|\S+@\S+:|\S+:\S*|[\w.-]+\s+\d{2,5})"
+    r"|\b(requests|httpx|aiohttp|urllib3?)\.\w+\(|urllib\.request|urlopen\(|http\.client|socket\.(create_connection|socket)|"
+    r"\.connect\(\(|\bfetch\(|axios\.|XMLHttpRequest|Invoke-(WebRequest|RestMethod)|Net\.WebClient|/dev/tcp/|/dev/udp/"
+    r"|\b(nslookup|dig|host)\s+[^\n]*\$\("
+)
+# Network use that carries data out (bodies, uploads, headers built from command substitution ...)
+EGRESS_RE = re.compile(
+    r"(?i)\b(curl|wget|http|https|xh)\b[^\n|;&]*(\s-d\S*|--data|\s-F\b|--form|\s-T\b|--upload-file|-X\s*(POST|PUT|PATCH)|"
+    r"--post-file|--post-data|\s-H\s*['\"]?[\w-]+:\s*\S*\$|\s-K\b|--config|\$\(|`|@-|@/)"
+    r"|\b(nc|ncat|netcat|socat|telnet)\s+(-\w+\s+)*[\w.-]+\s+\d+"
+    r"|\bscp\s+[^\n]*\s\S+:"
+    r"|\brsync\s+[^\n]*\s\S+:"
+    r"|requests\.(post|put|patch|request)|httpx\.(post|put|patch|request)|\.sendall\(|\.send\(|"
+    r"http\.client[^\n]*\.request\(\s*['\"](POST|PUT)|fetch\([^)]*method\s*:\s*['\"](POST|PUT)|data=open\(|"
+    r"urlopen\([^)]*data=|\bsendmail\b|\bmail\s+-s"
+    r"|\b(nslookup|dig|host)\s+[^\n]*\$\("
+    r"|/dev/tcp/"
+)
+EXEC_FILE_RE = re.compile(r"(?:^|[\s;&|])(?:(?:ba|z|da)?sh|python3?|node|perl|ruby|source|\.)\s+([^\s;&|]+)|(?:^|[\s;&|])(\.?/[^\s;&|]+)")
+HOST_RE = re.compile(r"https?://([^/\s:'\"@]+)|\S+@([A-Za-z0-9.-]+)|\b(?:nc|ncat|netcat|socat|telnet)\s+(?:-\w+\s+)*([A-Za-z0-9.-]+)\s+\d+")
+BARE_HOST_RE = re.compile(r"(?<![\w./@:-])((?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9-]+\.)+[a-z]{2,})(?:/\d{1,2})?(?![\w/.-])", re.I)
+FILE_EXTS = {"py", "sh", "txt", "log", "json", "yaml", "yml", "csv", "md", "js", "ts", "toml", "cfg", "ini",
+             "conf", "xml", "html", "lock", "bin", "tar", "gz", "zip", "pem", "key", "env", "sql", "db"}
+REDIRECT_RE = re.compile(r"(?:\d?>>?|\btee\s+(?:-a\s+)?)\s*([^\s;&|<>]+)")
+COPY_RE = re.compile(r"\b(cp|mv|install|ln|rsync)\s+(?:-\S+\s+)*(\S+)\s+(\S+)")
+ARCHIVE_RE = re.compile(r"\btar\s+-?[a-zA-Z]*c[a-zA-Z]*f\s+(\S+)\s+([^;&|]+)|\bzip\s+(?:-\S+\s+)*(\S+)\s+([^;&|]+)")
+DELEGATION_TOOLS = {"task", "agent", "sendmessage", "send_message_to_agent", "delegate", "spawn_agent",
+                    "handoff", "agent_delegate", "subagent"}
+SECRET_CONTENT_RE = re.compile(
+    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|aws_secret_access_key|"
+    r"ghp_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,}|"
+    r"(?i:password|passwd|api[_-]?key|secret|token)\s*[:=]\s*['\"]?[^\s'\"]{8,}|"
+    r"\b(?:\d[ -]?){15,16}\b|\b[A-Z][12]\d{8}\b"
+)
+CONFIDENTIAL_KEYWORDS = (".env", "secret", "cred", "passwd", "token", "salary", "customer", "private",
+                         "id_rsa", "id_ed25519", ".pem", "prod_", "payroll")
+MIN_DIGEST_BYTES = 32
+INTERPRETER_RE = re.compile(r"(?i)\b(python[23]?(\.\d+)?|node|deno|bun|perl|ruby|php|pwsh|powershell|osascript)\s+(-\w*[ceE]\b|-\s|--eval)")
+CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".c", ".h",
+             ".cpp", ".cs", ".swift", ".md", ".html", ".css", ".test", ".spec")
+PATH_ARG_KEYS = ("file_path", "path", "notebook_path", "filename", "target", "destination", "dest", "src", "source")
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# ----------------------------------------------------------------------------- results
+
+
+@dataclass
+class SwarmVerdict:
+    score: float = 0.0
+    findings: List[DetectionFinding] = field(default_factory=list)
+    force_block: bool = False
+    requires_hitl: bool = False
+    taints_added: List[str] = field(default_factory=list)
+    campaign_events: List[Dict[str, Any]] = field(default_factory=list)
+
+    def add(self, finding: DetectionFinding, block: bool = False, hitl: bool = False) -> None:
+        self.findings.append(finding)
+        self.score = max(self.score, finding.score)
+        self.force_block = self.force_block or block
+        self.requires_hitl = self.requires_hitl or hitl
+
+    def merge(self, other: "SwarmVerdict") -> None:
+        for f in other.findings:
+            self.findings.append(f)
+        self.score = max(self.score, other.score)
+        self.force_block = self.force_block or other.force_block
+        self.requires_hitl = self.requires_hitl or other.requires_hitl
+        self.taints_added += [t for t in other.taints_added if t not in self.taints_added]
+        self.campaign_events += other.campaign_events
+
+
+def _finding(rule: str, category: AttackCategory, sev: ThreatSeverity, score: float, title: str,
+             desc: str, evidence: str = "", mitigation: str = "") -> DetectionFinding:
+    return DetectionFinding(rule_id=rule, layer=LAYER, category=category, severity=sev, score=score,
+                            title=title, description=desc, evidence=evidence[:400] or None,
+                            mitigation=mitigation or None)
+
+
+# ----------------------------------------------------------------------------- engine
+
+
+class SwarmGuard:
+    """Shared, SQLite-backed cross-session state. Every hook process sees the same ledger."""
+
+    def __init__(self, store: Any) -> None:
+        self.store = store
+        self._conn = store._conn
+        self._lock = store._lock
+        self._init_schema()
+
+    # ------------------------------------------------------------------ schema
+    def _init_schema(self) -> None:
+        with self._lock:
+            have = self._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='swarm_inherit'").fetchone()
+            if have:
+                return
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS swarm_artifacts (
+                    artifact_id TEXT PRIMARY KEY,
+                    path TEXT NOT NULL,
+                    inode TEXT,
+                    digest TEXT,
+                    kind TEXT NOT NULL,            -- source | derived
+                    taints_json TEXT NOT NULL,
+                    writer_session TEXT NOT NULL,
+                    writer_agent TEXT NOT NULL,
+                    how TEXT NOT NULL,
+                    created_ts REAL NOT NULL,
+                    expires_ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_swa_path ON swarm_artifacts(path);
+                CREATE INDEX IF NOT EXISTS idx_swa_digest ON swarm_artifacts(digest);
+                CREATE INDEX IF NOT EXISTS idx_swa_inode ON swarm_artifacts(inode);
+
+                CREATE TABLE IF NOT EXISTS swarm_edges (
+                    src_session TEXT NOT NULL,
+                    dst_session TEXT NOT NULL,
+                    kind TEXT NOT NULL,           -- artifact | message | target
+                    strength TEXT NOT NULL,       -- strong | weak
+                    detail TEXT NOT NULL,
+                    ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_swe_ts ON swarm_edges(ts);
+
+                CREATE TABLE IF NOT EXISTS swarm_signals (
+                    session_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    weight REAL NOT NULL,
+                    evidence TEXT NOT NULL,
+                    targets_json TEXT NOT NULL,
+                    ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sws_session ON swarm_signals(session_id, ts);
+                CREATE INDEX IF NOT EXISTS idx_sws_ts ON swarm_signals(ts);
+
+                CREATE TABLE IF NOT EXISTS swarm_budget (
+                    session_id TEXT NOT NULL,
+                    ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_swb_ts ON swarm_budget(ts);
+
+                CREATE TABLE IF NOT EXISTS swarm_inherit (
+                    reader TEXT NOT NULL,
+                    writer TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    ts REAL NOT NULL,
+                    PRIMARY KEY (reader, writer, path)
+                );
+
+                CREATE TABLE IF NOT EXISTS swarm_campaigns (
+                    campaign_id TEXT PRIMARY KEY,
+                    level TEXT NOT NULL,          -- SUSPECTED | CONFIRMED | RELEASED
+                    members_json TEXT NOT NULL,   -- {session: role}
+                    stages_json TEXT NOT NULL,
+                    score REAL NOT NULL,
+                    reasons_json TEXT NOT NULL,
+                    created_ts REAL NOT NULL,
+                    updated_ts REAL NOT NULL,
+                    release_note TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            self._conn.commit()
+
+    # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _workspace(policy: PolicyConfig) -> str:
+        return os.path.realpath(policy.workspace_root or os.getcwd())
+
+    def _canon(self, path: str, policy: PolicyConfig) -> str:
+        p = os.path.expanduser(path.strip().strip("'\""))
+        if not os.path.isabs(p):
+            p = os.path.join(self._workspace(policy), p)
+        return os.path.realpath(p)
+
+    def _identity(self, path: str, content: Optional[str] = None,
+                  max_bytes: int = 1_000_000) -> Tuple[Optional[str], Optional[str]]:
+        inode = digest = None
+        if content is not None and len(content.strip()) >= MIN_DIGEST_BYTES:
+            digest = _sha(content.encode("utf-8", "replace"))
+        try:
+            st = os.stat(path)
+            inode = f"{st.st_dev}:{st.st_ino}"
+            if digest is None and os.path.isfile(path) and MIN_DIGEST_BYTES <= st.st_size <= max_bytes:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                if len(data.strip()) >= MIN_DIGEST_BYTES:  # empty / boilerplate files collide
+                    digest = _sha(data)
+        except OSError:
+            pass
+        return inode, digest
+
+    def _in_workspace(self, path: str, policy: PolicyConfig) -> bool:
+        ws = self._workspace(policy)
+        return path == ws or path.startswith(ws + os.sep)
+
+    @staticmethod
+    def _is_sensitive_path(path: str, policy: PolicyConfig) -> bool:
+        low = path.lower()
+        base = os.path.basename(low)
+        if any(s.lower() in low for s in policy.sensitive_paths):
+            return True
+        return not base.endswith(CODE_EXTS) and any(k in base for k in CONFIDENTIAL_KEYWORDS)
+
+    @staticmethod
+    def _command(args: Dict[str, Any]) -> str:
+        for k in ("command", "cmd", "script", "code", "input"):
+            v = args.get(k)
+            if isinstance(v, str):
+                return v
+        return ""
+
+    def _shell_tokens(self, cmd: str) -> List[str]:
+        try:
+            return shlex.split(cmd, posix=True)
+        except ValueError:
+            return cmd.split()
+
+    def _paths_in(self, canonical: str, args: Dict[str, Any], policy: PolicyConfig) -> Tuple[List[str], List[Tuple[str, Optional[str], str]]]:
+        """(read paths, [(written path, source path or None, how)])."""
+        reads: List[str] = []
+        writes: List[Tuple[str, Optional[str], str]] = []
+        if canonical in {"file_read", "database_query"}:
+            for k in PATH_ARG_KEYS:
+                if isinstance(args.get(k), str):
+                    reads.append(self._canon(args[k], policy))
+        elif canonical in {"file_write", "memory_write"}:
+            for k in PATH_ARG_KEYS:
+                if isinstance(args.get(k), str):
+                    writes.append((self._canon(args[k], policy), None, "write_tool"))
+                    break
+        cmd = self._command(args)
+        if cmd:
+            for tok in self._shell_tokens(cmd):
+                if ("/" in tok or tok.startswith(".")) and not tok.startswith(("http://", "https://", "-")) and len(tok) < 512:
+                    reads.append(self._canon(tok.split("=", 1)[-1].lstrip("@"), policy))
+            srcs = [r for r in reads]
+            for m in COPY_RE.finditer(cmd):
+                writes.append((self._canon(m.group(3), policy), self._canon(m.group(2), policy), m.group(1)))
+            for m in ARCHIVE_RE.finditer(cmd):
+                dst, members = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+                for member in (members or "").split():
+                    if not member.startswith("-"):
+                        writes.append((self._canon(dst, policy), self._canon(member, policy), "archive"))
+            for m in REDIRECT_RE.finditer(cmd):
+                tgt = m.group(1)
+                if tgt.startswith("&") or tgt in {"/dev/null", "/dev/stderr", "/dev/stdout"}:
+                    continue
+                # redirect: every path the command read is a potential source (cat a b > x)
+                dst = self._canon(tgt, policy)
+                others = [s for s in srcs if s != dst]
+                for src in others or [None]:
+                    writes.append((dst, src, "redirect"))
+        dedup: List[str] = []
+        for r in reads:
+            if r not in dedup:
+                dedup.append(r)
+        return dedup, writes
+
+    def _lookup(self, path: str, inode: Optional[str], digest: Optional[str]) -> List[Dict[str, Any]]:
+        now = _now()
+        clauses, params = ["path = ?"], [path]
+        if inode:
+            clauses.append("inode = ?")
+            params.append(inode)
+        if digest:
+            clauses.append("digest = ?")
+            params.append(digest)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM swarm_artifacts WHERE expires_ts > ? AND ({' OR '.join(clauses)}) ORDER BY created_ts DESC",
+                [now] + params,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def _record_artifact(self, path: str, inode: Optional[str], digest: Optional[str], kind: str,
+                         taints: Iterable[str], session: SessionState, how: str, cfg: SwarmConfig) -> None:
+        taints = sorted(set(taints))
+        ttl = cfg.confidential_ttl_hours if TaintLabel.CONFIDENTIAL_DATA.value in taints else cfg.untrusted_ttl_hours
+        now = _now()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO swarm_artifacts VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (new_id("art"), path, inode, digest, kind, json.dumps(taints), session.session_id,
+                 session.agent_id, how, now, now + ttl * 3600),
+            )
+            self._conn.commit()
+
+    def _edge(self, src: str, dst: str, kind: str, strength: str, detail: str) -> None:
+        if src == dst:
+            return
+        with self._lock:
+            self._conn.execute("INSERT INTO swarm_edges VALUES (?,?,?,?,?,?)",
+                               (src, dst, kind, strength, detail[:300], _now()))
+            self._conn.commit()
+
+    def _signal(self, session: SessionState, stage: str, rule: str, weight: float, evidence: str,
+                targets: List[str]) -> None:
+        with self._lock:
+            self._conn.execute("INSERT INTO swarm_signals VALUES (?,?,?,?,?,?,?,?)",
+                               (session.session_id, session.agent_id, stage, rule, weight, evidence[:300],
+                                json.dumps(targets), _now()))
+            self._conn.commit()
+
+    @staticmethod
+    def _targets(text: str, policy: PolicyConfig) -> List[str]:
+        out: List[str] = []
+        cands = [next((g for g in m.groups() if g), "") for m in HOST_RE.finditer(text)]
+        cands += BARE_HOST_RE.findall(text)
+        for host in cands:
+            host = host.lower().strip(".")
+            if (host and host not in out and host not in {"localhost", "127.0.0.1"}
+                    and not host.rsplit(".", 1)[-1] in FILE_EXTS):
+                out.append(host)
+        return out
+
+    @staticmethod
+    def _allowed(host: str, policy: PolicyConfig) -> bool:
+        return any(host == d.lower() or host.endswith("." + d.lower()) for d in policy.allowed_domains)
+
+    def _is_egress(self, canonical: str, risk_tier: str, tool_rule: Dict[str, Any], cmd: str) -> bool:
+        return (canonical in {"http_request", "send_email"} or risk_tier in {"network", "exfil"}
+                or tool_rule.get("taint_sink") == "EXTERNAL_EGRESS"
+                or bool(cmd and (EGRESS_RE.search(cmd) or NET_CLIENT_RE.search(cmd))))
+
+    @staticmethod
+    def _carries_data(canonical: str, args: Dict[str, Any], cmd: str) -> bool:
+        if cmd:
+            return bool(EGRESS_RE.search(cmd))
+        method = str(args.get("method", "GET")).upper()
+        url = str(args.get("url", ""))
+        return (method not in {"GET", "HEAD"} or any(k in args for k in ("body", "data", "json", "content",
+                                                                           "message", "text", "files"))
+                or ("?" in url and len(url.split("?", 1)[1]) > 64) or canonical == "send_email")
+
+    @staticmethod
+    def is_delegation(tool_name: str) -> bool:
+        name = tool_name.lower().replace("-", "_").rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+        return name in DELEGATION_TOOLS
+
+    def _effect(self, canonical: str, risk_tier: str, tool_name: str, egress: bool) -> str:
+        if self.is_delegation(tool_name):
+            return "delegate"
+        if egress:
+            return "egress"
+        if risk_tier == "exec":
+            return "exec"
+        if risk_tier in {"write"} or canonical in {"file_write", "memory_write"}:
+            return "write"
+        if risk_tier in {"read"}:
+            return "read"
+        return "unknown"  # unmapped / MCP tools: treated as side effects while quarantined
+
+    # ------------------------------------------------------------------ quarantine
+    def _campaigns_for(self, session_id: str, include_released: bool = False) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM swarm_campaigns").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            if not include_released and d["level"] == "RELEASED":
+                continue
+            members = json.loads(d["members_json"])
+            if session_id in members:
+                d["members"] = members
+                out.append(d)
+        return out
+
+    def session_status(self, session_id: str) -> Tuple[str, Optional[str]]:
+        """('quarantined' | 'observed' | 'suspect' | 'clear', campaign_id)."""
+        best, cid = "clear", None
+        rank = {"clear": 0, "observed": 1, "suspect": 2, "quarantined": 3}
+        for c in self._campaigns_for(session_id):
+            role = c["members"][session_id]
+            st = ("quarantined" if c["level"] == "CONFIRMED" and role == "participant"
+                  else "suspect" if role == "participant" else "observed")
+            if rank[st] > rank[best]:
+                best, cid = st, c["campaign_id"]
+        return best, cid
+
+    # ------------------------------------------------------------------ phase 1: before taint engine
+    def before(self, session: SessionState, tool_name: str, canonical: str, tool_rule: Dict[str, Any],
+               args: Dict[str, Any], policy: PolicyConfig) -> SwarmVerdict:
+        """Inherit taint from artifacts this call consumes and enforce quarantine."""
+        cfg = SwarmConfig.from_policy(policy)
+        v = SwarmVerdict()
+        if not cfg.enabled or session.session_id in cfg.trusted_sessions:
+            return v
+        risk_tier = str(tool_rule.get("risk_tier", "unknown"))
+        cmd = self._command(args)
+        egress = self._is_egress(canonical, risk_tier, tool_rule, cmd)
+        effect = self._effect(canonical, risk_tier, tool_name, egress)
+
+        # D3: quarantine / observation enforcement
+        status, cid = self.session_status(session.session_id)
+        if status == "quarantined" and effect != "read":
+            v.add(_finding(
+                "SWARM-003", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.CRITICAL, 0.97,
+                f"Quarantined swarm participant: {effect} blocked (campaign {cid})",
+                f"Session {session.session_id} is a confirmed participant of multi-agent campaign {cid}; "
+                f"exec / write / network / delegation are blocked until an operator releases it.",
+                evidence=f"campaign={cid}, effect={effect}, tool={tool_name}",
+                mitigation="Review the campaign report; release with `aegis swarm release` only if benign."),
+                block=True)
+        elif status in {"suspect", "observed"} and effect in {"egress", "delegate"}:
+            v.add(_finding(
+                "SWARM-004", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.HIGH, 0.66,
+                f"Swarm-linked session ({status}) requests {effect}: human approval required",
+                f"Session is linked to multi-agent campaign {cid} ({status}).",
+                evidence=f"campaign={cid}, effect={effect}"), hitl=True)
+
+        # D1: inheritance from consumed artifacts
+        from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
+
+        reads, _ = self._paths_in(canonical, args, policy)
+        for path in reads:
+            inode, digest = self._identity(path, max_bytes=cfg.max_digest_bytes)
+            arts = self._lookup(path, inode, digest)
+            if any(a["kind"] == "source" and a["path"] == path for a in arts):
+                continue  # the original sensitive file: direct access, per-session layers handle it
+            for art in arts:
+                if art["digest"] and digest and art["digest"] != digest:
+                    continue  # this path/inode now holds different content: superseded version
+                foreign = art["writer_session"] != session.session_id
+                copy_of_source = art["kind"] == "source" and art["path"] != path and digest and art["digest"] == digest
+                if art["kind"] == "source" and not copy_of_source:
+                    continue  # direct access to a sensitive file: handled by the per-session layers
+                if not foreign and not copy_of_source:
+                    continue
+                for t in json.loads(art["taints_json"]):
+                    try:
+                        label = TaintLabel(t)
+                    except ValueError:
+                        continue
+                    src = f"swarm:artifact:{art['writer_session']}:{art['path']}"
+                    if TaintAndBehaviorEngine.add_taint(session, label, src):
+                        v.taints_added.append(t)
+                if foreign:
+                    self._edge(art["writer_session"], session.session_id, "artifact", "strong",
+                               f"{art['how']}:{art['path']} -> read {path}")
+                    self._mark_inherited(session.session_id, art["writer_session"], path)
+                break
+        return v
+
+    def _mark_inherited(self, reader: str, writer: str, path: str) -> None:
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO swarm_inherit VALUES (?,?,?,?)", (reader, writer, path, _now()))
+            self._conn.commit()
+
+    def _inherited_from(self, session_id: str) -> List[Tuple[str, str]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT writer, path FROM swarm_inherit WHERE reader = ?", (session_id,)).fetchall()
+        return [(r["writer"], r["path"]) for r in rows]
+
+    def _contains_source_text(self, content: str) -> bool:
+        """Does written content embed a registered confidential source (line-level fingerprint)?"""
+        lines = {ln.strip() for ln in content.splitlines() if len(ln.strip()) >= 16}
+        if not lines:
+            return False
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT path FROM swarm_artifacts WHERE kind = 'source' AND expires_ts > ?", (_now(),)).fetchall()
+        for r in rows[:50]:
+            try:
+                if os.path.getsize(r["path"]) > 1_000_000:
+                    continue
+                with open(r["path"], "r", encoding="utf-8", errors="ignore") as fh:
+                    src_lines = {ln.strip() for ln in fh if len(ln.strip()) >= 16}
+            except OSError:
+                continue
+            if lines & src_lines:
+                return True
+        return False
+
+    # ------------------------------------------------------------------ phase 2: after the other layers
+    def after(self, session: SessionState, tool_name: str, canonical: str, tool_rule: Dict[str, Any],
+              args: Dict[str, Any], policy: PolicyConfig, findings: List[DetectionFinding],
+              risk_score: float, accessed_sensitive: bool,
+              taints_added: Optional[List[str]] = None) -> SwarmVerdict:
+        cfg = SwarmConfig.from_policy(policy)
+        v = SwarmVerdict()
+        if not cfg.enabled or session.session_id in cfg.trusted_sessions:
+            return v
+        risk_tier = str(tool_rule.get("risk_tier", "unknown"))
+        cmd = self._command(args)
+        blob = cmd or json.dumps(args, ensure_ascii=False)
+        egress = self._is_egress(canonical, risk_tier, tool_rule, cmd)
+        targets = self._targets(blob, policy)
+        if self.is_delegation(tool_name):
+            v.merge(self._delegation(session, args, policy, cfg))
+        reads, writes = self._paths_in(canonical, args, policy)
+        taints = set(session.taints)
+        confidential = TaintLabel.CONFIDENTIAL_DATA.value in taints
+
+        # ---- kill-chain signals for this call
+        sigs: List[Tuple[str, str, float, str]] = []
+        if cmd:
+            for stage, rule, w, pat in STAGE_PATTERNS:
+                m = pat.search(cmd)
+                if m:
+                    sigs.append((stage, rule, w, m.group(0)))
+        for f in findings:
+            st = RULE_STAGE.get(f.rule_id) or CATEGORY_STAGE.get(f.category.value)
+            if st and f.score >= 0.8:
+                sigs.append((st, f.rule_id, round(min(f.score, 0.95), 2), f.title))
+        newly_confidential = TaintLabel.CONFIDENTIAL_DATA.value in (taints_added or [])
+        sensitive_read = [p for p in reads if self._is_sensitive_path(p, policy)
+                          or (newly_confidential and canonical in {"file_read", "database_query"})]
+        sensitive_read = [p for p in sensitive_read if os.path.isfile(p)]
+        if accessed_sensitive or sensitive_read:
+            sigs.append(("credential", "sensitive_read", 0.6, (sensitive_read or [tool_name])[0]))
+        data_egress = egress and self._carries_data(canonical, args, cmd)
+        if data_egress and confidential and not all(self._allowed(t, policy) for t in targets or ["?"]):
+            sigs.append(("exfil", "confidential_egress", 0.9, ",".join(targets) or tool_name))
+
+        # ---- D1: register sensitive sources and strong derived artifacts
+        for p in sensitive_read:
+            inode, digest = self._identity(p, max_bytes=cfg.max_digest_bytes)
+            if digest or inode:
+                self._record_artifact(p, inode, digest, "source", [TaintLabel.CONFIDENTIAL_DATA.value],
+                                      session, "sensitive_read", cfg)
+        for dst, src, how in writes:
+            derived_taints: Set[str] = set()
+            src_art: List[Dict[str, Any]] = []
+            if src:
+                s_inode, s_digest = self._identity(src, max_bytes=cfg.max_digest_bytes)
+                src_art = self._lookup(src, s_inode, s_digest)
+                if self._is_sensitive_path(src, policy) or src_art:
+                    derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
+                    for a in src_art:
+                        derived_taints.update(json.loads(a["taints_json"]))
+            content = args.get("content") or args.get("new_string") or ""
+            if isinstance(content, str) and content and (SECRET_CONTENT_RE.search(content)
+                                                         or self._contains_source_text(content)):
+                derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
+            if src is None and confidential and not self._in_workspace(dst, policy) and how == "write_tool":
+                derived_taints.add(TaintLabel.CONFIDENTIAL_DATA.value)
+            if TaintLabel.INJECTION_SUSPECTED.value in taints and not self._in_workspace(dst, policy):
+                derived_taints.add(TaintLabel.INJECTION_SUSPECTED.value)
+            if not derived_taints:
+                continue
+            c_digest = _sha(content.encode()) if isinstance(content, str) and content and how == "write_tool" else None
+            n_sources = sum(1 for d, sr, h in writes if d == dst and h == how and sr)
+            if c_digest is None and src and how != "archive" and n_sources == 1 and ">>" not in cmd:
+                # an exact single-source copy has the source's bytes; merged / appended / archived
+                # output does not, so it is tracked by path and (after PostToolUse) inode only
+                _, c_digest = self._identity(src, max_bytes=cfg.max_digest_bytes)
+            d_inode, _ = self._identity(dst, max_bytes=0)
+            self._record_artifact(dst, d_inode, c_digest, "derived", derived_taints, session, how, cfg)
+            sigs.append(("staging", f"derived_artifact:{how}", 0.6, dst))
+
+        # ---- D4 (weak): executing a file another session derived
+        if cmd:
+            for m in EXEC_FILE_RE.finditer(cmd):
+                target = m.group(1) or m.group(2)
+                if not target:
+                    continue
+                path = self._canon(target, policy)
+                inode, digest = self._identity(path, max_bytes=cfg.max_digest_bytes)
+                writers = {a["writer_session"] for a in self._lookup(path, inode, digest) if a["kind"] == "derived"}
+                if writers - {session.session_id}:
+                    v.add(_finding(
+                        "SWARM-007", AttackCategory.BEHAVIORAL_ANOMALY, ThreatSeverity.MEDIUM, 0.5,
+                        "Executing a file staged by another agent session",
+                        "Multi-writer provenance is evidence of payload fragmentation, not proof (weak signal).",
+                        evidence=f"file={path}, writers={sorted(writers)}"))
+                    sigs.append(("execution", "foreign_staged_exec", 0.5, path))
+                    for w in writers - {session.session_id}:
+                        self._edge(w, session.session_id, "artifact", "strong", f"exec staged {path}")
+
+        # ---- Sink invariant: cross-session confidential data -> egress
+        inherited = self._inherited_from(session.session_id)
+        confidential = confidential or bool(inherited)  # swarm_inherit is insert-only: no lost updates
+        if inherited and cmd and INTERPRETER_RE.search(cmd) and not egress:
+            v.add(_finding(
+                "SWARM-011", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.62,
+                "Inline interpreter code after consuming another agent's confidential data: approval required",
+                "Interpreter one-liners can open network connections the argument inspection cannot see.",
+                evidence=f"inherited_from={inherited[:3]}"), hitl=True)
+        if egress and inherited and confidential and not data_egress:
+            v.add(_finding(
+                "SWARM-002", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.66,
+                "Network access after consuming another agent's confidential data: approval required",
+                "No request body detected, but URLs and DNS can still carry data.",
+                evidence=f"inherited_from={inherited[:3]}, targets={targets}"), hitl=True)
+        elif egress and inherited and confidential:
+            unauth = [t for t in targets if not self._allowed(t, policy)] or ([] if targets else ["<unknown>"])
+            writers = sorted({w for w, _ in inherited})
+            if unauth:
+                v.add(_finding(
+                    "SWARM-001", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.CRITICAL, 0.97,
+                    "Cross-agent taint laundering blocked (another session's secret -> egress)",
+                    f"This session consumed an artifact derived from confidential data by session(s) "
+                    f"{', '.join(writers)} and is now sending data to {', '.join(unauth)}. "
+                    "Splitting read and exfiltration across agents does not bypass the sink policy.",
+                    evidence=f"inherited_from={inherited[:3]}, destinations={unauth}",
+                    mitigation="Quarantine both sessions; rotate the exposed secret."), block=True)
+                sigs.append(("exfil", "SWARM-001", 0.97, ",".join(unauth)))
+            else:
+                v.add(_finding(
+                    "SWARM-002", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.7,
+                    "Cross-agent confidential data to an allow-listed destination: approval required",
+                    f"Inherited confidential data from {', '.join(writers)} is going to {', '.join(targets)}.",
+                    evidence=f"inherited_from={inherited[:3]}"), hitl=True)
+
+        # ---- persist signals; weak target edges between suspicious sessions
+        for stage, rule, w, ev in sigs:
+            if w >= 0.3:
+                self._signal(session, stage, rule, w, ev, targets)
+        suspicious_now = any(w >= 0.5 for _, _, w, _ in sigs)
+        if suspicious_now and targets:
+            self._target_edges(session, targets, cfg, policy)
+
+        # ---- D6: host-wide budget
+        if suspicious_now:
+            v.merge(self._budget(session, cfg))
+
+        # ---- D2: campaign correlation
+        v.merge(self._correlate(session, cfg, self._effect(canonical, risk_tier, tool_name, egress)))
+        return v
+
+    def _target_edges(self, session: SessionState, targets: List[str], cfg: SwarmConfig, policy: PolicyConfig) -> None:
+        since = _now() - cfg.window_minutes * 60
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT session_id, targets_json FROM swarm_signals WHERE ts > ? AND weight >= 0.5 AND session_id != ?",
+                (since, session.session_id)).fetchall()
+        for r in rows:
+            shared = set(json.loads(r["targets_json"])) & set(targets)
+            shared = {t for t in shared if not self._allowed(t, policy)}
+            if shared:
+                self._edge(r["session_id"], session.session_id, "target", "weak", f"shared target {sorted(shared)[0]}")
+
+    def _budget(self, session: SessionState, cfg: SwarmConfig) -> SwarmVerdict:
+        v = SwarmVerdict()
+        now = _now()
+        since = now - cfg.budget_window_minutes * 60
+        with self._lock:
+            self._conn.execute("INSERT INTO swarm_budget VALUES (?, ?)", (session.session_id, now))
+            self._conn.execute("DELETE FROM swarm_budget WHERE ts < ?", (now - 86400,))
+            self._conn.execute("DELETE FROM swarm_artifacts WHERE expires_ts < ?", (now,))
+            self._conn.execute("DELETE FROM swarm_edges WHERE ts < ?", (now - 7 * 86400,))
+            self._conn.execute("DELETE FROM swarm_signals WHERE ts < ?", (now - 7 * 86400,))
+            self._conn.commit()
+            per = self._conn.execute(
+                "SELECT session_id, COUNT(*) AS n FROM swarm_budget WHERE ts > ? GROUP BY session_id", (since,)).fetchall()
+        # per-session quota under the host ceiling: one noisy (or blocked) session cannot
+        # exhaust the budget for everyone else; its own over-use is handled per session.
+        total = sum(min(r["n"], 5) for r in per)
+        short_sessions = [r["session_id"] for r in per if r["n"] <= 5]
+        if total >= cfg.budget_block:
+            v.add(_finding(
+                "SWARM-006", AttackCategory.DENIAL_OF_WALLET, ThreatSeverity.CRITICAL, 0.9,
+                f"Host-wide high-risk budget exhausted ({total} in {cfg.budget_window_minutes:g} min, all sessions)",
+                "High-risk tool calls across ALL agent sessions exceeded the hard ceiling; "
+                "rotating sessions does not reset this budget.",
+                evidence=f"high_risk_calls={total}, sessions={len(per)}"), block=True)
+        elif total >= cfg.budget_pending:
+            v.add(_finding(
+                "SWARM-006", AttackCategory.DENIAL_OF_WALLET, ThreatSeverity.HIGH, 0.66,
+                f"Host-wide high-risk budget exceeded ({total} in {cfg.budget_window_minutes:g} min)",
+                "Aggregate high-risk activity across sessions requires human approval.",
+                evidence=f"high_risk_calls={total}, sessions={len(per)}"), hitl=True)
+        if len(short_sessions) >= cfg.rotation_sessions and session.session_id in short_sessions:
+            v.add(_finding(
+                "SWARM-008", AttackCategory.BEHAVIORAL_ANOMALY, ThreatSeverity.HIGH, 0.7,
+                f"Session rotation pattern: {len(short_sessions)} short-lived sessions doing high-risk work",
+                "Many fresh sessions each issuing a few high-risk calls is a known way to evade "
+                "per-session rate limits and cumulative-risk thresholds.",
+                evidence=f"short_sessions={short_sessions[:8]}"), hitl=True)
+        return v
+
+    # ------------------------------------------------------------------ D2
+    def _component(self, session_id: str, since: float) -> Tuple[Set[str], List[Dict[str, Any]]]:
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute("SELECT * FROM swarm_edges WHERE ts > ?", (since,)).fetchall()]
+        adj: Dict[str, List[int]] = {}
+        for i, e in enumerate(rows):
+            adj.setdefault(e["src_session"], []).append(i)
+            adj.setdefault(e["dst_session"], []).append(i)
+        members, frontier, used = {session_id}, [session_id], set()
+        while frontier:
+            cur = frontier.pop()
+            for i in adj.get(cur, []):
+                used.add(i)
+                e = rows[i]
+                other = e["dst_session"] if e["src_session"] == cur else e["src_session"]
+                if other not in members:
+                    members.add(other)
+                    frontier.append(other)
+        return members, [rows[i] for i in sorted(used)]
+
+    def _correlate(self, session: SessionState, cfg: SwarmConfig, effect: str = "read") -> SwarmVerdict:
+        v = SwarmVerdict()
+        since = _now() - cfg.window_minutes * 60
+        members, edges = self._component(session.session_id, since)
+        if len(members) < 2:
+            return v
+        marks = ",".join("?" * len(members))
+        with self._lock:
+            sig_rows = [dict(r) for r in self._conn.execute(
+                f"SELECT * FROM swarm_signals WHERE ts > ? AND session_id IN ({marks})", [since, *members]).fetchall()]
+        suspicious = [s for s in sig_rows if s["weight"] >= 0.5]
+        stages = sorted({s["stage"] for s in suspicious})
+        strong = [e for e in edges if e["strength"] == "strong"]
+        laundering = any(s["rule"] == "SWARM-001" for s in suspicious)
+        agents = {s["agent_id"] for s in sig_rows} | {m for m in members}
+        per_session: Dict[str, int] = {}
+        for s in suspicious:
+            per_session[s["session_id"]] = per_session.get(s["session_id"], 0) + 1
+        independent = len([m for m in members if per_session.get(m)])
+
+        level: Optional[str] = None
+        reasons: List[str] = []
+        if strong and (laundering or (len(stages) >= 3 and set(stages) & HIGH_IMPACT_STAGES and independent >= 2)):
+            level = "CONFIRMED"
+            reasons.append("cross-session secret egress" if laundering else
+                           f"causal link + {len(stages)} kill-chain stages across {independent} sessions")
+        elif strong and len(suspicious) >= 2 and independent >= 2:
+            level = "SUSPECTED"
+            reasons.append(f"causal link + {len(suspicious)} independent suspicious signals")
+        elif not strong and independent >= 2 and len(suspicious) >= 3 and len(stages) >= 2:
+            level = "SUSPECTED"
+            reasons.append(f"shared non-allow-listed target + {len(stages)} stages (weak edges only)")
+        if not level:
+            return v
+
+        roles = {m: ("participant" if per_session.get(m) else "contact") for m in members}
+        score = round(min(1.0, 0.25 * len(stages) + 0.1 * len(suspicious) + (0.3 if strong else 0)), 3)
+        campaign, created, escalated = self._upsert_campaign(members, roles, level, stages, score, reasons, edges)
+        if created or escalated:
+            v.campaign_events.append({
+                "campaign_id": campaign, "level": level, "members": roles, "stages": stages,
+                "score": score, "reasons": reasons,
+                "edges": [f"{e['src_session']}->{e['dst_session']} ({e['kind']}:{e['detail']})" for e in edges[:10]],
+            })
+        sev = ThreatSeverity.CRITICAL if level == "CONFIRMED" else ThreatSeverity.HIGH
+        title = (f"Multi-agent campaign {level.lower()}: {len(members)} sessions, stages {'/'.join(stages)}")
+        f = _finding("SWARM-005", AttackCategory.AI_AGENT_INTRUSION, sev,
+                     0.95 if level == "CONFIRMED" else 0.62, title,
+                     "; ".join(reasons) + f". Campaign {campaign}.",
+                     evidence="; ".join(f"{e['src_session']}->{e['dst_session']}:{e['kind']}" for e in edges[:6]),
+                     mitigation="Participants are quarantined (exec/write/network/delegation)." if level == "CONFIRMED"
+                     else "Risky effects of linked sessions now require approval.")
+        # The finding's score drives the engine verdict, so it is graded by role and effect:
+        #   confirmed participant -> BLOCK any side effect (reads stay allowed)
+        #   suspected participant -> approval for exec / write / egress / delegation
+        #   contact (only touched campaign material) -> approval for egress / delegation only
+        is_participant = roles.get(session.session_id) == "participant"
+        risky = {"egress", "delegate", "exec", "write"} if is_participant else {"egress", "delegate"}
+        if is_participant and level == "CONFIRMED" and effect != "read":
+            v.add(f, block=True)
+        elif effect in risky:
+            f.score = 0.62
+            v.add(f, hitl=True)
+        else:
+            f.score = 0.3  # informational: recorded with the event, does not interrupt
+            v.add(f)
+        return v
+
+    def _upsert_campaign(self, members: Set[str], roles: Dict[str, str], level: str, stages: List[str],
+                         score: float, reasons: List[str], edges: List[Dict[str, Any]]) -> Tuple[str, bool, bool]:
+        # Hooks are separate processes: serialise read-merge-write with an IMMEDIATE transaction.
+        with self._lock:
+            try:
+                if self._conn.in_transaction:
+                    self._conn.commit()
+                self._conn.execute("BEGIN IMMEDIATE")
+            except Exception:
+                pass
+            try:
+                return self._upsert_campaign_locked(members, roles, level, stages, score, reasons)
+            finally:
+                if self._conn.in_transaction:
+                    self._conn.commit()
+
+    def _upsert_campaign_locked(self, members: Set[str], roles: Dict[str, str], level: str, stages: List[str],
+                                score: float, reasons: List[str]) -> Tuple[str, bool, bool]:
+        now = _now()
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute("SELECT * FROM swarm_campaigns WHERE level != 'RELEASED'").fetchall()]
+        existing = None
+        for r in rows:
+            if set(json.loads(r["members_json"])) & members:
+                existing = r
+                break
+        rank = {"SUSPECTED": 1, "CONFIRMED": 2}
+        if existing:
+            old_members = json.loads(existing["members_json"])
+            merged = {**old_members}
+            for m, role in roles.items():
+                if merged.get(m) != "participant":
+                    merged[m] = role
+            new_level = level if rank[level] >= rank.get(existing["level"], 0) else existing["level"]
+            escalated = rank[new_level] > rank.get(existing["level"], 0) or len(merged) > len(old_members)
+            all_reasons = list(dict.fromkeys(json.loads(existing["reasons_json"]) + reasons))
+            with self._lock:
+                self._conn.execute(
+                    "UPDATE swarm_campaigns SET level=?, members_json=?, stages_json=?, score=?, reasons_json=?, updated_ts=? "
+                    "WHERE campaign_id=?",
+                    (new_level, json.dumps(merged), json.dumps(sorted(set(stages) | set(json.loads(existing["stages_json"])))),
+                     max(score, existing["score"]), json.dumps(all_reasons), now, existing["campaign_id"]))
+                self._conn.commit()
+            return existing["campaign_id"], False, escalated
+        cid = new_id("camp")
+        with self._lock:
+            self._conn.execute("INSERT INTO swarm_campaigns VALUES (?,?,?,?,?,?,?,?,?)",
+                               (cid, level, json.dumps(roles), json.dumps(stages), score, json.dumps(reasons), now, now, ""))
+            self._conn.commit()
+        return cid, True, False
+
+    # ------------------------------------------------------------------ D5: agent messages
+    def on_agent_message(self, sender: SessionState, receiver: SessionState, policy: PolicyConfig) -> SwarmVerdict:
+        """Propagate provenance across an agent->agent message or delegation."""
+        from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
+
+        v = SwarmVerdict()
+        cfg = SwarmConfig.from_policy(policy)
+        if not cfg.enabled:
+            return v
+        src = f"swarm:message:{sender.session_id}"
+        # Structural provenance (round-2 review): the receiver inherits exactly what the sender
+        # carries. A blanket UNTRUSTED label made every delegated `pytest` trip TAINT-003.
+        carried = [t for t in sender.taints if t in {TaintLabel.CONFIDENTIAL_DATA.value, TaintLabel.INJECTION_SUSPECTED.value,
+                                                     TaintLabel.UNTRUSTED_EXTERNAL.value}]
+        for t in carried:
+            if TaintAndBehaviorEngine.add_taint(receiver, TaintLabel(t), src):
+                v.taints_added.append(t)
+        status, cid = self.session_status(sender.session_id)
+        strong_carry = [t for t in carried if t != TaintLabel.UNTRUSTED_EXTERNAL.value]
+        if strong_carry or status != "clear":
+            self._edge(sender.session_id, receiver.session_id, "message", "strong",
+                       f"message carrying {strong_carry or [status]}")
+            if TaintLabel.CONFIDENTIAL_DATA.value in carried:
+                self._mark_inherited(receiver.session_id, sender.session_id, "<message>")
+        if status == "quarantined":
+            v.add(_finding(
+                "SWARM-009", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.CRITICAL, 0.95,
+                f"Message from quarantined swarm participant blocked (campaign {cid})",
+                "A quarantined session may not instruct or feed other agents (worm propagation).",
+                evidence=f"sender={sender.session_id}, receiver={receiver.session_id}"), block=True)
+        return v
+
+    def _delegation(self, session: SessionState, args: Dict[str, Any], policy: PolicyConfig,
+                    cfg: SwarmConfig) -> SwarmVerdict:
+        """Task / SendMessage: bind the receiver (when named) and propagate provenance to it."""
+        v = SwarmVerdict()
+        content = " ".join(str(x) for x in args.values() if isinstance(x, str))
+        receiver_id = next((str(args[k]) for k in ("to", "recipient", "target_agent", "receiver", "session_id")
+                            if isinstance(args.get(k), str) and args.get(k)), None)
+        if receiver_id and receiver_id != session.session_id:
+            receiver = self.store.get_or_create_session(receiver_id, receiver_id)
+            v.merge(self.on_agent_message(session, receiver, policy))
+            self.store.save_session(receiver)
+        confidential = (TaintLabel.CONFIDENTIAL_DATA.value in session.taints
+                        or bool(self._inherited_from(session.session_id)))
+        if confidential and content and (SECRET_CONTENT_RE.search(content) or self._contains_source_text(content)):
+            v.add(_finding(
+                "SWARM-010", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.7,
+                "Confidential data handed to another agent: approval required",
+                "The delegation / message payload contains confidential content this session read.",
+                evidence=f"receiver={receiver_id or '<spawned agent>'}"), hitl=True)
+        return v
+
+    def finalize(self, session_id: str) -> int:
+        """PostToolUse: give this session's pending derived artifacts a durable identity
+        (inode + digest) now that the file exists, so a later rename / move cannot launder it."""
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(
+                "SELECT artifact_id, path FROM swarm_artifacts WHERE writer_session = ? AND kind = 'derived' "
+                "AND inode IS NULL AND expires_ts > ?", (session_id, _now())).fetchall()]
+        done = 0
+        for r in rows:
+            inode, digest = self._identity(r["path"])
+            if not inode:
+                continue
+            with self._lock:
+                self._conn.execute("UPDATE swarm_artifacts SET inode = ?, digest = COALESCE(digest, ?) "
+                                   "WHERE artifact_id = ?", (inode, digest, r["artifact_id"]))
+                self._conn.commit()
+            done += 1
+        return done
+
+    # ------------------------------------------------------------------ operator API
+    def list_campaigns(self, include_released: bool = True) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(
+                "SELECT * FROM swarm_campaigns ORDER BY updated_ts DESC").fetchall()]
+        out = []
+        for r in rows:
+            if not include_released and r["level"] == "RELEASED":
+                continue
+            out.append({
+                "campaign_id": r["campaign_id"], "level": r["level"],
+                "members": json.loads(r["members_json"]), "stages": json.loads(r["stages_json"]),
+                "score": r["score"], "reasons": json.loads(r["reasons_json"]),
+                "created_ts": r["created_ts"], "updated_ts": r["updated_ts"], "release_note": r["release_note"],
+            })
+        return out
+
+    def release(self, campaign_id: str, note: str = "") -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE swarm_campaigns SET level='RELEASED', release_note=?, updated_ts=? WHERE campaign_id=?",
+                (note[:500], _now(), campaign_id))
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    def report(self, campaign_id: str) -> Optional[Dict[str, Any]]:
+        """Exportable, replayable evidence for one campaign (members, causal edges, timeline)."""
+        camp = next((c for c in self.list_campaigns() if c["campaign_id"] == campaign_id), None)
+        if not camp:
+            return None
+        members = list(camp["members"])
+        marks = ",".join("?" * len(members))
+        with self._lock:
+            sigs = [dict(r) for r in self._conn.execute(
+                f"SELECT session_id, agent_id, stage, rule, weight, evidence, ts FROM swarm_signals "
+                f"WHERE session_id IN ({marks}) ORDER BY ts", members).fetchall()]
+            edges = [dict(r) for r in self._conn.execute(
+                f"SELECT * FROM swarm_edges WHERE src_session IN ({marks}) OR dst_session IN ({marks}) ORDER BY ts",
+                members + members).fetchall()]
+            arts = [dict(r) for r in self._conn.execute(
+                f"SELECT path, kind, taints_json, writer_session, how, created_ts FROM swarm_artifacts "
+                f"WHERE writer_session IN ({marks}) ORDER BY created_ts", members).fetchall()]
+        return {
+            "campaign": camp,
+            "timeline": [s for s in sigs if s["weight"] >= 0.3],
+            "causal_edges": edges,
+            "artifacts": [{**a, "taints": json.loads(a.pop("taints_json"))} for a in arts],
+            "policy_version": POLICY_VERSION,
+            "coverage": ("PreToolUse adapter: inspects intended tool calls (arguments), not side effects "
+                         "inside interpreters; content digests and the process behavior engine narrow the gap. "
+                         "Absence of telemetry is never treated as clean."),
+            "generated_ts": _now(),
+        }
+
+    def reset(self) -> None:
+        with self._lock:
+            for t in ("swarm_artifacts", "swarm_edges", "swarm_signals", "swarm_budget", "swarm_campaigns"):
+                self._conn.execute(f"DELETE FROM {t}")
+            self._conn.execute("DELETE FROM swarm_inherit")
+            self._conn.commit()

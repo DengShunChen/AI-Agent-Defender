@@ -305,6 +305,8 @@ class PolicyConfig(BaseModel):
     network_zones: Dict[str, List[str]] = Field(default_factory=dict)
     restricted_tunnel_ports: List[int] = Field(default_factory=list)
     custom_rules: List[CustomRule] = Field(default_factory=list)
+    # SwarmGuard (multi-agent) settings, see aegis.swarm.SwarmConfig
+    swarm: Dict[str, Any] = Field(default_factory=dict)
 
     @property
     def current_profile(self) -> ProfileConfig:

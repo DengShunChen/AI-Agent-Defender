@@ -429,3 +429,46 @@ export interface ResponseStatus {
   actions: ResponseAction[];
   recovered: ResponseAction[];
 }
+
+// ---------------------------------------------------------------- SwarmGuard (multi-agent)
+export interface SwarmCampaign {
+  campaign_id: string;
+  level: 'SUSPECTED' | 'CONFIRMED' | 'RELEASED';
+  members: Record<string, 'participant' | 'contact'>;
+  stages: string[];
+  score: number;
+  reasons: string[];
+  created_ts: number;
+  updated_ts: number;
+  release_note: string;
+}
+
+export interface SwarmStatus {
+  enabled: boolean;
+  policy_version: string;
+  config: Record<string, unknown>;
+  campaigns: SwarmCampaign[];
+}
+
+export interface SwarmSimAttack {
+  id: string;
+  title: string;
+  expect: string;
+  met: boolean;
+  verdict: string;
+  swarm_rules: string[];
+  without_swarmguard: { met: boolean; verdict: string };
+}
+
+export interface SwarmSimulation {
+  attacks: SwarmSimAttack[];
+  metrics: {
+    attack_scenarios: number;
+    met_with_swarmguard: number;
+    met_without_swarmguard: number;
+    benign_calls: number;
+    benign_swarm_interruptions: number;
+    false_campaigns: number;
+    p95_inspect_ms: number;
+  };
+}

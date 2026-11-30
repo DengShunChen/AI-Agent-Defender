@@ -34,6 +34,7 @@ from aegis.models import (
 from aegis.paths import default_db_path
 from aegis.policies.manager import PolicyManager
 from aegis.storage.database import AegisStore, EventBus
+from aegis.swarm import SwarmGuard, SwarmVerdict
 
 
 class AegisEngine:
@@ -54,6 +55,7 @@ class AegisEngine:
         self.taint_engine = TaintAndBehaviorEngine()
         self.mcp_guard = MCPGuard()
         self.dlp_guard = DLPGuard()
+        self.swarm = SwarmGuard(self.store)
 
     def apply_blue_indicators(self) -> None:
         """Load blue-team containment & honeytoken rules persisted by any AegisAgent process.
@@ -255,6 +257,12 @@ class AegisEngine:
                 redact=False,
             )
 
+        # Layer 6 (phase 1): SwarmGuard inherits taint from artifacts other agent sessions
+        # derived from confidential data, and enforces campaign quarantine, BEFORE the taint
+        # engine runs, so the per-session rules fire on laundered data in the same call.
+        sw_pre = self.swarm.before(session, req.tool_name, canonical_tool, tool_rule, req.arguments, policy)
+        deleg_findings = self._inspect_delegation(req, session, policy)
+
         # Layer 3: Stateful Information Flow / Taint Tracking & Behavioral Guard
         taint_score, taint_findings, taints_added, force_block = self.taint_engine.evaluate_tool_flow(
             session=session,
@@ -266,8 +274,23 @@ class AegisEngine:
             policy=policy,
         )
 
-        all_findings = fw_findings + dlp_findings + taint_findings
-        risk_score = round(max([fw_score, dlp_score, taint_score, 0.0]), 4)
+        all_findings = fw_findings + dlp_findings + taint_findings + deleg_findings
+        risk_score = round(max([fw_score, dlp_score, taint_score] + [f.score for f in deleg_findings] + [0.0]), 4)
+
+        # Layer 6 (phase 2): cross-agent provenance, kill-chain signals, host budget, campaigns
+        sw = SwarmVerdict()
+        sw.merge(sw_pre)
+        sw.merge(self.swarm.after(session, req.tool_name, canonical_tool, tool_rule, req.arguments, policy,
+                                  all_findings, risk_score, accessed_sensitive, taints_added))
+        all_findings = all_findings + sw.findings
+        risk_score = round(max(risk_score, sw.score), 4)
+        force_block = force_block or sw.force_block
+        requires_hitl = requires_hitl or sw.requires_hitl
+        taints_added = taints_added + [t for t in sw.taints_added if t not in taints_added]
+        if any(f.score >= profile.indirect_block_threshold for f in deleg_findings):
+            force_block = True  # injected instructions being handed to another agent (worm)
+        for ev in sw.campaign_events:
+            self._emit_campaign(req, ev)
 
         approval_id: Optional[str] = None
         reason = "Tool call passed security policy."
@@ -356,6 +379,75 @@ class AegisEngine:
             )
         )
         return result
+
+    def _inspect_delegation(self, req: ToolCallRequest, session: Any, policy: Any) -> List[DetectionFinding]:
+        """Agent-to-agent delegation (Task / SendMessage ...): the prompt handed to another agent
+        is scanned like untrusted context, so an injected agent cannot recruit a clean one."""
+        from aegis.swarm import SwarmConfig
+
+        if not self.swarm.is_delegation(req.tool_name) or not SwarmConfig.from_policy(policy).enabled:
+            return []
+        text = " ".join(str(v) for v in req.arguments.values() if isinstance(v, str))
+        if not text.strip():
+            return []
+        score, findings, _, _ = self.prompt_guard.inspect(content=text, source="tool_output", policy=policy)
+        return [f for f in findings if f.score >= 0.4]
+
+    def _emit_campaign(self, req: ToolCallRequest, ev: Dict[str, Any]) -> None:
+        level = ev["level"]
+        self._emit_event(
+            SecurityEventRecord(
+                event_id=new_id("evt"),
+                session_id=req.session_id,
+                agent_id=req.agent_id,
+                event_type="swarm_campaign",
+                verdict=Verdict.BLOCK if level == "CONFIRMED" else Verdict.WARN,
+                risk_score=ev["score"],
+                primary_category="ai_agent_intrusion",
+                summary=f"[SwarmGuard] Multi-agent campaign {level}: {len(ev['members'])} sessions, "
+                        f"stages {'/'.join(ev['stages'])} ({ev['campaign_id']})",
+                payload=ev,
+                findings=[],
+                latency_ms=0.0,
+            )
+        )
+
+    def inspect_agent_message(self, sender_session_id: str, receiver_session_id: str, content: str,
+                              sender_agent: str = "agent", receiver_agent: str = "agent") -> Dict[str, Any]:
+        """Layer 6 / D5: a message relayed from one agent to another.
+
+        The receiver is tainted UNTRUSTED, inherits the sender's confidential / injection taint,
+        and the content is scanned for injection. A quarantined sender is refused outright.
+        """
+        policy = self.policy_manager.config
+        sender = self.store.get_or_create_session(sender_session_id, sender_agent)
+        receiver = self.store.get_or_create_session(receiver_session_id, receiver_agent)
+        sw = self.swarm.on_agent_message(sender, receiver, policy)
+        score, findings, _, _ = self.prompt_guard.inspect(content=content, source="tool_output", policy=policy)
+        injected = score >= policy.current_profile.indirect_block_threshold
+        if injected:
+            self.taint_engine.add_taint(receiver, TaintLabel.INJECTION_SUSPECTED, f"swarm:message:{sender_session_id}")
+        self.store.save_session(receiver)
+        all_findings = findings + sw.findings
+        verdict = Verdict.BLOCK if (sw.force_block or injected) else (Verdict.WARN if findings else Verdict.ALLOW)
+        event_id = new_id("evt")
+        self._emit_event(
+            SecurityEventRecord(
+                event_id=event_id,
+                session_id=receiver_session_id,
+                agent_id=receiver_agent,
+                event_type="agent_message",
+                verdict=verdict,
+                risk_score=round(max(score, sw.score), 4),
+                primary_category=self._primary_category(all_findings),
+                summary=f"[agent message] {sender_session_id} -> {receiver_session_id}: {verdict.value}",
+                payload={"sender": sender_session_id, "receiver": receiver_session_id,
+                         "taints_added": sw.taints_added, "preview": content[:200]},
+                findings=all_findings,
+            )
+        )
+        return {"event_id": event_id, "verdict": verdict.value, "risk_score": round(max(score, sw.score), 4),
+                "receiver_taints": list(receiver.taints), "findings": [f.model_dump(mode="json") for f in all_findings]}
 
     # ------------------------------------------------------------------
     # 3. Output DLP & Canary Inspection (Layer 5)

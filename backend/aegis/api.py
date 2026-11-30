@@ -81,6 +81,18 @@ class ResponseModeRequest(BaseModel):
     mode: str
 
 
+class SwarmReleaseRequest(BaseModel):
+    note: str = ""
+
+
+class AgentMessageRequest(BaseModel):
+    sender_session_id: str
+    receiver_session_id: str
+    content: str
+    sender_agent: str = "agent"
+    receiver_agent: str = "agent"
+
+
 class BlockIpRequest(BaseModel):
     ip: str
     ttl_seconds: int = 3600
@@ -378,7 +390,7 @@ def create_app(
                 "hooks": {
                     "PreToolUse": [
                         {
-                            "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|WebFetch",
+                            "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|WebFetch|Task|Agent|SendMessage",
                             "hooks": [
                                 {
                                     "type": "command",
@@ -386,7 +398,14 @@ def create_app(
                                 }
                             ],
                         }
-                    ]
+                    ],
+                    # SwarmGuard: gives files created by a tool call a durable identity (never blocks)
+                    "PostToolUse": [
+                        {
+                            "matcher": "Bash|Write|Edit|MultiEdit",
+                            "hooks": [{"type": "command", "command": f"{aegis_bin} hook-post"}],
+                        }
+                    ],
                 }
             },
             "mcp_proxy_example": f"{aegis_bin}-mcp-proxy --server-name my-mcp -- python your_mcp_server.py",
@@ -508,6 +527,31 @@ def create_app(
             return response.block_ip(req.ip, req.ttl_seconds, req.reason)
         except ContainmentRefused as exc:
             raise _refused(exc)
+
+    # --- SwarmGuard (multi-agent campaigns) ---
+    @app.get("/api/swarm")
+    def swarm_status() -> Dict[str, Any]:
+        from aegis.swarm import POLICY_VERSION, SwarmConfig
+
+        cfg = SwarmConfig.from_policy(engine.policy_manager.config)
+        return {"enabled": cfg.enabled, "policy_version": POLICY_VERSION, "config": cfg.__dict__,
+                "campaigns": engine.swarm.list_campaigns()}
+
+    @app.get("/api/swarm/campaigns/{campaign_id}/report")
+    def swarm_report(campaign_id: str) -> Dict[str, Any]:
+        rep = engine.swarm.report(campaign_id)
+        if not rep:
+            raise HTTPException(status_code=404, detail="unknown campaign")
+        return rep
+
+    @app.post("/api/swarm/campaigns/{campaign_id}/release")
+    def swarm_release(campaign_id: str, req: SwarmReleaseRequest) -> Dict[str, Any]:
+        return {"campaign_id": campaign_id, "released": engine.swarm.release(campaign_id, req.note)}
+
+    @app.post("/api/swarm/agent-message")
+    def inspect_agent_message(req: AgentMessageRequest) -> Dict[str, Any]:
+        return engine.inspect_agent_message(req.sender_session_id, req.receiver_session_id, req.content,
+                                            req.sender_agent, req.receiver_agent)
 
     # --- Live WebSocket Stream for SOC Dashboard ---
     @app.websocket("/ws/events")

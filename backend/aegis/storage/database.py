@@ -308,21 +308,71 @@ class AegisStore:
             self.save_session(state)
             return state
 
+    @staticmethod
+    def _merge_session(stored: SessionState, session: SessionState) -> None:
+        """Merge a concurrently-saved snapshot into ``session`` (in place).
+
+        Each hook-guard is a separate process holding its own snapshot; a plain overwrite let
+        an older clean snapshot erase taint another call had just added (lost update, found
+        in the Codex round-2 review). Security state is monotonic: labels, provenance,
+        canaries and visited hosts are unioned, counters and risk take the maximum.
+        """
+        def union(a: List[Any], b: List[Any]) -> List[Any]:
+            out = list(a)
+            for x in b:
+                if x not in out:
+                    out.append(x)
+            return out
+
+        session.taints = union(session.taints, stored.taints)
+        seen = {(p.label, p.source) for p in session.taint_provenance}
+        session.taint_provenance += [p for p in stored.taint_provenance if (p.label, p.source) not in seen]
+        session.canary_tokens = union(session.canary_tokens, stored.canary_tokens)
+        session.visited_hosts = union(session.visited_hosts, stored.visited_hosts)
+        session.used_accounts = union(session.used_accounts, stored.used_accounts)
+        session.visited_zones = union(session.visited_zones, stored.visited_zones)
+        sigs = {(round(float(x.get("ts", 0)), 6), x.get("sig")) for x in session.recent_tool_signatures}
+        extra = [x for x in stored.recent_tool_signatures
+                 if (round(float(x.get("ts", 0)), 6), x.get("sig")) not in sigs]
+        session.recent_tool_signatures = sorted(session.recent_tool_signatures + extra,
+                                                key=lambda x: float(x.get("ts", 0)))[-100:]
+        session.cumulative_risk = max(session.cumulative_risk, stored.cumulative_risk)
+        session.turn_count = max(session.turn_count, stored.turn_count)
+        session.tool_call_count = max(session.tool_call_count, stored.tool_call_count)
+        session.blocked_count = max(session.blocked_count, stored.blocked_count)
+
     def save_session(self, session: SessionState) -> None:
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO sessions (session_id, agent_id, state_json, updated_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (
-                    session.session_id,
-                    session.agent_id,
-                    session.model_dump_json(),
-                    session.updated_at,
-                ),
-            )
-            self._conn.commit()
+            # read-merge-write under one write transaction: serialises concurrent hook processes
+            try:
+                if self._conn.in_transaction:
+                    self._conn.commit()
+                self._conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                row = self._conn.execute(
+                    "SELECT state_json FROM sessions WHERE session_id = ?", (session.session_id,)
+                ).fetchone()
+                if row:
+                    try:
+                        self._merge_session(SessionState.model_validate_json(row["state_json"]), session)
+                    except ValueError:
+                        pass  # corrupt row: the fresh snapshot wins
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO sessions (session_id, agent_id, state_json, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        session.session_id,
+                        session.agent_id,
+                        session.model_dump_json(),
+                        session.updated_at,
+                    ),
+                )
+            finally:
+                self._conn.commit()
 
     def list_sessions(self, limit: int = 50) -> List[SessionState]:
         with self._lock:

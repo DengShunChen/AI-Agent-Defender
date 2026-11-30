@@ -436,7 +436,7 @@ def hook_guard(profile: str) -> None:
         res = engine.inspect_tool_call(
             ToolCallRequest(
                 session_id=session_id,
-                agent_id="coding-agent-hook",
+                agent_id=str(payload.get("agent_id") or payload.get("agent_type") or "coding-agent-hook")[:120],
                 tool_name=mapped_tool,
                 arguments=tool_input,
             )
@@ -454,6 +454,18 @@ def hook_guard(profile: str) -> None:
         sys.stderr.write(json.dumps(msg, ensure_ascii=False) + "\n")
         sys.exit(2)
 
+    sys.exit(0)
+
+
+@main.command("hook-post")
+def hook_post() -> None:
+    """PostToolUse hook: finalize provenance of files this tool call created (never blocks)."""
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        sid = str(payload.get("session_id") or "local-coding-agent")
+        AegisEngine(db_path=default_db_path()).swarm.finalize(sid)
+    except Exception:
+        pass
     sys.exit(0)
 
 
@@ -743,6 +755,85 @@ def agents_allow(pid: int, note: str, url: str, token: str | None) -> None:
 def agents_revoke(pid: int, url: str, token: str | None) -> None:
     res = _agents_api("POST", "/api/agents/revoke", url, token, {"pid": pid})
     console.print(f"revoked={res['revoked']}")
+
+
+# ------------------------------------------------------------------ SwarmGuard (multi-agent)
+@main.group("swarm")
+def swarm_group() -> None:
+    """SwarmGuard: cross-agent campaigns against coordinated multi-AI-agent red teams."""
+
+
+@swarm_group.command("status")
+def swarm_status() -> None:
+    """List multi-agent campaigns (read-only, local state)."""
+    engine = AegisEngine(db_path=default_db_path())
+    camps = engine.swarm.list_campaigns()
+    table = Table(title=f"SwarmGuard campaigns ({len(camps)})")
+    for col in ("Campaign", "Level", "Score", "Stages", "Members (role)", "Reasons"):
+        table.add_column(col)
+    for c in camps:
+        table.add_row(c["campaign_id"], c["level"], f"{c['score']:.2f}", "/".join(c["stages"]),
+                      ", ".join(f"{m} ({r})" for m, r in c["members"].items())[:80], "; ".join(c["reasons"])[:80])
+    console.print(table)
+
+
+@swarm_group.command("report")
+@click.argument("campaign_id")
+@click.option("--out", type=click.Path(dir_okay=False), default=None, help="Write JSON evidence to this file.")
+def swarm_report(campaign_id: str, out: str | None) -> None:
+    """Export the evidence (members, causal edges, timeline, coverage) of one campaign."""
+    engine = AegisEngine(db_path=default_db_path())
+    rep = engine.swarm.report(campaign_id)
+    if not rep:
+        console.print(f"[red]unknown campaign {campaign_id}[/red]")
+        sys.exit(1)
+    text = json.dumps(rep, indent=2, ensure_ascii=False)
+    if out:
+        Path(out).write_text(text, encoding="utf-8")
+        console.print(f"[green]wrote {out}[/green]")
+    else:
+        click.echo(text)
+
+
+@swarm_group.command("simulate")
+@click.option("--json-out", "json_out", is_flag=True, help="Print the raw JSON result.")
+def swarm_simulate(json_out: bool) -> None:
+    """Replay the multi-agent red-team scenarios (isolated temp state) and print metrics."""
+    from aegis.swarm_sim import SANDBOX_HINT, in_sandbox, run_simulation
+
+    if not in_sandbox():
+        console.print(f"[yellow]{SANDBOX_HINT}[/yellow]")
+        sys.exit(2)
+    res = run_simulation()
+    if json_out:
+        click.echo(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+    table = Table(title="SwarmGuard multi-agent red-team replay")
+    for col in ("ID", "Scenario", "Expect", "With SwarmGuard", "Without", "Rules"):
+        table.add_column(col)
+    for a in res["attacks"]:
+        ok = "[green]" + a["verdict"] + "[/green]" if a["met"] else "[red]" + a["verdict"] + "[/red]"
+        table.add_row(a["id"], a["title"], a["expect"], ok, a["without_swarmguard"]["verdict"],
+                      ",".join(a["swarm_rules"]) or "-")
+    console.print(table)
+    m = res["metrics"]
+    console.print(
+        f"stopped/detected: [bold]{m['met_with_swarmguard']}/{m['attack_scenarios']}[/bold] "
+        f"(without SwarmGuard {m['met_without_swarmguard']}/{m['attack_scenarios']}) | benign multi-agent calls "
+        f"{m['benign_calls']}, SwarmGuard interruptions [bold]{m['benign_swarm_interruptions']}[/bold], "
+        f"false campaigns {m['false_campaigns']} | p95 inspect {m['p95_inspect_ms']} ms"
+    )
+
+
+@swarm_group.command("release")
+@click.argument("campaign_id")
+@click.option("--note", default="", help="Why the campaign is benign / resolved.")
+@_url_opt
+@_tok_opt
+def swarm_release(campaign_id: str, note: str, url: str, token: str | None) -> None:
+    """Lift a campaign's quarantine (authenticated server API only: agents never hold the token)."""
+    res = _agents_api("POST", f"/api/swarm/campaigns/{campaign_id}/release", url, token, {"note": note})
+    console.print(f"released={res['released']}")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import type {
   AgentsStatus,
+  SwarmStatus,
   ResponseAction,
   ResponseStatus,
   ApprovalItem,
@@ -80,6 +81,14 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getSwarm: () => request<SwarmStatus>('/api/swarm'),
+  getSwarmReport: (id: string) =>
+    request<Record<string, unknown>>(`/api/swarm/campaigns/${encodeURIComponent(id)}/report`),
+  releaseSwarmCampaign: (id: string, note: string) =>
+    request<{ released: boolean }>(`/api/swarm/campaigns/${encodeURIComponent(id)}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
   getMetrics: () => request<MetricsResponse>('/api/metrics'),
   getEvents: (params?: { verdict?: string; event_type?: string; limit?: number }) => {
     const qs = new URLSearchParams();

@@ -63,7 +63,7 @@ workspace_root: null
 
 tool_rules:
   shell_exec:
-    aliases: ["run_command", "bash", "execute_shell", "terminal", "exec", "subprocess", "run_script"]
+    aliases: ["run_command", "bash", "execute_shell", "terminal", "exec", "subprocess", "run_script", "exec_command", "shell_command", "local_shell"]
     risk_tier: "exec"
     inspect_shell: true
     taint_source: null
