@@ -73,7 +73,12 @@ def serve(host: str, port: int, access_log: bool) -> None:
         except OSError as exc:
             console.print(f"[bold red]Cannot read AEGIS_ADMIN_TOKEN_FILE: {exc}[/bold red]")
             sys.exit(1)
-        if mode & 0o077:
+        if sys.platform == "win32":
+            # POSIX mode bits are meaningless on NTFS; access is governed by ACLs. Keep the
+            # file inside your user profile (private to your account by default).
+            console.print("[yellow]AEGIS_ADMIN_TOKEN_FILE permissions are not checked on Windows; "
+                          "keep it under your user profile.[/yellow]")
+        elif mode & 0o077:
             console.print(f"[bold red]Refusing AEGIS_ADMIN_TOKEN_FILE with permissions {oct(mode)}: "
                           f"run `chmod 600 {tf}`[/bold red]")
             sys.exit(1)
@@ -355,9 +360,10 @@ def _register_managed_agent(engine: AegisEngine) -> None:
     """
     try:
         from aegis.deception import _WRAPPER_BINARIES
-        from aegis.telemetry import _proc_api, process_start_time
+        from aegis.hostos import current as current_host
 
-        api = _proc_api()
+        host = current_host()
+        api = host.proc_api
         if not api:
             return
         pid, cmd = os.getppid(), ""
@@ -377,7 +383,7 @@ def _register_managed_agent(engine: AegisEngine) -> None:
             return
         if any(i["value"].startswith(f"{pid}:") for i in engine.store.list_indicators("managed_agent")):
             return
-        start = process_start_time(pid)
+        start = host.start_time(pid)
         if start:
             engine.store.add_indicator(
                 "managed_agent", f"{pid}:{start}", label=cmd[:200],
@@ -617,6 +623,9 @@ def honeypot_remove(target_dir: str | None, url: str, token: str | None) -> None
 @click.option("--max-mb", default=50, show_default=True, type=int, help="Rotate the output file at this size.")
 def collector_cmd(audit_log: str, output: str, reader_group: str | None, install_rule: bool, max_mb: int) -> None:
     """Linux privileged exec-event collector (run as root). See aegis/collector.py."""
+    if not sys.platform.startswith("linux"):
+        console.print("[bold red]The collector is Linux-only (auditd). macOS uses kqueue without a collector.[/bold red]")
+        sys.exit(1)
     import grp
     import signal as _signal
     import threading
@@ -655,6 +664,9 @@ def netguard_cmd(backend: str, socket_path: str | None, client_uid: int | None) 
     """Privileged network-block helper (run as root). See aegis/netguard.py for the security model."""
     from aegis.netguard import DEFAULT_SOCKET, DryRunBackend, NetguardServer, NftablesBackend, PeerPinner, PfBackend
 
+    if not hasattr(os, "geteuid"):
+        console.print("[bold red]netguard is not supported on this platform yet (POSIX only).[/bold red]")
+        sys.exit(1)
     if backend in {"pf", "nft"} and os.geteuid() != 0:
         console.print(f"[bold red]The {backend} backend must run as root (sudo).[/bold red]")
         sys.exit(1)

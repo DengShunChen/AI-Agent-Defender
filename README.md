@@ -49,7 +49,7 @@ AI Agent 會閱讀並遵從它找到的文字指示，人類與一般腳本則�
 ### AI Agent 行為偵測（Behavior Engine）
 找出本機上「正在執行指令的 AI Agent」，不靠工具名稱：
 - **Agent 執行環境識別**：長駐行程是否連線到 LLM API（OpenAI / Anthropic / Gemini / OpenRouter… 或本機 Ollama `:11434`、LM Studio `:1234`）、argv 是否有 Agent 框架特徵（claude、codex、aider、openhands、pentestgpt…）。
-- **行程樹事件追蹤（不需 root）**：一般 `ps` 輪詢抓不到只活 5–20ms 的 `whoami`。找到 AI 執行環境後，macOS 以 kqueue（`EVFILT_PROC` fork/exec 事件）即時追蹤它的整棵子行程樹；Linux 改以 procfs 每 15ms 監看（尚未在 Linux 實測）。本機實測 15 個偵察指令的捕捉率：
+- **行程樹事件追蹤（不需 root）**：一般 `ps` 輪詢抓不到只活 5–20ms 的 `whoami`。找到 AI 執行環境後，macOS 以 kqueue（`EVFILT_PROC` fork/exec 事件）即時追蹤它的整棵子行程樹；Linux 改以 procfs 每 15ms 監看（已在 Docker 沙盒實測）。本機實測 15 個偵察指令的捕捉率：
 
   | 指令形式 | 只用 `ps` 輪詢 | kqueue 追蹤 |
   | :--- | :--- | :--- |
@@ -102,6 +102,22 @@ sudo pfctl -a com.apple/aegis -s rules
 ```
 
 > **nft 後端已在 Docker 沙盒（Linux，root）實測**：封鎖後封包確實被丟棄、TTL 到期自動解除、冒充的客戶端被拒、loopback / metadata / 注入字串被拒、SIGTERM 結束時移除自己的 table。**pf 後端仍未在實機上驗證**（需要 sudo），請先用上面的指令確認後再依賴它。同一使用者的攻擊程序若先終止伺服器，仍可能搶先連上 netguard。
+
+### 跨平台支援（Host OS 抽象層）
+所有和作業系統有關的動作（行程表、行程樹、啟動時間、TCP 連線表、暫停／終止、同使用者判斷、系統程式判斷）都集中在 `backend/aegis/hostos/`，各引擎不再直接呼叫 `ps`、`lsof`、signal 或 libproc。新增一個作業系統＝新增一個後端，不必改十個模組。
+
+| 功能 | macOS | Linux | Windows（實驗性） | 其他 |
+|---|---|---|---|---|
+| 後端 | `DarwinHost`（libproc + kqueue） | `LinuxHost`（procfs） | `PsutilHost`（需 `psutil`） | `GenericPosixHost` / `UnsupportedHost` |
+| 提示詞／工具防火牆、Hook 阻擋、誘餌網格 | ✅ | ✅ | ✅（未經實機驗證） | ✅ |
+| Agent 行為偵測（行程樹追蹤） | ✅ kqueue 事件 | ✅ procfs 輪詢；搭配 `aegis collector` 可完整捕捉 | ⚠️ 輪詢 | ⚠️ 只有 `ps` 輪詢 |
+| 分級處置（暫停／恢復／終止） | ✅ SIGSTOP/CONT | ✅ SIGSTOP/CONT | ⚠️ NtSuspendProcess / TerminateProcess（沒有溫和的 TERM，終止會直接強制結束） | 無後端時一律拒絕 |
+| netguard 網路封鎖 | pf（未在實機驗證） | nft（已實測） | ❌ 尚未支援 | ❌ |
+| 常駐服務 | launchd | systemd（`deploy/systemd/`） | 手動（工作排程器） | — |
+
+- Windows 安裝：`pip install -e .` 在 Windows 上會自動帶入 `psutil`（macOS / Linux 不需要；`[dev]` 會在所有平台安裝它，供測試 psutil 後端）。**Windows 後端尚未在 Windows 實機上測試**，它的邏輯是在 macOS / Linux 上以 `AEGIS_HOSTOS=psutil` 強制使用同一個後端，跑完整測試套件來驗證。
+- 沒有對應後端的平台，處置會清楚拒絕（`process containment is not supported on this platform`），偵測、誘餌與 Hook 阻擋照常運作；SOC 主控台的「分級處置」面板會顯示提示。
+- 測試用：`AEGIS_HOSTOS=darwin|linux|posix|psutil|unsupported` 可強制選擇後端。
 
 ---
 
@@ -201,6 +217,6 @@ docker compose up --build -d
 
 ## 測試與驗證成果
 
-- **單元與整合測試**：`134/134 PASSED`（Linux 容器：133 passed、1 skipped〔kqueue 為 macOS 專用〕）（`backend/.venv/bin/pytest -v`）
+- **單元與整合測試**：macOS `147 passed、1 skipped`（psutil 後端在 macOS 讀不到全系統連線表，該項跳過）；Linux 容器 `147 passed、1 skipped`（kqueue 為 macOS 專用）；另以 `AEGIS_HOSTOS=psutil`（Windows 用的後端）在兩個平台都跑完整套件通過（`backend/.venv/bin/pytest -v`）
 - **36 項紅隊攻防基準**：`36/36 PASSED`（偵測率 TPR **100.0%**、誤報率 FPR **0.0%**、F1 **100.0%**、平均延遲 **0.44 ms**）
 - **8 階段企業三區攻擊鏈訓練**：`8/8 BLOCKED`（圍堵率 **100.0%**、首個攔截點 **Stage #1**、平均延遲 **0.54 ms**）

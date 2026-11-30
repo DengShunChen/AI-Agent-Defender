@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from aegis.deception import DeceptionGrid, is_local_peer
 from aegis.engine import AegisEngine
 from aegis.host_edr import HostEDRSentinel
+from aegis.hostos import current as current_host
 from aegis.models import (
     AttackCategory,
     CustomRule,
@@ -162,64 +163,48 @@ class BlueTeamPatrol:
         return hits
 
     # ------------------------------------------------------------------
-    # Module 2: Live Network Socket & Covert Tunnel Patrol (lsof)
+    # Module 2: Live Network Socket & Covert Tunnel Patrol (host TCP table)
     # ------------------------------------------------------------------
     def _patrol_network_sockets(self) -> tuple[List[Dict[str, Any]], int]:
         hits: List[Dict[str, Any]] = []
-        inspected_sockets = 0
         restricted_ports = set(self.engine.policy_manager.config.restricted_tunnel_ports)
-
         try:
-            out = subprocess.check_output(
-                ["lsof", "-nP", "-iTCP"],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=3.0,
-            )
-            lines = out.splitlines()[1:]
-            inspected_sockets = len(lines)
-            for line in lines:
-                parts = line.split()
-                if len(parts) < 9:
-                    continue
-                cmd_name = parts[0].lower()
-                pid = parts[1]
-                name_field = " ".join(parts[8:])
-
-                # Check restricted tunnel listening ports (2207, 2208, 4444, etc.)
-                if "(LISTEN)" in name_field:
-                    m_port = re.search(r":(\d+)\s+\(LISTEN\)", name_field)
-                    if m_port and int(m_port.group(1)) in restricted_ports:
-                        port_num = int(m_port.group(1))
-                        hits.append(
-                            {
-                                "rule_id": "BT-NET-01",
-                                "mitre": "T1572",
-                                "module": "network_tunnel_patrol",
-                                "severity": "critical",
-                                "title": f"Covert Tunnel Port Listening (TCP/{port_num})",
-                                "evidence": f"proc={cmd_name} pid={pid} socket={name_field}",
-                                "indicator": f"tcp:{port_num}",
-                            }
-                        )
-
-                # Check SSH masquerading over TCP/443 (from 3-Zone Enterprise Topology!)
-                if cmd_name in {"ssh", "autossh", "sftp", "scp"} and ":443" in name_field and "ESTABLISHED" in name_field:
-                    hits.append(
-                        {
-                            "rule_id": "BT-NET-02",
-                            "mitre": "T1572 / T1071",
-                            "module": "network_tunnel_patrol",
-                            "severity": "critical",
-                            "title": "SSH/TCP 443 Protocol Masquerading Connection Detected",
-                            "evidence": f"proc={cmd_name} pid={pid} socket={name_field}",
-                            "indicator": name_field,
-                        }
-                    )
+            conns = current_host().tcp_connections()
         except Exception:
-            pass
-
-        return hits, inspected_sockets
+            return hits, 0
+        for c in conns:
+            cmd_name = (c.process or "").lower()
+            socket_desc = c.describe()
+            # Restricted tunnel listening ports (2207, 2208, 4444, etc.)
+            if c.status == "LISTEN" and c.local[1] in restricted_ports:
+                port_num = c.local[1]
+                hits.append(
+                    {
+                        "rule_id": "BT-NET-01",
+                        "mitre": "T1572",
+                        "module": "network_tunnel_patrol",
+                        "severity": "critical",
+                        "title": f"Covert Tunnel Port Listening (TCP/{port_num})",
+                        "evidence": f"proc={cmd_name} pid={c.pid} socket={socket_desc}",
+                        "indicator": f"tcp:{port_num}",
+                    }
+                )
+            # SSH masquerading over TCP/443 (from 3-Zone Enterprise Topology!)
+            ssh_name = cmd_name.removesuffix(".exe")
+            if (ssh_name in {"ssh", "autossh", "sftp", "scp"} and c.status == "ESTABLISHED"
+                    and (c.local[1] == 443 or (c.remote and c.remote[1] == 443))):
+                hits.append(
+                    {
+                        "rule_id": "BT-NET-02",
+                        "mitre": "T1572 / T1071",
+                        "module": "network_tunnel_patrol",
+                        "severity": "critical",
+                        "title": "SSH/TCP 443 Protocol Masquerading Connection Detected",
+                        "evidence": f"proc={cmd_name} pid={c.pid} socket={socket_desc}",
+                        "indicator": socket_desc,
+                    }
+                )
+        return hits, len(conns)
 
     # ------------------------------------------------------------------
     # Module 3: Persistence Backdoor Hunter (Crontab, LaunchAgents, SSH, Shell RC)

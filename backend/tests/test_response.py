@@ -34,7 +34,8 @@ from aegis.netguard import (
 from aegis.response import ContainmentRefused, ResponseEngine
 from aegis.telemetry import _proc_api
 
-pytestmark = pytest.mark.skipif(_proc_api() is None, reason="needs libproc/procfs")
+pytestmark = pytest.mark.skipif(_proc_api() is None or sys.platform == "win32",
+                                reason="POSIX process trees + signals (Windows is covered by test_hostos)")
 API = _proc_api()
 
 
@@ -363,6 +364,7 @@ def test_response_api_admin_only_and_refusals():
     admin = TestClient(app, headers={"X-Aegis-Token": "t"})
     st = admin.get("/api/response").json()
     assert st["mode"] == "manual" and st["netguard"]["available"] is False
+    assert st["platform"]["containment"] is True and st["platform"]["platform"]
     assert admin.post("/api/response/suspend", json={"pid": 1}).status_code == 409
     assert admin.post("/api/response/suspend", json={"pid": os.getpid()}).status_code == 409  # the server itself
     assert admin.post("/api/response/mode", json={"mode": "chaos"}).status_code == 400

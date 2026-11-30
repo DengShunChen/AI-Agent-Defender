@@ -28,13 +28,13 @@ import re
 import secrets
 import socket
 import string
-import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from aegis.hostos import current as current_host
 from aegis.models import (
     AttackCategory,
     DetectionFinding,
@@ -113,51 +113,15 @@ def is_local_peer(peer_ip: str, local_ip: str = "") -> bool:
 
 
 def _process_ancestry(pid: int, depth: int = 6) -> List[Dict[str, Any]]:
-    chain: List[Dict[str, Any]] = []
-    cur = pid
-    for _ in range(depth):
-        if cur <= 1:
-            break
-        try:
-            out = subprocess.check_output(
-                ["ps", "-o", "ppid=,user=,command=", "-p", str(cur)],
-                stderr=subprocess.DEVNULL, text=True, timeout=1.5,
-            ).strip()
-        except (OSError, subprocess.SubprocessError):
-            break
-        if not out:
-            break
-        parts = out.split(None, 2)
-        if len(parts) < 3:
-            break
-        ppid, user, command = int(parts[0]), parts[1], parts[2]
-        chain.append({"pid": cur, "ppid": ppid, "user": user, "command": command[:200]})
-        cur = ppid
-    return chain
+    return current_host().ancestry(pid, depth)
 
 
 def attribute_local_peer(peer_ip: str, peer_port: int) -> Dict[str, Any]:
     """Map a loopback TCP peer to the client process (excluding our own PID)."""
-    me = os.getpid()
-    try:
-        out = subprocess.check_output(
-            ["lsof", "-nP", f"-iTCP@{peer_ip.removeprefix('::ffff:')}:{peer_port}", "-Fpc"],
-            stderr=subprocess.DEVNULL, text=True, timeout=2.0,
-        )
-    except (OSError, subprocess.SubprocessError):
+    found = current_host().peer_process(peer_ip, peer_port)
+    if not found:
         return {}
-    pid: Optional[int] = None
-    cmd = ""
-    for line in out.splitlines():
-        if line.startswith("p"):
-            cand = int(line[1:]) if line[1:].isdigit() else None
-            pid = cand if cand and cand != me else None
-            cmd = ""
-        elif line.startswith("c") and pid:
-            cmd = line[1:]
-            break
-    if not pid:
-        return {}
+    pid, cmd = found
     return {"pid": pid, "process": cmd, "ancestry": _process_ancestry(pid)}
 
 

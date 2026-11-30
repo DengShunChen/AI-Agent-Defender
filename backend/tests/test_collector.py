@@ -6,7 +6,10 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
+
+import pytest
 
 from aegis.collector import AuditExecParser, EventWriter, FileTailer, install_audit_rule
 from aegis.telemetry import CollectorFileSource
@@ -57,6 +60,7 @@ def test_failed_exec_and_non_exec_records_are_ignored():
     assert parse_all(lines) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="open files cannot be renamed on Windows")
 def test_tailer_starts_at_end_and_follows_rotation(tmp_path):
     log = tmp_path / "audit.log"
     log.write_text("old line\n")
@@ -72,6 +76,7 @@ def test_tailer_starts_at_end_and_follows_rotation(tmp_path):
     assert t.read_lines() == ["tail of old file\n", "first in new file\n"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="collector is Linux-only (POSIX modes/ownership)")
 def test_event_writer_permissions_and_rotation(tmp_path):
     out = tmp_path / "exec.ndjson"
     w = EventWriter(out, reader_gid=os.getgid(), max_bytes=300)

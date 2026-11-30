@@ -19,6 +19,10 @@ Backends: ``dry-run`` (records only; used by tests), ``nft`` (Linux nftables, ow
 the stock /etc/pf.conf ``anchor "com.apple/*"`` evaluates). The pf backend has NOT been
 exercised on a live system; verify it with the commands in the README before relying on it.
 
+Windows: not supported yet (no unix-socket peer-PID pinning; a named-pipe transport and a
+Windows Firewall backend would be needed). The server then reports netguard as unavailable
+and only AegisAgent-level blocking applies.
+
 Run (as root):  sudo aegis netguard --backend pf --client-uid $(id -u)
 """
 
@@ -223,13 +227,13 @@ def peer_pid(conn: socket.socket) -> Optional[int]:
 
 
 def _proc_uid_and_cmd(pid: int) -> tuple[Optional[int], str]:
-    try:
-        out = subprocess.check_output(["ps", "-o", "uid=,command=", "-p", str(pid)], text=True, timeout=2,
-                                      stderr=subprocess.DEVNULL).strip()
-        uid, _, cmd = out.partition(" ")
-        return int(uid), cmd.strip()
-    except (OSError, subprocess.SubprocessError, ValueError):
+    from aegis.hostos import current as current_host
+
+    api = current_host().proc_api
+    info = api.info(pid) if api else None
+    if not info or info.get("zombie") or info.get("uid") is None:
         return None, ""
+    return int(info["uid"]), api.command(pid)
 
 
 AEGIS_SERVE_RE = re.compile(r"(?:^|/)aegis\s+serve\b|aegis\.cli\s+serve\b")
@@ -378,6 +382,8 @@ class NetguardClient:
         self.socket_path = socket_path or os.environ.get("AEGIS_NETGUARD_SOCKET", DEFAULT_SOCKET)
 
     def _call(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        if not hasattr(socket, "AF_UNIX"):
+            return {"ok": False, "error": "netguard is not supported on this platform"}
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.settimeout(5)

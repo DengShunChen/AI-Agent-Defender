@@ -27,7 +27,6 @@ proc-connector backend could not be verified here.
 from __future__ import annotations
 
 import os
-import pwd
 import re
 import subprocess
 import time
@@ -60,8 +59,10 @@ def _decode(val: str) -> str:
 
 def _user_name(uid: int) -> str:
     try:
+        import pwd  # lazy: this module is imported (for FileTailer) on non-POSIX hosts too
+
         return pwd.getpwuid(uid).pw_name
-    except (KeyError, OverflowError):
+    except (ImportError, KeyError, OverflowError):
         return str(uid)
 
 

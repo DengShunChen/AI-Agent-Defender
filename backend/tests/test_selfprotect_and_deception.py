@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import socket
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -321,6 +322,7 @@ def test_serve_token_file_is_used_and_never_printed(monkeypatch, tmp_path):
     assert cap["access_log"] is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits are not checked on Windows")
 def test_serve_refuses_group_readable_token_file(monkeypatch, tmp_path):
     tf = tmp_path / "admin.token"
     tf.write_text("file-token-123\n")

@@ -12,15 +12,15 @@ from __future__ import annotations
 
 import hashlib
 import os
-import signal
+import getpass
 import socket
-import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from aegis.engine import AegisEngine
+from aegis.hostos import current as current_host
 from aegis.models import (
     AttackCategory,
     DetectionFinding,
@@ -137,31 +137,19 @@ class HostEDRSentinel:
         return self.get_status()
 
     def _list_host_processes(self) -> List[Dict[str, Any]]:
-        """Read-only snapshot of host processes via POSIX `ps`."""
+        """Read-only snapshot of host processes via the host backend (aegis.hostos)."""
         try:
-            out = subprocess.check_output(
-                ["ps", "-eo", "pid,ppid,user,command"],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=3.0,
-            )
+            rows = current_host().list_processes()
         except Exception:
             return []
 
         procs: List[Dict[str, Any]] = []
         my_pid = os.getpid()
         my_ppid = os.getppid()
-        for line in out.splitlines()[1:]:
-            parts = line.strip().split(None, 3)
-            if len(parts) < 4:
+        for row in rows:
+            pid, ppid, user, cmd = row.pid, row.ppid, row.user, row.command
+            if not cmd:
                 continue
-            try:
-                pid = int(parts[0])
-                ppid = int(parts[1])
-            except ValueError:
-                continue
-            user = parts[2]
-            cmd = parts[3]
             # Never inspect AegisAgent itself, pytest, or system PID 1
             if pid in {1, my_pid, my_ppid}:
                 continue
@@ -210,7 +198,7 @@ class HostEDRSentinel:
         # 1. Process Tree Inspection
         procs = self._list_host_processes()
         suspicious_procs: List[Dict[str, Any]] = []
-        current_user = os.environ.get("USER", "")
+        current_user = os.environ.get("USER") or getpass.getuser()
 
         for p in procs:
             findings = self.inspect_process_command(p["command"])
@@ -220,10 +208,12 @@ class HostEDRSentinel:
             terminated = False
             # In enforce mode, safely SIGTERM confirmed malicious user-owned processes
             # Never auto-kill OS system daemons or signed desktop apps under /Applications or /System
-            is_protected_app = p["command"].startswith(("/System/", "/Applications/", "/usr/libexec/"))
+            host = current_host()
+            is_protected_app = (p["command"].startswith(("/System/", "/Applications/", "/usr/libexec/"))
+                                or host.is_protected_binary(p["command"]) or host.is_gui_app(p["command"]))
             if self.mode == "enforce" and p["user"] == current_user and not is_protected_app:
                 try:
-                    os.kill(pid, signal.SIGTERM)
+                    host.terminate(pid)
                     terminated = True
                 except OSError:
                     terminated = False

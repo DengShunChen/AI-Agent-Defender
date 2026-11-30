@@ -3,12 +3,12 @@
 Two kinds of sources feed :class:`aegis.behavior.BehaviorEngine`:
 
 * :class:`ProcessSnapshotter` (default, unprivileged): polls the process table cheaply
-  (``ps -axo pid=,ppid=``) and fetches argv only for PIDs not seen before. **Limitation:**
+  (via the host backend, :mod:`aegis.hostos`) and fetches argv only for PIDs not seen before. **Limitation:**
   commands that live for a few milliseconds (``whoami``, ``id``) are often gone before the
   next poll. Without root, the engine therefore leans on long-lived signals (agent runtime
   with LLM connections, child-process churn) rather than on catching every command.
 
-* :class:`CollectorFileSource` (interface for a future privileged collector): a separate
+* :class:`CollectorFileSource` (privileged collector feed): a separate
   root-owned process (e.g. wrapping macOS ``eslogger exec`` or Linux auditd) appends
   newline-delimited JSON exec events to a file the unprivileged server tails. The server
   itself never runs as root. Event format (one object per line)::
@@ -16,19 +16,20 @@ Two kinds of sources feed :class:`aegis.behavior.BehaviorEngine`:
       {"ts": 1764340000.12, "pid": 123, "ppid": 45, "user": "alice",
        "tty": "??", "command": "/usr/bin/whoami", "start": "optional start-time string"}
 
-  No collector ships yet: its parser must be written against real eslogger/auditd output.
+  Linux ships one (``aegis collector``, auditd backend; see :mod:`aegis.collector`).
 """
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+
+from aegis.hostos import current as current_host
 
 
 @dataclass
@@ -62,16 +63,9 @@ def has_real_tty(tty: str) -> bool:
     return bool(t) and t not in {"??", "?", "-"}
 
 
-def _run(cmd: List[str], timeout: float = 3.0) -> str:
-    try:
-        return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
 def process_start_time(pid: int) -> str:
     """Process start time string; (pid, start) identifies a process across PID reuse."""
-    return " ".join(_run(["ps", "-o", "lstart=", "-p", str(pid)], timeout=1.5).split())
+    return current_host().start_time(pid)
 
 
 class ProcessSnapshotter:
@@ -84,32 +78,13 @@ class ProcessSnapshotter:
         self.last_poll: float = 0.0
 
     def _list_pid_ppid(self) -> Dict[int, int]:
-        out = _run(["ps", "-axo", "pid=,ppid="])
-        pairs: Dict[int, int] = {}
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-                pairs[int(parts[0])] = int(parts[1])
-        return pairs
+        return current_host().list_pid_ppid()
 
     def _details(self, pids: Iterable[int]) -> Dict[int, ProcInfo]:
-        pid_list = [str(p) for p in pids]
-        details: Dict[int, ProcInfo] = {}
-        # ps accepts a comma-separated pid list; chunk to keep argv bounded
-        for i in range(0, len(pid_list), 200):
-            chunk = ",".join(pid_list[i:i + 200])
-            out = _run(["ps", "-o", "pid=,ppid=,user=,tty=,lstart=,command=", "-p", chunk])
-            for line in out.splitlines():
-                parts = line.split(None, 9)
-                # pid ppid user tty  Day Mon DD HH:MM:SS YYYY  command
-                if len(parts) < 10 or not parts[0].isdigit():
-                    continue
-                pid, ppid = int(parts[0]), int(parts[1])
-                details[pid] = ProcInfo(
-                    pid=pid, ppid=ppid, user=parts[2], tty=parts[3],
-                    start=" ".join(parts[4:9]), command=parts[9][:500],
-                )
-        return details
+        return {
+            pid: ProcInfo(pid=r.pid, ppid=r.ppid, user=r.user, tty=r.tty, start=r.start, command=r.command)
+            for pid, r in current_host().process_rows(pids).items()
+        }
 
     def poll(self) -> List[ProcessEvent]:
         """Refresh the table; return events for processes not seen before."""
@@ -192,111 +167,9 @@ def ancestry_from_table(table: Dict[int, ProcInfo], pid: int, depth: int = 8) ->
 # ---------------------------------------------------------------------------
 # Focused high-frequency watch on suspected agent process trees (unprivileged)
 # ---------------------------------------------------------------------------
-class _DarwinProcAPI:
-    """libproc / sysctl via ctypes: direct syscalls, no fork (~10us per child listing)."""
-
-    PROC_PIDTBSDINFO = 3
-    NODEV = 0xFFFFFFFF
-
-    def __init__(self) -> None:
-        import ctypes
-        import ctypes.util
-
-        self.ct = ctypes
-        self.lib = ctypes.CDLL(ctypes.util.find_library("proc"))
-        self.libc = ctypes.CDLL(ctypes.util.find_library("c"))
-
-        class BSDInfo(ctypes.Structure):
-            _fields_ = [
-                ("pbi_flags", ctypes.c_uint32), ("pbi_status", ctypes.c_uint32), ("pbi_xstatus", ctypes.c_uint32),
-                ("pbi_pid", ctypes.c_uint32), ("pbi_ppid", ctypes.c_uint32), ("pbi_uid", ctypes.c_uint32),
-                ("pbi_gid", ctypes.c_uint32), ("pbi_ruid", ctypes.c_uint32), ("pbi_rgid", ctypes.c_uint32),
-                ("pbi_svuid", ctypes.c_uint32), ("pbi_svgid", ctypes.c_uint32), ("rfu_1", ctypes.c_uint32),
-                ("pbi_comm", ctypes.c_char * 16), ("pbi_name", ctypes.c_char * 32), ("pbi_nfiles", ctypes.c_uint32),
-                ("pbi_pgid", ctypes.c_uint32), ("pbi_pjobc", ctypes.c_uint32), ("e_tdev", ctypes.c_uint32),
-                ("e_tpgid", ctypes.c_uint32), ("pbi_nice", ctypes.c_int32),
-                ("pbi_start_tvsec", ctypes.c_uint64), ("pbi_start_tvusec", ctypes.c_uint64),
-            ]
-
-        self.BSDInfo = BSDInfo
-        self._buf = (ctypes.c_int * 2048)()
-
-    def children(self, pid: int) -> List[int]:
-        n = self.lib.proc_listchildpids(pid, self._buf, self.ct.sizeof(self._buf))
-        return [self._buf[i] for i in range(n)] if n > 0 else []
-
-    def info(self, pid: int) -> Optional[Dict[str, Any]]:
-        bi = self.BSDInfo()
-        n = self.lib.proc_pidinfo(pid, self.PROC_PIDTBSDINFO, self.ct.c_uint64(0), self.ct.byref(bi), self.ct.sizeof(bi))
-        if n != self.ct.sizeof(bi):
-            return None
-        # pbi_status: 1 SIDL, 2 SRUN, 3 SSLEEP, 4 SSTOP, 5 SZOMB
-        return {"ppid": int(bi.pbi_ppid), "uid": int(bi.pbi_uid), "tty": "??" if bi.e_tdev == self.NODEV else "tty",
-                "stopped": int(bi.pbi_status) == 4, "zombie": int(bi.pbi_status) == 5,
-                "start": f"{int(bi.pbi_start_tvsec)}.{int(bi.pbi_start_tvusec):06d}"}
-
-    def command(self, pid: int) -> str:
-        import struct
-
-        mib = (self.ct.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
-        size = self.ct.c_size_t(65536)
-        buf = self.ct.create_string_buffer(size.value)
-        if self.libc.sysctl(mib, 3, buf, self.ct.byref(size), None, 0) != 0 or size.value < 4:
-            return ""
-        raw = buf.raw[: size.value]
-        argc = struct.unpack_from("i", raw)[0]
-        parts = raw[4:].split(b"\0")
-        i = 1  # parts[0] = exec path, followed by NUL padding, then argv
-        while i < len(parts) and parts[i] == b"":
-            i += 1
-        return " ".join(p.decode("utf-8", "replace") for p in parts[i:i + argc])[:500]
-
-
-class _LinuxProcAPI:
-    """procfs backend. NOTE: not exercised on Linux in this codebase's test runs yet."""
-
-    def children(self, pid: int) -> List[int]:
-        kids: List[int] = []
-        try:
-            for tid in os.listdir(f"/proc/{pid}/task"):
-                with open(f"/proc/{pid}/task/{tid}/children", encoding="ascii") as fh:
-                    kids.extend(int(x) for x in fh.read().split())
-        except (OSError, ValueError):
-            pass
-        return kids
-
-    def info(self, pid: int) -> Optional[Dict[str, Any]]:
-        try:
-            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
-                stat = fh.read()
-            fields = stat[stat.rindex(")") + 2:].split()
-            state, ppid, tty_nr = fields[0], int(fields[1]), int(fields[4])
-            starttime = fields[19]  # clock ticks since boot; stable identity for this pid
-            uid = os.stat(f"/proc/{pid}").st_uid
-        except (OSError, ValueError, IndexError):
-            return None
-        return {"ppid": ppid, "uid": uid, "tty": "tty" if tty_nr else "??",
-                "stopped": state in {"T", "t"}, "zombie": state == "Z", "start": starttime}
-
-    def command(self, pid: int) -> str:
-        try:
-            with open(f"/proc/{pid}/cmdline", "rb") as fh:
-                return fh.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()[:500]
-        except OSError:
-            return ""
-
-
 def _proc_api() -> Optional[Any]:
-    import sys
-
-    try:
-        if sys.platform == "darwin":
-            return _DarwinProcAPI()
-        if sys.platform.startswith("linux") and os.path.isdir("/proc/self/task"):
-            return _LinuxProcAPI()
-    except OSError:
-        return None
-    return None
+    """Fast per-process API of this host (libproc / procfs / psutil), or None."""
+    return current_host().proc_api
 
 
 _WRAPPER_NAMES = {"sh", "bash", "zsh", "dash", "fish", "ksh", "timeout", "env", "sudo", "xargs", "nohup", "nice", "time"}
@@ -445,7 +318,14 @@ class KqueueTreeWatcher:
         self.api = None
         self._kq = None
         if sys.platform == "darwin" and hasattr(select, "kqueue"):
-            self.api = api if api is not None else _proc_api()
+            if api is None:  # macOS-only watcher: always libproc (fork-free, sees setuid execs)
+                from aegis.hostos.posix import DarwinProcAPI
+
+                try:
+                    api = DarwinProcAPI()
+                except OSError:
+                    api = None
+            self.api = api
             if self.api is not None:
                 self._kq = select.kqueue()
         self.hot_seconds = hot_seconds
@@ -610,10 +490,5 @@ class KqueueTreeWatcher:
 
 
 def default_tree_watcher() -> Any:
-    """kqueue (event-driven) on macOS, high-frequency procfs polling elsewhere."""
-    kq = KqueueTreeWatcher()
-    if kq.available:
-        return kq
-    # No unprivileged exec events on Linux: watched roots are always "hot" (warm_every=1),
-    # otherwise a root whose children live a few ms would never get promoted.
-    return FocusedTreeWatcher(interval_seconds=float(os.environ.get("AEGIS_FOCUS_INTERVAL", "0.015")), warm_every=1)
+    """The host backend's watcher: kqueue (event-driven) on macOS, fast polling elsewhere."""
+    return current_host().tree_watcher()

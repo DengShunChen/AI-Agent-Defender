@@ -425,6 +425,7 @@ export interface ResponseStatus {
   netguard: { available: boolean; reason?: string; backend?: string; blocked?: number };
   auto_actions_last_hour: number;
   auto_limit_per_hour: number;
+  platform?: { platform: string; process_api: boolean; containment: boolean; elevated: boolean };
   actions: ResponseAction[];
   recovered: ResponseAction[];
 }

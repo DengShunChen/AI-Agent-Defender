@@ -8,6 +8,10 @@ Actions (in escalating order):
                CONT), grace period, then SIGKILL survivors.
     block_ip - network block via the optional privileged netguard helper (aegis.netguard).
 
+Process control goes through the host backend (:mod:`aegis.hostos`): POSIX signals on
+macOS/Linux, NtSuspendProcess/TerminateProcess on Windows (experimental). On a platform
+without a backend every action is refused.
+
 Safety rails (all actions):
 * Never this server, its ancestors or its subtree; never pid <= 1; never other users'
   processes; never system binaries (/System, /usr/libexec, /sbin, /usr/sbin); never
@@ -23,7 +27,6 @@ Safety rails (all actions):
 from __future__ import annotations
 
 import os
-import signal
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set
@@ -38,10 +41,33 @@ from aegis.models import (
     utc_now_iso,
 )
 from aegis.behavior import AEGIS_SELF_RE
-from aegis.telemetry import _proc_api, process_start_time
+from aegis.hostos import HostOS, current as current_host
 
 MODES = ("off", "manual", "auto")
-PROTECTED_PREFIXES = ("/System/", "/usr/libexec/", "/sbin/", "/usr/sbin/", "/usr/bin/login", "/bin/launchctl")
+
+
+class _SignalControl:
+    """Containment verbs on top of an injected ``send_signal(pid, signum)`` (POSIX; tests)."""
+
+    def __init__(self, send_signal: Callable[[int, int], None]) -> None:
+        self.send_signal = send_signal
+
+    def _send(self, pid: int, name: str) -> None:
+        import signal
+
+        self.send_signal(pid, getattr(signal, name))
+
+    def suspend(self, pid: int) -> None:
+        self._send(pid, "SIGSTOP")
+
+    def resume(self, pid: int) -> None:
+        self._send(pid, "SIGCONT")
+
+    def terminate(self, pid: int) -> None:
+        self._send(pid, "SIGTERM")
+
+    def kill(self, pid: int) -> None:
+        self._send(pid, "SIGKILL")
 
 
 class ContainmentRefused(Exception):
@@ -54,8 +80,8 @@ class ResponseEngine:
         engine: Any,
         mode: Optional[str] = None,
         api: Optional[Any] = None,
-        send_signal: Callable[[int, int], None] = os.kill,
-        start_time_fn: Callable[[int], str] = process_start_time,
+        send_signal: Optional[Callable[[int, int], None]] = None,
+        start_time_fn: Optional[Callable[[int], str]] = None,
         trust_fn: Optional[Callable[[int], str]] = None,
         extra_tree_fn: Optional[Callable[[int], List[int]]] = None,
         netguard: Optional[Any] = None,
@@ -63,8 +89,10 @@ class ResponseEngine:
         clock: Callable[[], float] = time.time,
         kill_grace_seconds: float = 2.0,
         auto_limit_per_hour: int = 5,
+        host: Optional[HostOS] = None,
     ) -> None:
         self.engine = engine
+        self.host = host if host is not None else current_host()
         # The environment may only choose off/manual: the agent allowlist is in-memory and
         # empty after every restart, so starting in "auto" would contain the operator's own
         # agents on their first lure touch. "auto" is enabled via the token API only.
@@ -72,9 +100,12 @@ class ResponseEngine:
         if mode is None and raw_mode == "auto":
             raw_mode = "manual"
         self.mode = raw_mode if raw_mode in MODES else "manual"
-        self.api = api if api is not None else _proc_api()
-        self.send_signal = send_signal
-        self.start_time_fn = start_time_fn
+        self.api = api if api is not None else self.host.proc_api
+        # Containment verbs: the host backend (signals / NtSuspendProcess ...), or an
+        # injected POSIX send_signal (tests, and callers that want to observe signals).
+        self.control: Any = _SignalControl(send_signal) if send_signal is not None else self.host
+        self.supports_containment = send_signal is not None or self.host.supports_containment
+        self.start_time_fn = start_time_fn or self.host.start_time
         self.trust_fn = trust_fn
         self.extra_tree_fn = extra_tree_fn
         self.netguard = netguard
@@ -135,6 +166,8 @@ class ResponseEngine:
         """
         if self.mode == "off":
             raise ContainmentRefused("response mode is 'off'")
+        if not self.supports_containment:
+            raise ContainmentRefused(f"process containment is not supported on this platform ({self.host.name})")
         if pid <= 1:
             raise ContainmentRefused("refusing to signal pid <= 1")
         if pid in self._self_lineage() or pid in self._self_subtree():
@@ -144,12 +177,12 @@ class ResponseEngine:
         info = self.api.info(pid)
         if not info:
             raise ContainmentRefused(f"process {pid} not found (or not inspectable)")
-        if info["uid"] != os.getuid():
+        if not self.host.same_user(info):
             raise ContainmentRefused("process belongs to another user (would need root)")
         command = self.api.command(pid)
         if not command:
             raise ContainmentRefused("cannot read process command (privileged process)")
-        if command.startswith(PROTECTED_PREFIXES):
+        if self.host.is_protected_binary(command):
             raise ContainmentRefused("system process")
         if AEGIS_SELF_RE.search(command):
             raise ContainmentRefused("AegisAgent process")
@@ -172,7 +205,7 @@ class ResponseEngine:
                 raise ContainmentRefused("auto response disabled (mode is not 'auto')")
             if trust != "unknown":
                 raise ContainmentRefused(f"auto response never targets {trust} agents")
-            if ".app/Contents/" in command:
+            if self.host.is_gui_app(command):
                 raise ContainmentRefused("auto response never targets GUI app bundles (manual only)")
             now = self.clock()
             self._auto_times = [t for t in self._auto_times if now - t < 3600]
@@ -197,7 +230,7 @@ class ResponseEngine:
                 if pid not in seen and pid not in excluded and pid != root and pid > 1:
                     info = self.api.info(pid) if self.api else None
                     # only genuine reparented orphans (double-fork / setsid escapes)
-                    if info and info["uid"] == os.getuid() and info["ppid"] == 1 and not info.get("zombie"):
+                    if info and self.host.same_user(info) and info["ppid"] == 1 and not info.get("zombie"):
                         seen.append(pid)
         return seen
 
@@ -211,9 +244,10 @@ class ResponseEngine:
         starts = action.get("member_starts") or {}
         return [p for p in action.get("tree", []) if starts.get(str(p)) and self._member_start(p) == starts[str(p)]]
 
-    def _signal(self, pid: int, sig: int) -> bool:
+    def _signal(self, pid: int, verb: str) -> bool:
+        """verb: suspend | resume | terminate | kill. False if the process is gone/denied."""
         try:
-            self.send_signal(pid, sig)
+            getattr(self.control, verb)(pid)
             return True
         except (ProcessLookupError, PermissionError, OSError):
             return False
@@ -228,14 +262,14 @@ class ResponseEngine:
                 requester_lineage: Optional[Set[int]] = None) -> Dict[str, Any]:
         target = self.check_target(pid, expected_start=expected_start, auto=auto, force=force,
                                    requester_lineage=requester_lineage)
-        self._signal(pid, signal.SIGSTOP)  # root first: a stopped root cannot fork more children
+        self._signal(pid, "suspend")  # root first: a stopped root cannot fork more children
         stopped: List[int] = []
         for _ in range(5):  # repeat until the tree stops growing
             new = [p for p in self.collect_tree(pid) if p not in stopped]
             if not new:
                 break
             for p in new:
-                if self._signal(p, signal.SIGSTOP):
+                if self._signal(p, "suspend"):
                     stopped.append(p)
         action = {
             "action_id": new_id("resp"),
@@ -278,8 +312,8 @@ class ResponseEngine:
         else:
             members = self._verified_members(action)
         for p in reversed(members):  # children first, root last
-            self._signal(p, signal.SIGCONT)
-        self._signal(pid, signal.SIGCONT)
+            self._signal(p, "resume")
+        self._signal(pid, "resume")
         action["status"] = "released"
         action["released_at"] = utc_now_iso()
         self._record(action)
@@ -294,13 +328,13 @@ class ResponseEngine:
         tree = self.collect_tree(pid)
         members = [pid] + tree
         for p in members:
-            self._signal(p, signal.SIGTERM)
+            self._signal(p, "terminate")
         for p in members:  # deliver the pending TERM to stopped processes
-            self._signal(p, signal.SIGCONT)
+            self._signal(p, "resume")
         deadline = self.clock() + self.kill_grace_seconds
         while self.clock() < deadline and any(self._alive(p) for p in members):
             time.sleep(0.1)
-        forced = [p for p in members if self._alive(p) and self._signal(p, signal.SIGKILL)]
+        forced = [p for p in members if self._alive(p) and self._signal(p, "kill")]
         with self._lock:
             for a in self.actions.values():
                 if a["kind"] == "suspend" and a["pid"] == pid and a["status"] == "active":
@@ -371,7 +405,7 @@ class ResponseEngine:
                        and not info.get("zombie")]
             if resumed:
                 for p in members:
-                    self._signal(p, signal.SIGSTOP)
+                    self._signal(p, "suspend")
                 a["evasions"] = a.get("evasions", 0) + 1
                 self._record(a)
                 self._event("response_action", Verdict.BLOCK, 0.99,
@@ -454,6 +488,7 @@ class ResponseEngine:
             "netguard": self.netguard.status() if self.netguard else {"available": False, "reason": "not configured"},
             "auto_actions_last_hour": len([t for t in self._auto_times if self.clock() - t < 3600]),
             "auto_limit_per_hour": self.auto_limit_per_hour,
+            "platform": {**self.host.capabilities(), "containment": self.supports_containment},
             "actions": acts[:50],
             "recovered": [a for a in self.recovered if a.get("status") in {"active", "recovered"}],
         }

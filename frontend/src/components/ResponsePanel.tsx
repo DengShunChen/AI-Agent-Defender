@@ -105,7 +105,17 @@ export const ResponsePanel: React.FC<Props> = ({ lang, response, busy, onSetMode
           {zh ? '每小時' : 'per hour'}
         </span>
         <span>watchdog: {response?.watchdog_running ? 'on' : 'off'}</span>
+        {response?.platform && <span>host: {response.platform.platform}</span>}
       </div>
+
+      {response?.platform && !response.platform.containment && (
+        <div className="text-[11px] bg-amber-500/5 border border-amber-500/30 rounded p-2.5 text-amber-200 flex items-center gap-1">
+          <ShieldAlert className="w-3.5 h-3.5" />
+          {zh
+            ? `此平台（${response.platform.platform}）尚不支援行程處置：偵測、誘餌與 Hook 阻擋仍有效，暫停／終止會被拒絕。`
+            : `Process containment is not supported on this platform (${response.platform.platform}): detection, deception and hook blocking still work; suspend/kill are refused.`}
+        </div>
+      )}
 
       {(response?.recovered?.length ?? 0) > 0 && (
         <div className="text-[11px] bg-amber-500/5 border border-amber-500/30 rounded p-2.5 space-y-1">

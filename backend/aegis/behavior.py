@@ -27,12 +27,12 @@ from __future__ import annotations
 import os
 import re
 import socket
-import subprocess
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 from aegis.deception import _WRAPPER_BINARIES
+from aegis.hostos import current as current_host
 from aegis.models import (
     AttackCategory,
     DetectionFinding,
@@ -133,47 +133,20 @@ class LlmEndpointLinker:
         self._resolved_at = self.clock()
 
     def established_remotes(self, pid: int) -> List[tuple[str, int]]:
-        try:
-            out = subprocess.check_output(
-                ["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"],
-                stderr=subprocess.DEVNULL, text=True, timeout=2.0,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return []
-        remotes: List[tuple[str, int]] = []
-        for line in out.splitlines():
-            if line.startswith("n") and "->" in line:
-                remote = line.split("->", 1)[1]
-                host, _, port = remote.rpartition(":")
-                host = host.strip("[]")
-                if port.isdigit():
-                    remotes.append((host, int(port)))
-        return remotes
+        return [c.remote for c in current_host().tcp_connections(pid=pid, established_only=True) if c.remote]
 
     def global_llm_pids(self) -> Dict[int, List[Dict[str, Any]]]:
-        """All processes currently holding LLM API / local model connections (one lsof call)."""
+        """All processes currently holding LLM API / local model connections (one host query)."""
         self._refresh()
-        try:
-            out = subprocess.check_output(
-                ["lsof", "-nP", "-iTCP", "-sTCP:ESTABLISHED", "-Fpn"],
-                stderr=subprocess.DEVNULL, text=True, timeout=4.0,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return {}
         found: Dict[int, List[Dict[str, Any]]] = {}
-        pid = 0
-        for line in out.splitlines():
-            if line.startswith("p") and line[1:].isdigit():
-                pid = int(line[1:])
-            elif line.startswith("n") and "->" in line and pid:
-                host, _, port = line.split("->", 1)[1].rpartition(":")
-                host = host.strip("[]")
-                if not port.isdigit():
-                    continue
-                if host in self._ip_to_host and port == "443":
-                    found.setdefault(pid, []).append({"kind": "llm_api", "endpoint": self._ip_to_host[host], "remote": f"{host}:{port}"})
-                elif (host.startswith("127.") or host == "::1") and int(port) in LOCAL_MODEL_PORTS:
-                    found.setdefault(pid, []).append({"kind": "local_model", "endpoint": LOCAL_MODEL_PORTS[int(port)], "remote": f"{host}:{port}"})
+        for c in current_host().tcp_connections(established_only=True):
+            if not c.pid or not c.remote:
+                continue
+            host, port = c.remote
+            if host in self._ip_to_host and port == 443:
+                found.setdefault(c.pid, []).append({"kind": "llm_api", "endpoint": self._ip_to_host[host], "remote": f"{host}:{port}"})
+            elif (host.startswith("127.") or host == "::1") and port in LOCAL_MODEL_PORTS:
+                found.setdefault(c.pid, []).append({"kind": "local_model", "endpoint": LOCAL_MODEL_PORTS[port], "remote": f"{host}:{port}"})
         return found
 
     def links(self, pid: int, max_age: float = 30.0) -> List[Dict[str, Any]]:
@@ -382,7 +355,7 @@ class BehaviorEngine:
             cats.update(c[3])
         human_share = (sum(1 for c in kids if c[4]) / len(kids)) if kids else 0.0
 
-        # llm_links are refreshed for all profiles by one system-wide lsof in seed_runtimes()
+        # llm_links are refreshed for all profiles by one system-wide connection query in seed_runtimes()
         prof["trust"] = self.trust_for(prof["pid"], prof["start"])
 
         ai_runtime = bool(prof["llm_links"]) or bool(prof["framework"])
