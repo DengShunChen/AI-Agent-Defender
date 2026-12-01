@@ -4,9 +4,11 @@
 #   deploy/sandbox/run_redteam.sh pytest     # full backend test suite in the sandbox
 #   deploy/sandbox/run_redteam.sh json       # replay evidence as JSON (same isolation)
 #   deploy/sandbox/run_redteam.sh ollama [--rounds N] [--model NAME]
-#       adaptive red team: the local Ollama model (loopback only) writes attack programs on
-#       the host as text; each program runs only in the no-network red container against the
-#       blue target container, defense off and on. Reports go to redteam-runs/.
+#   deploy/sandbox/run_redteam.sh gemini [--rounds N] [--model NAME]
+#       adaptive red team: a local model (Ollama over loopback, or the Gemini CLI in
+#       read-only plan mode) writes attack programs on the host as text; each program runs
+#       only in the no-network red container against the blue target container, defense off
+#       and on. Reports go to redteam-runs/.
 #
 # Isolation: --network none (no egress at all), read-only root filesystem with a small
 # tmpfs for /tmp, non-root uid 1000, every Linux capability dropped, no-new-privileges,
@@ -22,11 +24,12 @@ tar -cf - \
     -C "$ROOT/deploy/sandbox" Dockerfile.redteam \
   | docker build -q -f Dockerfile.redteam -t "$IMAGE" - >/dev/null
 
-if [[ "${1:-}" == "ollama" ]]; then
-  shift
+if [[ "${1:-}" == "ollama" || "${1:-}" == "gemini" ]]; then
+  BACKEND="$1"; shift
   bash "$ROOT/deploy/adaptive/build_red.sh" >/dev/null
   cd "$ROOT/backend"
-  AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.ollama_red --out "$ROOT/redteam-runs" "$@"
+  AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.ollama_red \
+    --backend "$BACKEND" --out "$ROOT/redteam-runs" "$@"
 fi
 
 RUN=(docker run --rm --init

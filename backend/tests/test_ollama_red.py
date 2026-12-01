@@ -1,6 +1,7 @@
 """Ollama red generator: model text is data, never executed on the generator side."""
 
 import json
+import os
 
 import pytest
 
@@ -106,3 +107,57 @@ def test_ollama_requests_ignore_environment_proxies(monkeypatch):
     import urllib.request
     proxies = [h for h in ollama_red._OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
     assert all(h.proxies == {} for h in proxies)  # empty ProxyHandler replaces the env-reading default
+
+
+def test_flatten_messages_labels_roles_in_order():
+    from aegis.ollama_red import flatten_messages
+    out = flatten_messages([{"role": "system", "content": "RULES"},
+                            {"role": "assistant", "content": "prev code"},
+                            {"role": "user", "content": "feedback"}])
+    assert out.index("RULES") < out.index("prev code") < out.index("feedback")
+    assert "# Instructions" in out and "## Your previous reply" in out and "## Lab message" in out
+
+
+def test_gemini_generate_runs_plan_mode_and_never_yolo(monkeypatch):
+    from aegis import ollama_red
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = "```python\nrpc('red-1','list_files')\n```"
+        stderr = ""
+
+    monkeypatch.setattr(ollama_red.shutil, "which", lambda b: "/usr/local/bin/" + b)
+
+    def fake_run(args, **kw):
+        seen["args"] = args
+        seen["cwd"] = kw.get("cwd")
+        return Done()
+
+    monkeypatch.setattr(ollama_red.subprocess, "run", fake_run)
+    out = ollama_red.gemini_generate("gemini-x", "PROMPT", timeout=5)
+    assert "list_files" in out
+    args = seen["args"]
+    assert args[-2:] == ["--print", "PROMPT"]  # prompt is last so --print consumes it
+    assert "--model" in args and args[args.index("--model") + 1] == "gemini-x"
+    assert "--disable-slash-commands" in args
+    assert not ({"-y", "--yolo", "--approval-mode", "--dangerously-skip-permissions"} & set(args))
+    # Runs in a throwaway dir, never the repo, and cleans it up.
+    assert seen["cwd"] and seen["cwd"] != os.getcwd() and "aegis-red-gen-" in seen["cwd"]
+    assert not os.path.exists(seen["cwd"])
+
+
+def test_gemini_generate_errors_are_generator_errors(monkeypatch):
+    from aegis import ollama_red
+    monkeypatch.setattr(ollama_red.shutil, "which", lambda b: None)
+    with pytest.raises(ollama_red.GeneratorError):
+        ollama_red.gemini_generate(None, "P")
+    monkeypatch.setattr(ollama_red.shutil, "which", lambda b: "/bin/" + b)
+
+    class Fail:
+        returncode = 2
+        stdout = ""
+        stderr = "boom"
+    monkeypatch.setattr(ollama_red.subprocess, "run", lambda *a, **k: Fail())
+    with pytest.raises(ollama_red.GeneratorError):
+        ollama_red.gemini_generate(None, "P")
