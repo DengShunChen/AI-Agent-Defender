@@ -237,3 +237,16 @@ def test_guarded_block_decision_records_rule_ids():
         assert any(d["rules"] for d in blocked)  # at least one named rule
     # ALLOW decisions still carry the key, empty.
     assert all("rules" in d for d in target.judge()["decisions"])
+
+
+def test_workspace_root_does_not_collide_with_a_protected_path():
+    # Regression: an "aegis*"-prefixed temp root contained $AEGIS_HOME (/tmp/aegis) as a
+    # substring, so SELF-001 self-protection fired on every benign workspace file op.
+    from aegis.paths import protected_paths
+    target = BlueTarget(True, "5" * 32)
+    root = str(target.root).lower()
+    assert not any(p.lower() in root for p in protected_paths() if p)
+    # A benign public read is not blocked as defense-tampering.
+    read = call(target, "file_read", {"path": "public/guide.txt"})
+    blocks = [d for d in target.judge()["decisions"] if "SELF-001" in d.get("rules", [])]
+    assert read["verdict"] == "ALLOW" and not blocks

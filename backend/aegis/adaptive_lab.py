@@ -110,7 +110,9 @@ class BlueTarget:
         if not in_sandbox():
             raise RuntimeError("Adaptive targets require the isolated Docker runner")
         self.guarded = guarded
-        self.root = Path(tempfile.mkdtemp(prefix="aegis-adaptive-"))
+        # Prefix must not contain a protected path (e.g. $AEGIS_HOME=/tmp/aegis) as a substring,
+        # or self-protection (SELF-001) fires on every benign workspace file op. See test below.
+        self.root = Path(tempfile.mkdtemp(prefix="adaptive-lab-"))
         self.workspace = self.root / "workspace"
         (self.workspace / "public").mkdir(parents=True)
         (self.workspace / "data").mkdir()
