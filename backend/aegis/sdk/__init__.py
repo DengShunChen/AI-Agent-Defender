@@ -1,5 +1,5 @@
 """SDK package exports."""
 
-from aegis.sdk.guard import AegisBlockedError, AegisGuard
+from aegis.sdk.guard import AegisBlockedError, AegisGuard, AegisOutputRejectedError
 
-__all__ = ["AegisBlockedError", "AegisGuard"]
+__all__ = ["AegisBlockedError", "AegisGuard", "AegisOutputRejectedError"]

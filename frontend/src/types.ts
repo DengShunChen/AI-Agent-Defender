@@ -72,14 +72,19 @@ export interface ApprovalItem {
   agent_id: string;
   tool_name: string;
   arguments: Record<string, unknown>;
+  caller_context?: string | null;
+  metadata?: Record<string, unknown>;
   risk_score: number;
   reason: string;
   findings: DetectionFinding[];
   session_taints: string[];
-  status: 'PENDING' | 'APPROVED' | 'DENIED';
+  status: 'PENDING' | 'APPROVED' | 'DENIED' | 'CONSUMED';
   reviewer_note?: string | null;
   created_at: string;
   resolved_at?: string | null;
+  approved_at?: number | null;
+  expires_at?: number | null;
+  consumed_at?: string | null;
 }
 
 export interface ProfileConfig {

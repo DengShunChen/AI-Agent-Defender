@@ -346,7 +346,10 @@ def create_app(
         decision = req.decision.upper()
         if decision not in {"APPROVED", "DENIED"}:
             raise HTTPException(status_code=400, detail="decision must be APPROVED or DENIED")
-        item = engine.store.resolve_approval(approval_id, decision, req.reviewer_note)
+        try:
+            item = engine.store.resolve_approval(approval_id, decision, req.reviewer_note)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         if not item:
             raise HTTPException(status_code=404, detail="Approval item not found")
         engine.event_bus.publish(

@@ -2,6 +2,14 @@
 version: "1.0"
 active_profile: "balanced"
 
+# Reference heuristics, not calibrated probabilities. Cannot reduce raw risk or override
+# BLOCK / HITL. Duplicate categories count once; bonus-only escalation is capped at 0.79.
+risk_weights:
+  enabled: true
+  default_weight: 0.20
+  category_weights: {}
+  max_bonus: 0.25
+
 profiles:
   strict:
     description: "Zero-trust enterprise defense. Aggressive blocking & HITL for side-effect tools."

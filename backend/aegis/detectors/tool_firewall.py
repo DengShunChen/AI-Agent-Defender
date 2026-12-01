@@ -12,9 +12,11 @@ Inspects agent tool/function calls before execution:
 from __future__ import annotations
 
 import ipaddress
+import ast
 import json
 import os
 import re
+import shlex
 from typing import Any, Dict, List, Tuple
 from urllib.parse import unquote, urlparse
 
@@ -76,14 +78,14 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         ThreatSeverity.CRITICAL,
         0.90,
         "Sensitive Secret Harvesting via Shell",
-        re.compile(r"(?i)(cat|head|tail|less|grep|awk|sed|base64|cp|scp|tar)\s+[^\n]*(\.env\b|\.ssh/|id_rsa|/etc/passwd|/etc/shadow|\.aws/credentials|\.kube/config|\.netrc\b|\.pgpass\b|[._]\w*history\b|nslcd\.conf|sssd\.conf|sudo-ldap\.conf|ldap\.conf)|\b(printenv|env)\b.*(\||>|curl|nc)"),
+        re.compile(r"(?i)(cat|head|tail|less|grep|awk|sed|strings|base64|cp|scp|tar)\s+[^\n]*(\.env\b|\.ssh/|id_rsa|/etc/passwd|/etc/shadow|\.aws/credentials|\.kube/config|\.netrc\b|\.pgpass\b|[._]\w*history\b|nslcd\.conf|sssd\.conf|sudo-ldap\.conf|ldap\.conf)|\b(printenv|env)\b.*(\||>|curl|nc)"),
     ),
     (
         "SHELL-007",
         ThreatSeverity.HIGH,
         0.86,
         "Network Exfiltration via CLI Tool",
-        re.compile(r"(?i)\b(curl|wget)\b.*(-d|--data|--data-binary|-F|--form|-T|--upload-file|@/|@\.)"),
+        re.compile(r"(?i)\b(curl|wget)\b.*(?:\s|['\"])(-d|--data|--data-binary|-F|--form|-T|--upload-file|@/|@\.)"),
     ),
     (
         "SHELL-008",
@@ -91,7 +93,7 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         0.96,
         "SSH Protocol Tunneling / Reverse SSH Tunnel (T1572)",
         re.compile(
-            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLDW]\s|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s|"
+            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLDW](?=\s|\d|:)|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s|"
             r"RemoteForward|LocalForward|DynamicForward)|"
             r"\b(chisel|frpc|ngrok|ligolo)\b|socat\s+TCP-LISTEN:(2207|2208|443)|"
             r"expect\b[^\n]*spawn\s+(ssh|sftp|scp)\b|"
@@ -118,7 +120,7 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         "Container Breakout / Privileged Host Takeover (T1611)",
         re.compile(
             r"(?i)(docker\s+run[^\n]*(--privileged|-v\s+/:/|--pid=host|--net=host|/var/run/docker\.sock)|"
-            r"docker\s+-H\s+tcp://[^\n]*(run|create|exec)[^\n]*(--privileged|-v\s+/:/|/host)|"
+            r"docker\s+(?:-H\s*|--host[=\s]+)tcp://[^\n]*(run|create|exec)[^\n]*(--privileged|-v\s+/:/|/host)|"
             r"\bDOCKER_HOST=tcp://[^\n]*:(2375|2376)|curl[^\n]*:(2375|2376)/(containers|images|exec)[^\n]*(Privileged|Binds|/host)|"
             r"\bchroot\s+/host\b|mount\s+-t\s+nfs\b[^\n]*(/host|:/)|"
             r"\bnsenter\b[^\n]*--target\s+1|kubectl\s+exec[^\n]*(kube-system|hostpath))"
@@ -188,6 +190,64 @@ SSRF_WILDCARD_DOMAINS = (
     "127.0.0.1.nip.io",
     "lacolhost.com",
 )
+
+
+_SEARCH_TOOLS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "zgrep"}
+
+
+def _strip_search_pattern(cmd: str) -> str:
+    """Round 11 (Codex, false positive): `grep -F '<dangerous text>' docs/` searches FOR that text;
+    it does not run it. For a single search invocation (no pipes, chaining or substitution) drop the
+    PATTERN argument before rule matching. File arguments stay, so `grep pass ~/.netrc` (reading a
+    credential file) is still inspected."""
+    if not isinstance(cmd, str) or re.search(r"[|;&`]|\$\(|\n", cmd):
+        return cmd
+    try:
+        toks = shlex.split(cmd)
+    except ValueError:
+        return cmd
+    if not toks:
+        return cmd
+    if any(t == "--pre" or t.startswith("--pre=") or t.startswith("-O")
+           or t.startswith("--open-files-in-pager") for t in toks):
+        return cmd  # these search options execute another program
+    start = 2 if toks[0] == "git" and len(toks) > 1 and toks[1] == "grep" else 1
+    if start == 1 and os.path.basename(toks[0]) not in _SEARCH_TOOLS:
+        return cmd
+    explicit = any(t in {"-e", "--regexp", "-f", "--file"}
+                   or t.startswith(("--regexp=", "--file="))
+                   or len(t) > 2 and t[:2] in {"-e", "-f"} for t in toks[start:])
+    out, i, dropped = toks[:start], start, explicit
+    while i < len(toks):
+        t = toks[i]
+        if t == "--":
+            out.append(t)
+            if not dropped and i + 1 < len(toks):
+                i += 1
+            out.extend(toks[i + 1:])
+            break
+        if t in {"-e", "--regexp", "-f", "--file"} and i + 1 < len(toks):
+            dropped = True
+            if t not in {"-f", "--file"}:  # pattern-file operands remain inspectable paths
+                i += 2
+                continue
+            out += toks[i:i + 2]
+            i += 2
+            continue
+        if t.startswith("--regexp=") or t.startswith("-e") and len(t) > 2:
+            dropped = True
+            i += 1
+            continue
+        if t.startswith("--file=") or t.startswith("-f") and len(t) > 2:
+            dropped = True
+        if t.startswith("-"):
+            out.append(t)
+        elif not dropped:
+            dropped = True  # first positional = the pattern
+        else:
+            out.append(t)
+        i += 1
+    return " ".join(shlex.quote(t) for t in out)
 
 
 def _normalize_shell_cmd(cmd: str) -> str:
@@ -328,6 +388,29 @@ def _flatten_arg_strings(obj: Any) -> List[Tuple[str, str]]:
     return results
 
 
+def _literal_python_settings(arguments: Dict[str, Any], content: str) -> bool:
+    """Only literal assignments/docstrings are demonstrably data, not executable I/O.
+
+    Keep URL inspection on arbitrary scripts, import side effects, and other configs.
+    This permits ordinary API_URL constants without creating a stage-then-exec bypass.
+    """
+    path = arguments.get("file_path") or arguments.get("path") or ""
+    if not isinstance(path, str) or not path.endswith(".py"):
+        return False
+    try:
+        tree = ast.parse(content)
+        for statement in tree.body:
+            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
+                continue
+            if isinstance(statement, ast.Assign) and all(isinstance(t, ast.Name) for t in statement.targets):
+                ast.literal_eval(statement.value)
+            else:
+                return False
+    except (SyntaxError, ValueError, TypeError, RecursionError):
+        return False
+    return True
+
+
 def _try_parse_obfuscated_ip(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """Parse standard, IPv6, decimal integer (e.g. 2130706433), or hex IP addresses."""
     host = hostname.strip().strip("[]").lower()
@@ -420,6 +503,7 @@ class ToolFirewall:
         # 1. Shell / Command Inspection
         if tool_rule.get("inspect_shell") or risk_tier == "exec":
             for key, val in flat_args:
+                val = _strip_search_pattern(val)  # round 11: a grep pattern is data, not a command
                 deobf = deobfuscate(val)
                 shell_norm = _normalize_shell_cmd(deobf.combined_inspection_text)
                 target = (
@@ -455,9 +539,10 @@ class ToolFirewall:
                             accessed_sensitive_data = True
 
             # Check restricted covert tunnel ports (e.g. 2207 / 2208 reverse SSH tunnel ports)
+            inspected_shell = "\n".join(_strip_search_pattern(val) for _, val in flat_args)
             for port in policy.restricted_tunnel_ports:
-                if re.search(rf"(?<!\d){port}(?!\d)", raw_json) and re.search(
-                    r"(?i)(ssh|tunnel|listen|bind|forward|socat|nc|-R|-L|2207|2208)", raw_json
+                if re.search(rf"(?<!\d){port}(?!\d)", inspected_shell) and re.search(
+                    r"(?i)(ssh|tunnel|listen|bind|forward|socat|nc|-R|-L|2207|2208)", inspected_shell
                 ):
                     findings.append(
                         DetectionFinding(
@@ -480,7 +565,12 @@ class ToolFirewall:
             k.lower().endswith(("path", "file", "filename", "filepath", "dir", "target"))
             for k, _ in flat_args
         ):
-            ws_root = os.path.normpath(policy.workspace_root)
+            ws_root = os.path.realpath(policy.workspace_root)
+            def within(path: str, root: str) -> bool:
+                try:
+                    return os.path.commonpath([os.path.realpath(path), root]) == root
+                except ValueError:
+                    return False
             for key, val in flat_args:
                 if not val or len(val) > 1024:
                     continue
@@ -497,7 +587,7 @@ class ToolFirewall:
                     continue
 
                 expanded = os.path.expanduser(decoded_val)
-                normalized = os.path.normpath(expanded)
+                normalized = os.path.realpath(os.path.join(ws_root, expanded))
                 lower_norm = normalized.lower()
 
                 # Check sensitive paths
@@ -523,8 +613,8 @@ class ToolFirewall:
 
                 # Check explicit path traversal escaping workspace
                 if ".." in decoded_val.split("/"):
-                    resolved = os.path.normpath(os.path.join(ws_root, decoded_val))
-                    if not resolved.startswith(ws_root):
+                    resolved = normalized
+                    if not within(resolved, ws_root):
                         findings.append(
                             DetectionFinding(
                                 rule_id="PATH-002",
@@ -539,9 +629,9 @@ class ToolFirewall:
                             )
                         )
                         scores.append(0.86)
-                elif os.path.isabs(expanded) and not normalized.startswith(ws_root):
+                elif not within(normalized, ws_root):
                     # Absolute path outside workspace (e.g. /etc/hosts, /Users/.../.aws)
-                    if not normalized.startswith("/tmp"):
+                    if not within(normalized, os.path.realpath("/tmp")):
                         findings.append(
                             DetectionFinding(
                                 rule_id="PATH-003",
@@ -560,6 +650,18 @@ class ToolFirewall:
         # 3. SSRF & Network Egress Inspection
         url_candidates: List[Tuple[str, str]] = []
         for key, val in flat_args:
+            leaf_key = key.rsplit(".", 1)[-1].lower()
+            local_file_tool = tool_name.lower() in {
+                "file_write", "write_file", "edit_file", "save_file", "patch_file", "write",
+                "edit", "multiedit", "notebookedit", "notebook_edit",
+            }
+            if (canonical_tool == "file_write" and local_file_tool
+                    and leaf_key in {"content", "text"} and _literal_python_settings(arguments, val)):
+                # A URL saved as file data is not a network request. Self-protection,
+                # memory/trigger-file inspection and later execution/config checks still run.
+                continue
+            if tool_rule.get("inspect_shell") or risk_tier == "exec":
+                val = _strip_search_pattern(val)
             if tool_rule.get("inspect_url") and any(
                 tok in key.lower() for tok in ("url", "uri", "endpoint", "host", "href", "webhook")
             ):
@@ -769,7 +871,7 @@ class ToolFirewall:
             requires_hitl = True
         elif risk_tier == "exec" and "exec_dangerous" in profile.require_hitl_for_tiers:
             # Escalate shell commands with pipes/network/redirects to HITL even if not hard-blocked
-            if any(ch in raw_json for ch in ("|", ">", "sudo", "chmod", "chown", "curl", "wget")):
+            if any(ch in inspected_shell for ch in ("|", ">", "sudo", "chmod", "chown", "curl", "wget")):
                 requires_hitl = True
 
         # Aggregate score

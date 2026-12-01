@@ -78,8 +78,6 @@ class PolicyManager:
     def update_policy(self, updates: Dict[str, Any], persist: bool = False) -> PolicyConfig:
         with self._lock:
             merged = self._config.model_dump()
-            if "workspace_root" in updates:
-                self.workspace_auto = not updates["workspace_root"]
             for key, value in updates.items():
                 if key == "profiles" and isinstance(value, dict):
                     for pname, pval in value.items():
@@ -87,9 +85,17 @@ class PolicyManager:
                             merged["profiles"][pname].update(pval)
                         else:
                             merged["profiles"][pname] = pval
+                elif key == "risk_weights" and isinstance(value, dict):
+                    for option, setting in value.items():
+                        if option == "category_weights" and isinstance(setting, dict):
+                            merged[key][option].update(setting)
+                        else:
+                            merged[key][option] = setting
                 else:
                     merged[key] = value
             self._config = PolicyConfig.model_validate(merged)
+            if "workspace_root" in updates:
+                self.workspace_auto = not updates["workspace_root"]
             if not self._config.workspace_root:
                 self._resolve_workspace(self._config)
             if persist:

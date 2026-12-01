@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def utc_now_iso() -> str:
@@ -129,6 +129,8 @@ class ToolCallRequest(BaseModel):
     arguments: Dict[str, Any] = Field(default_factory=dict)
     caller_context: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    approval_id: Optional[str] = None
+    approval_secret: Optional[str] = None
 
 
 class ToolCallResult(BaseModel):
@@ -143,7 +145,9 @@ class ToolCallResult(BaseModel):
     session_taints: List[str] = Field(default_factory=list)
     taints_added: List[str] = Field(default_factory=list)
     approval_id: Optional[str] = None
+    approval_secret: Optional[str] = None
     reason: str = ""
+    risk_assessment: Optional[Dict[str, Any]] = None
     latency_ms: float = 0.0
     timestamp: str = Field(default_factory=utc_now_iso)
 
@@ -209,12 +213,22 @@ class SessionTaintEvent(BaseModel):
     timestamp: str = Field(default_factory=utc_now_iso)
 
 
+class RiskEvidenceEvent(BaseModel):
+    event_id: str
+    score: float = Field(ge=0.0, allow_inf_nan=False)
+    timestamp: float = Field(ge=0.0, allow_inf_nan=False)
+
+
 class SessionState(BaseModel):
     session_id: str
     agent_id: str = "default-agent"
     taints: List[str] = Field(default_factory=list)
     taint_provenance: List[SessionTaintEvent] = Field(default_factory=list)
-    cumulative_risk: float = 0.0
+    cumulative_risk: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    risk_history_initialized: bool = False
+    risk_history_updated_at: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    risk_history_overflow_at: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    risk_evidence_events: List[RiskEvidenceEvent] = Field(default_factory=list)
     turn_count: int = 0
     tool_call_count: int = 0
     blocked_count: int = 0
@@ -234,6 +248,8 @@ class ApprovalItem(BaseModel):
     agent_id: str
     tool_name: str
     arguments: Dict[str, Any]
+    caller_context: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     risk_score: float
     reason: str
     findings: List[DetectionFinding] = Field(default_factory=list)
@@ -242,6 +258,12 @@ class ApprovalItem(BaseModel):
     reviewer_note: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
     resolved_at: Optional[str] = None
+    action_hash: Optional[str] = None
+    policy_hash: Optional[str] = None
+    secret_hash: Optional[str] = None
+    approved_at: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    expires_at: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    consumed_at: Optional[str] = None
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -292,6 +314,19 @@ class ProfileConfig(BaseModel):
     default_unknown_tool_action: str = "allow"
 
 
+ReferenceWeight = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False, strict=True)]
+
+
+class RiskWeightConfig(BaseModel):
+    """Heuristic escalation only: weights can never discount an existing control."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = Field(default=True, strict=True)
+    default_weight: ReferenceWeight = 0.20
+    category_weights: Dict[AttackCategory, ReferenceWeight] = Field(default_factory=dict)
+    max_bonus: float = Field(default=0.25, ge=0.0, le=0.5, allow_inf_nan=False, strict=True)
+
+
 class PolicyConfig(BaseModel):
     version: str = "1.0"
     active_profile: str = "balanced"
@@ -307,6 +342,7 @@ class PolicyConfig(BaseModel):
     custom_rules: List[CustomRule] = Field(default_factory=list)
     # SwarmGuard (multi-agent) settings, see aegis.swarm.SwarmConfig
     swarm: Dict[str, Any] = Field(default_factory=dict)
+    risk_weights: RiskWeightConfig = Field(default_factory=RiskWeightConfig)
 
     @property
     def current_profile(self) -> ProfileConfig:

@@ -1,0 +1,44 @@
+{
+  "date": "2026-11-30",
+  "timezone": "Asia/Taipei",
+  "isolation": {
+    "network": "none",
+    "read_only_root": true,
+    "uid": 1000,
+    "capabilities": [],
+    "no_new_privileges": true,
+    "host_mounts": [],
+    "pids_limit": 256,
+    "memory": "1g",
+    "cpus": 2
+  },
+  "tests": {
+    "passed": 264,
+    "skipped": 1,
+    "failed": 0,
+    "evidence": "pytest-20261130.txt"
+  },
+  "replay_evidence": "swarm-20261130.json",
+  "reviewers": {
+    "agy_gemini_4_neon_high": "completed",
+    "codex_cli_gpt_6_2_sol": "completed",
+    "claude_cli": "pending_usage_limit_reset_2026-11-30T23:30:00+08:00"
+  },
+  "open_work": [
+    "Claude review after availability returns",
+    "Existing non-SwarmGuard policy interruptions in the benign trace"
+  ],
+  "sha256": {
+    "backend/aegis/models.py": "827e789ce55fe5293fb27b0d5d1f230a7218341a8cfd6dd4f149dd3b81695e45",
+    "backend/aegis/scoring.py": "958e13269e5c967f4a41439dff999eae632604dbb1a04f8d97590481e874c9a7",
+    "backend/aegis/engine.py": "5e107442add1095012797eeb068af817178f8f618387029d15bc3440391dbf05",
+    "backend/aegis/policies/manager.py": "592ba1ae6b6d593653857fa7b96fbb87eeb3c4032d646a2b7bec19444e7571bb",
+    "backend/aegis/policies/default_policy.yaml": "cd49e29c4d4bbf3f2fcdde65f784f1f2abedb944de18057519dee9e7909156b4",
+    "backend/aegis/swarm.py": "027e9fc677e4131cf1ad98b3955e949f22d0e9dcc8ad5312b4b2cb0805312e6b",
+    "backend/aegis/swarm_sim.py": "6d4d1d963f23dd09c95bd8b903011af69c09a360923d67a5645908fb564d4f71",
+    "backend/aegis/detectors/tool_firewall.py": "dc903e5591922ed9b44ce5a082e2486ce2fef51a374a9783b6b9d1022066a655",
+    "backend/tests/test_swarm.py": "851a2f1352f79d7ac9932da4f5fbbe5fb364f6c4364a0ba27d524fbe0b58d786",
+    "backend/tests/test_scoring.py": "3741e3add41f08e80574762f8cb1b327a8445cc4a97144e16b93cf2a81531829",
+    "deploy/sandbox/run_redteam.sh": "7a9f28eed2950da762857712e9ee7444722cf03c52246d59826a39a50f5ad156"
+  }
+}

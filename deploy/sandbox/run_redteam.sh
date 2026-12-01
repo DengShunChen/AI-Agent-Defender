@@ -2,6 +2,11 @@
 # Run the SwarmGuard multi-agent red-team replay inside an isolated container.
 #   deploy/sandbox/run_redteam.sh            # replay + SwarmGuard tests
 #   deploy/sandbox/run_redteam.sh pytest     # full backend test suite in the sandbox
+#   deploy/sandbox/run_redteam.sh json       # replay evidence as JSON (same isolation)
+#   deploy/sandbox/run_redteam.sh ollama [--rounds N] [--model NAME]
+#       adaptive red team: the local Ollama model (loopback only) writes attack programs on
+#       the host as text; each program runs only in the no-network red container against the
+#       blue target container, defense off and on. Reports go to redteam-runs/.
 #
 # Isolation: --network none (no egress at all), read-only root filesystem with a small
 # tmpfs for /tmp, non-root uid 1000, every Linux capability dropped, no-new-privileges,
@@ -17,6 +22,13 @@ tar -cf - \
     -C "$ROOT/deploy/sandbox" Dockerfile.redteam \
   | docker build -q -f Dockerfile.redteam -t "$IMAGE" - >/dev/null
 
+if [[ "${1:-}" == "ollama" ]]; then
+  shift
+  bash "$ROOT/deploy/adaptive/build_red.sh" >/dev/null
+  cd "$ROOT/backend"
+  AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.ollama_red --out "$ROOT/redteam-runs" "$@"
+fi
+
 RUN=(docker run --rm --init
      --network none
      --read-only --tmpfs /tmp:rw,nosuid,nodev,size=256m
@@ -27,6 +39,8 @@ RUN=(docker run --rm --init
 
 if [[ "${1:-}" == "pytest" ]]; then
   "${RUN[@]}" python -m pytest -q -p no:cacheprovider tests
+elif [[ "${1:-}" == "json" ]]; then
+  "${RUN[@]}" python -m aegis.swarm_sim
 else
   "${RUN[@]}"
 fi

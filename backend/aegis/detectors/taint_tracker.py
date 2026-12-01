@@ -24,6 +24,7 @@ from aegis.models import (
     ThreatSeverity,
     utc_now_iso,
 )
+from aegis.risk_history import history_capacity_exhausted
 
 
 class TaintAndBehaviorEngine:
@@ -50,6 +51,7 @@ class TaintAndBehaviorEngine:
         arguments: Dict[str, Any],
         accessed_sensitive_data: bool,
         policy: PolicyConfig,
+        source_effects_permitted: bool = True,
     ) -> Tuple[float, List[DetectionFinding], List[str], bool]:
         """Check taint policy violations, rate limits, and agent loop anomalies.
 
@@ -221,7 +223,9 @@ class TaintAndBehaviorEngine:
 
             # Propagate new taints if this tool introduces taint
             taint_src = tool_rule.get("taint_source")
-            if taint_src == "UNTRUSTED_EXTERNAL":
+            if not source_effects_permitted:
+                pass  # a known pre-execution denial cannot deliver new source data
+            elif taint_src == "UNTRUSTED_EXTERNAL":
                 if self.add_taint(session, TaintLabel.UNTRUSTED_EXTERNAL, f"tool:{tool_name}"):
                     taints_added.append(TaintLabel.UNTRUSTED_EXTERNAL.value)
             elif taint_src == "CONFIDENTIAL_DATA" or accessed_sensitive_data:
@@ -322,6 +326,14 @@ class TaintAndBehaviorEngine:
                 force_block = True
 
         # 5. Cumulative Multi-Turn Risk Escalation (Crescendo Guard)
+        if history_capacity_exhausted(session):
+            findings.append(DetectionFinding(
+                rule_id="BEH-004", layer="Layer 3: Behavioral Guard",
+                category=AttackCategory.DENIAL_OF_WALLET, severity=ThreatSeverity.HIGH,
+                score=0.85, title="Risk evidence capacity exceeded",
+                description="Risk accounting overflow requires review; discarded evidence is not considered clean."))
+            scores.append(0.85)
+            force_block = True
         if session.cumulative_risk >= profile.cumulative_risk_threshold:
             findings.append(
                 DetectionFinding(

@@ -1,0 +1,23 @@
+### Findings
+
+1. **Concurrency — Silent `BEGIN IMMEDIATE` failure breaks cross-process serialization** ([database.py](file:///Users/chendengshun/AI_defender/backend/aegis/storage/database.py#L346-L360))
+   `save_session` swallows `sqlite3.OperationalError` on `BEGIN IMMEDIATE` with `pass`, then runs `SELECT` and writes unlocked. Under contention (`database is locked`), concurrent hook processes read the same `state_json` and overwrite each other—losing risk events, taints, and counters (including `get_or_create_session` races at [L304-L309](file:///Users/chendengshun/AI_defender/backend/aegis/storage/database.py#L304-L309)).
+   **Fix:** Remove `pass`; retry `BEGIN IMMEDIATE` with bounded backoff on lock errors and raise on persistent failure so read-merge-write never executes unlocked.
+
+2. **Rollback/Time — Monotonic `risk_history_updated_at` freezes decay after clock skew** ([risk_history.py](file:///Users/chendengshun/AI_defender/backend/aegis/risk_history.py#L28-L29), [L42-L58](file:///Users/chendengshun/AI_defender/backend/aegis/risk_history.py#L42-L58), [L64](file:///Users/chendengshun/AI_defender/backend/aegis/risk_history.py#L64))
+   `refresh_risk` and `merge_risk_history` pin `risk_history_updated_at` to `max(...)`, and `add_risk` stamps new events with that value. One forward clock jump (NTP step, VM resume, skewed clock) pins `now` in the future; until real time catches up, `now - event.timestamp` stays `0`, freezing decay for existing and new events.
+   **Fix:** Clamp persisted future timestamps beyond a small skew tolerance back toward wall time, and add `ge=0.0, allow_inf_nan=False` to `SessionState.cumulative_risk` and `risk_history_updated_at` ([models.py](file:///Users/chendengshun/AI_defender/backend/aegis/models.py#L224-L226)).
+
+3. **Legacy Migration — Fresh decay reset and post-eviction resurrection** ([risk_history.py](file:///Users/chendengshun/AI_defender/backend/aegis/risk_history.py#L32-L39), [L65-L76](file:///Users/chendengshun/AI_defender/backend/aegis/risk_history.py#L65-L76))
+   `_initialize` stamps `legacy:{session_id}` with `now` instead of `session.updated_at`, restarting a full 5-minute half-life on idle pre-upgrade sessions. Worse, `merge_risk_history` calls `_initialize(session, now)` even when `stored.risk_history_initialized` is already `True`: if `legacy:{session_id}` was migrated and later evicted by `MAX_EVENTS`, a stale uninitialized snapshot resurrects it at full undecayed score.
+   **Fix:** Anchor legacy migration to `min(now, parsed(session.updated_at))`, and skip initializing `session` (and reject re-adding `legacy:*`) once `stored.risk_history_initialized` is `True`.
+
+4. **Bounded History — Tail truncation under-counts weak-event floods and keeps dead entries** ([risk_history.py](file:///Users/chendengshun/AI_defender/backend/aegis/risk_history.py#L16), [L48-L50](file:///Users/chendengshun/AI_defender/backend/aegis/risk_history.py#L48-L50))
+   Slicing to `MAX_EVENTS = 256` permanently drops tail mass: 300 weak `0.008` events sum to `2.4` (above `cumulative_risk_threshold = 2.2`), yet truncation caps risk at `2.048`. Conversely, decayed entries (`_contribution < 1e-6`) linger indefinitely while `len <= 256`, bloating `state_json`.
+   **Fix:** Prune events below an epsilon (e.g., `1e-6`) before slicing, and fold evicted mass into a decaying `evicted_risk` floor merged with `max` (monotonic, no double-counting).
+
+### Recommended Tests
+
+1. **Serialized Concurrent Merge:** Simulate `OperationalError("database is locked")` on `BEGIN IMMEDIATE` and run concurrent `save_session` calls adding distinct `risk_*` events; verify lock failures retry/raise (never run unlocked) and all IDs union cleanly.
+2. **Clock Skew & Rollback:** Advance `now` by `+1h`, revert to real time, and invoke `refresh_risk`/`add_risk`; verify decay resumes instead of freezing and backward steps never produce negative elapsed time or inflated scores.
+3. **Legacy Resurrection & 256-Cap:** Migrate a legacy session (`updated_at` 15m old, `cumulative_risk=1.5`), evict `legacy:{session_id}` via 256 newer events, then merge an uninitialized snapshot—assert legacy risk decays from `updated_at` and never resurrects; also add 300 `0.008` events and assert `cumulative_risk >= 2.2` while `<1e-6` events are pruned.

@@ -31,3 +31,6 @@ aegis_honeypot/
 
 # Test fixtures (e.g. real auditd log samples) must be committed
 !backend/tests/fixtures/*.log
+
+# Ollama red-team run output (generated attack programs, reports)
+redteam-runs/

@@ -1,0 +1,7 @@
+**1 高｜型別檢查可繞過。** `kind in (bool, int, float)` 會觸發自訂 metaclass 的相等比較。若回傳物件被判為純量，掃描只看到 `str(item)`，ALLOW 後交付的卻是原物件。應逐一用 `is` 判斷型別。[tool_outputs.py](/Users/chendengshun/AI_defender/backend/aegis/tool_outputs.py:46)
+
+**2 中｜結構化輸出的掃描與交付不一致。** 鍵和值以換行攤平，容器結構消失。若下游按欄位拼接，跨欄位的機密或指令可在掃描後重組。空容器及 JSON 標點也未計入 64 KiB。[tool_outputs.py](/Users/chendengshun/AI_defender/backend/aegis/tool_outputs.py:57)
+
+**3 中｜稽核雜湊可驗證機密猜測。** 驗證前就記錄字串或 bytes 的無鹽 SHA-256，遭扣留的低熵機密仍可被有日誌權限者離線比對。整段編碼與雜湊也發生在大小檢查前。[guard.py](/Users/chendengshun/AI_defender/backend/aegis/sdk/guard.py:203)
+
+引擎在鎖內更新並保存污點與風險，稽核移除預覽、解碼片段及 `evidence`。以上是六次查閱所得的靜態判定，未執行測試或攻擊。[engine.py](/Users/chendengshun/AI_defender/backend/aegis/engine.py:265)

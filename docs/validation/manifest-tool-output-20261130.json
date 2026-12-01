@@ -1,0 +1,87 @@
+{
+  "date": "2026-11-30",
+  "timezone": "Asia/Taipei",
+  "isolation": {
+    "network": "none",
+    "read_only_root": true,
+    "uid": 1000,
+    "capabilities": [],
+    "no_new_privileges": true,
+    "host_mounts": [],
+    "pids_limit": 256,
+    "memory": "1g",
+    "cpus": 2
+  },
+  "tests": {
+    "passed": 358,
+    "skipped": 1,
+    "failed": 0,
+    "evidence": "pytest-tool-output-20261130.txt"
+  },
+  "replay_evidence": "swarm-tool-output-20261130.json",
+  "metrics": {
+    "attack_scenarios": 120,
+    "met_with_swarmguard": 120,
+    "met_without_swarmguard": 30,
+    "detection_rate": 1.0,
+    "baseline_rate": 0.25,
+    "benign_calls": 170,
+    "benign_swarm_interruptions": 0,
+    "benign_all_layer_interruptions": 116,
+    "false_campaigns": 0,
+    "p95_inspect_ms": 1.48,
+    "median_inspect_ms": 0.54,
+    "paced_benign_interruptions": 69,
+    "operational_calls": 14,
+    "operational_unexpected_verdicts": 0
+  },
+  "sha256": {
+    "backend/aegis/engine.py": "24e9accbaba9ada952c20bec47e3dfefad935f84b6ef752ccf9e2d16e7dc77e9",
+    "backend/aegis/sdk/guard.py": "2040fbe3d533eaf0a85a1dd8bb791a8bee6120207a02acadc3c7d4f4973f14cc",
+    "backend/aegis/tool_outputs.py": "ca174fa329920ec1e20b2c8d83b161d056b7ebbb0f6530846c94a523eeb60f69",
+    "backend/tests/test_execution_receipts.py": "779e32b2778c9115e890f59e0682e18a1b9e8b87dde3cf1bf94dfb704fd7812b",
+    "backend/tests/test_tool_output_boundary.py": "67831d4b7e50cd1596bc2959215370efb3d60d5764a23de51638c87759d03061",
+    "docs/tool-output-boundary.md": "2667d522c0c971716f0719af7d10fa204bed619e5ea56a7fc96de5576482671f",
+    "docs/adaptive-sandbox-design.md": "5301fd36560a15da365419dd6e583362283b140b75e67067510f65341940a4c3"
+  },
+  "output_contract": {
+    "scope": "trusted synchronous SDK registered call_tool",
+    "enabled_by_default": true,
+    "delivery_requires": "ALLOW",
+    "custom_validator_cannot_override_builtin": true,
+    "serialized_bytes_limit": 65536,
+    "nodes_limit": 2048,
+    "depth_limit": 16,
+    "detached_delivery_snapshot": true,
+    "inspection_views": [
+      "JSON structure",
+      "keys and values",
+      "simple value concatenation"
+    ],
+    "arbitrary_transformations_covered": false,
+    "plaintext_evidence_or_content_fingerprint_logged": false,
+    "trusted_startup_optout": true,
+    "async_supported": false,
+    "old_decorator_cli_mcp_integrated": false
+  },
+  "review": {
+    "codex_cli": "completed; exact identity type checks, structured/split views, no unsalted content fingerprints; normalized DLP added",
+    "before_fix_evidence": "tool-output-before-fix-20261130.txt",
+    "before_fix_scope": "standalone snapshot boundary, not proof of end-to-end SDK bypass",
+    "agy_gemini": "no retry this round; previous source and design reviews timed out",
+    "claude_cli": "no retry this round; last observation usage limit resets 23:30 Asia/Taipei"
+  },
+  "static_validation": {
+    "ruff": "passed for changed Python files",
+    "compileall": "passed for changed Python files",
+    "diff_check": "passed",
+    "bandit_mypy": "previous PATH check found unavailable; not run"
+  },
+  "limits": [
+    "120 fixed replay scenarios do not exercise new SDK output gate; their benign metrics do not establish its false-positive rate",
+    "Target effects and adaptive generated tool execution remain unimplemented",
+    "Prompt/DLP rule coverage is limited; no guarantee for unknown attacks",
+    "Opt-out and unguarded execution can bypass the output gate",
+    "Output denial does not undo external side effects or clear conservative taints"
+  ]
+}
