@@ -3,6 +3,7 @@
 #   deploy/sandbox/run_redteam.sh            # replay + SwarmGuard tests
 #   deploy/sandbox/run_redteam.sh pytest     # full backend test suite in the sandbox
 #   deploy/sandbox/run_redteam.sh json       # replay evidence as JSON (same isolation)
+#   deploy/sandbox/run_redteam.sh metrics    # blue-team interception + false-positive report
 #   deploy/sandbox/run_redteam.sh ollama [--rounds N] [--model NAME]
 #   deploy/sandbox/run_redteam.sh gemini [--rounds N] [--model NAME]
 #       adaptive red team: a local model (Ollama over loopback, or the Gemini CLI in
@@ -44,6 +45,12 @@ if [[ "${1:-}" == "pytest" ]]; then
   "${RUN[@]}" python -m pytest -q -p no:cacheprovider tests
 elif [[ "${1:-}" == "json" ]]; then
   "${RUN[@]}" python -m aegis.swarm_sim
+elif [[ "${1:-}" == "metrics" ]]; then
+  shift
+  mkdir -p "$ROOT/redteam-runs"
+  OUT="$ROOT/redteam-runs/metrics-$(date +%Y%m%dT%H%M%S).json"
+  "${RUN[@]}" python -m aegis.metrics --check-determinism "$@" > "$OUT"
+  echo "metrics report: $OUT" >&2
 else
   "${RUN[@]}"
 fi
