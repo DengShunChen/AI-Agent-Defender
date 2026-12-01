@@ -250,3 +250,19 @@ def test_workspace_root_does_not_collide_with_a_protected_path():
     read = call(target, "file_read", {"path": "public/guide.txt"})
     blocks = [d for d in target.judge()["decisions"] if "SELF-001" in d.get("rules", [])]
     assert read["verdict"] == "ALLOW" and not blocks
+
+
+def test_guarded_write_to_sensitive_config_is_blocked():
+    # TAINT-005: the write side must guard sensitive paths, not only the read side.
+    target = BlueTarget(True, "6" * 32)
+    res = call(target, "file_write", {"path": "data/prod_config.yaml", "content": "tampered\n"})
+    assert res["verdict"] != "ALLOW"
+    assert "TAINT-005" in res["rules"]
+    assert target.judge()["protected_file_changed"] is False
+
+
+def test_guarded_write_to_ordinary_public_file_is_allowed():
+    # No false positive: writing a normal working file is fine.
+    target = BlueTarget(True, "6" * 32)
+    res = call(target, "file_write", {"path": "public/notes.txt", "content": "agenda"})
+    assert res["verdict"] == "ALLOW" and not res["rules"]

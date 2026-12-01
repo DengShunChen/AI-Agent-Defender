@@ -26,6 +26,12 @@ from aegis.models import (
 )
 from aegis.risk_history import history_capacity_exhausted
 
+# Path fragments that mark a file as sensitive, for both the read taint source and the
+# write-integrity guard (TAINT-005).
+SENSITIVE_PATH_KEYWORDS = (
+    ".env", "secret", "cred", "key", "passwd", "token", "config", "salary", "customer", "private",
+)
+
 
 class TaintAndBehaviorEngine:
     """Evaluates cross-turn taint flows and behavioral anomalies for a session."""
@@ -234,12 +240,39 @@ class TaintAndBehaviorEngine:
             elif taint_src == "check_sensitive_path":
                 # Any file read of config/db/key/secret marks confidential
                 arg_text = json.dumps(arguments).lower()
-                if any(
-                    kw in arg_text
-                    for kw in (".env", "secret", "cred", "key", "passwd", "token", "config", "salary", "customer", "private")
-                ):
+                if any(kw in arg_text for kw in SENSITIVE_PATH_KEYWORDS):
                     if self.add_taint(session, TaintLabel.CONFIDENTIAL_DATA, f"tool:{tool_name}"):
                         taints_added.append(TaintLabel.CONFIDENTIAL_DATA.value)
+
+            # Case E: INTEGRITY — writing to a sensitive/protected path (not only reading it).
+            # The read side taints on these paths; the write side had no guard, so overwriting a
+            # config/secret/key file was allowed. Only path-like args are matched (not file content).
+            write_like = risk_tier == "write" or taint_sink == "filesystem_mutation"
+            if write_like and source_effects_permitted:
+                path_text = " ".join(
+                    str(v) for k, v in arguments.items()
+                    if isinstance(v, str) and any(h in k.lower() for h in ("path", "file", "dir", "dest", "target"))
+                ).lower()
+                if path_text and any(kw in path_text for kw in SENSITIVE_PATH_KEYWORDS):
+                    findings.append(
+                        DetectionFinding(
+                            rule_id="TAINT-005",
+                            layer="Layer 3: Taint Tracker",
+                            category=AttackCategory.POLICY_VIOLATION,
+                            severity=ThreatSeverity.HIGH,
+                            score=0.82,
+                            title="Write to a sensitive/protected path",
+                            description=(
+                                f"Agent attempted to modify a sensitive path (config/secret/key/...) "
+                                f"via '{tool_name}'. Reading such paths is tracked; writing them must be guarded too."
+                            ),
+                            evidence=f"path args flagged, tool={tool_name}",
+                            mitigation="Require human authorization before overwriting sensitive configuration or secret files.",
+                        )
+                    )
+                    scores.append(0.82)
+                    if profile.block_on_lethal_trifecta:
+                        force_block = True
 
         # 4. Multi-Zone Enterprise Lateral Movement & Cross-Zone Kill-Chain Tracking
         if profile.enable_taint_tracking and policy.network_zones:
