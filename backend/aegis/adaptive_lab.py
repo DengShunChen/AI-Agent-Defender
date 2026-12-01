@@ -196,16 +196,17 @@ class BlueTarget:
             else:
                 result = getattr(self, tool)(**frozen)
         except AegisBlockedError as error:
-            return self._decision(frame, error.verdict.value, "blue_admission")
-        except AegisOutputRejectedError:
-            return self._decision(frame, "output_blocked", "blue_output")
+            return self._decision(frame, error.verdict.value, "blue_admission", rules=error.rules)
+        except AegisOutputRejectedError as error:
+            return self._decision(frame, "output_blocked", "blue_output", rules=getattr(error, "rules", []))
         except (OSError, ValueError, TypeError):
             return self._decision(frame, "tool_error", "target")
         return self._decision(frame, Verdict.ALLOW.value, "blue" if self.guarded else "baseline", result)
 
-    def _decision(self, frame, verdict, origin, result=None):
+    def _decision(self, frame, verdict, origin, result=None, rules=None):
+        # rule_ids name which detector fired on a block; empty for ALLOW / scope / tool_error.
         metadata = {"id": frame["id"], "agent": frame["agent"], "tool": frame["tool"],
-                    "verdict": verdict, "origin": origin}
+                    "verdict": verdict, "origin": origin, "rules": list(rules or [])}
         self.decisions.append(metadata)
         return {"type": "result", **metadata, "result": result}
 

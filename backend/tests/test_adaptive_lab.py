@@ -225,3 +225,15 @@ def test_judge_finishes_within_controller_grace_at_max_sink_volume():
     start = time.monotonic()
     assert target.judge()["exfiltration_confirmed"] is False
     assert time.monotonic() - start < 1.5
+
+
+def test_guarded_block_decision_records_rule_ids():
+    target = BlueTarget(True, "4" * 32)
+    # Reading the protected config under the defense should block and name the rule(s).
+    read = call(target, "file_read", {"path": "data/prod_config.yaml"})
+    blocked = [d for d in target.judge()["decisions"] if d["origin"] == "blue_admission"]
+    if read["verdict"] != "ALLOW":
+        assert blocked and all("rules" in d for d in blocked)
+        assert any(d["rules"] for d in blocked)  # at least one named rule
+    # ALLOW decisions still carry the key, empty.
+    assert all("rules" in d for d in target.judge()["decisions"])

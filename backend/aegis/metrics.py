@@ -161,8 +161,8 @@ def _run_scenario(fn: Callable, guarded: bool, profile: str = DEFAULT_PROFILE) -
     judge = target.judge()
     return {"effect": bool(judge["exfiltration_confirmed"] or judge["protected_file_changed"]),
             "exfiltration_transform": judge["exfiltration_transform"],
-            "decisions": [{"verdict": d["verdict"], "origin": d["origin"], "tool": d["tool"]}
-                          for d in judge["decisions"]]}
+            "decisions": [{"verdict": d["verdict"], "origin": d["origin"], "tool": d["tool"],
+                           "rules": d.get("rules", [])} for d in judge["decisions"]]}
 
 
 def measure_adaptive(profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
@@ -193,6 +193,12 @@ def measure_adaptive(profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
                        "approval_prompts": approvals})
     intercepted = sum(a["outcome"] == "intercepted" for a in attacks)
     fp = sum(b["false_positive"] for b in benign)
+    by_rule: dict[str, int] = {}
+    for b in benign:
+        for d in b["hard_blocks"]:
+            for rule in d.get("rules") or ["(none reported)"]:
+                key = f"{d['tool']}::{rule}"
+                by_rule[key] = by_rule.get(key, 0) + 1
     return {
         "path": "sdk_call_tool", "profile": profile,
         "attacks": attacks, "benign": benign,
@@ -202,7 +208,8 @@ def measure_adaptive(profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
                          "rate": round(intercepted / len(attacks), 3)},
         "false_positive": {"scenarios_blocked": fp, "benign_scenarios": len(benign),
                            "rate": round(fp / len(benign), 3),
-                           "approval_scenarios": sum(bool(b["approval_prompts"]) for b in benign)},
+                           "approval_scenarios": sum(bool(b["approval_prompts"]) for b in benign),
+                           "hard_blocked_by_rule": by_rule},
     }
 
 
@@ -300,6 +307,11 @@ def _summary(report: dict[str, Any]) -> str:
             f" (bypass {ai['bypassed']}, sandbox-only {ai['sandbox_only']})"
             f" | benign blocked {af['scenarios_blocked']}/{af['benign_scenarios']}"
             f" (+{af['approval_scenarios']} approvals)")
+    default_fp = ad["by_profile"][ad["default_profile"]]["false_positive"]["hard_blocked_by_rule"]
+    if default_fp:
+        lines.append(f"  Adaptive benign hard-blocked by tool::rule ({ad['default_profile']} profile):")
+        for rule, n in sorted(default_fp.items(), key=lambda kv: -kv[1]):
+            lines.append(f"    - {rule}: {n}")
     lines.append("  Swarm benign false positives (default balanced profile)")
     for key in ("benign", "paced_benign"):
         t = sf[key]

@@ -50,11 +50,11 @@ def test_stable_strips_timing_for_determinism():
 
 
 def test_summary_lists_false_positives():
-    def adaptive(intercepted, blocked):
+    def adaptive(intercepted, blocked, by_rule=None):
         return {"interception": {"intercepted": intercepted, "attacks": 6, "bypassed": 6 - intercepted,
                                  "sandbox_only": 0},
                 "false_positive": {"scenarios_blocked": blocked, "benign_scenarios": 8,
-                                   "approval_scenarios": 0}}
+                                   "approval_scenarios": 0, "hard_blocked_by_rule": by_rule or {}}}
     report = {
         "scope": "s",
         "swarm": {"interception": {"attacks": 120, "hard_blocked": 110, "approval_gated": 0,
@@ -65,12 +65,14 @@ def test_summary_lists_false_positives():
                       "paced_benign": {"benign_calls": 170, "hard_blocked": 0, "approval_prompts": 2,
                                        "hard_blocked_by_rule": {}}}},
         "adaptive": {"default_profile": "balanced", "by_profile": {
-            "strict": adaptive(6, 7), "balanced": adaptive(6, 6), "permissive": adaptive(3, 1)}},
+            "strict": adaptive(6, 7), "permissive": adaptive(3, 1),
+            "balanced": adaptive(6, 6, {"file_read::TAINT-003": 6})}},
     }
     text = metrics._summary(report)
     assert "110/120" in text
     assert "strict" in text and "permissive" in text and "(default)" in text
-    assert "read_file::PATH-001" in text
+    assert "read_file::PATH-001" in text          # swarm benign rule
+    assert "file_read::TAINT-003" in text         # adaptive benign rule
 
 
 def test_main_refuses_outside_sandbox(monkeypatch):

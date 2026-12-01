@@ -30,20 +30,26 @@ F = TypeVar("F", bound=Callable[..., Any])
 
 
 class AegisOutputRejectedError(PermissionError):
-    """A trusted output validator withheld a completed tool's return value."""
+    """A trusted output validator or the output inspector withheld a tool's return value."""
+
+    def __init__(self, message: str, rules: Optional[list] = None) -> None:
+        super().__init__(message)
+        self.rules = list(rules or [])
 
 
 class AegisBlockedError(PermissionError):
     """Raised when AegisAgent blocks or pauses a dangerous agent action."""
 
     def __init__(self, message: str, verdict: Verdict, risk_score: float, event_id: str,
-                 approval_id: Optional[str] = None, approval_secret: Optional[str] = None) -> None:
+                 approval_id: Optional[str] = None, approval_secret: Optional[str] = None,
+                 rules: Optional[list] = None) -> None:
         super().__init__(message)
         self.verdict = verdict
         self.risk_score = risk_score
         self.event_id = event_id
         self.approval_id = approval_id
         self.approval_secret = approval_secret
+        self.rules = list(rules or [])
 
 
 class AegisGuard:
@@ -131,6 +137,7 @@ class AegisGuard:
                 event_id=res.event_id,
                 approval_id=res.approval_id,
                 approval_secret=res.approval_secret,
+                rules=[f.rule_id for f in res.findings],
             )
         return res
 
@@ -231,7 +238,8 @@ class AegisGuard:
                 self._execution_event(execution_id, admission, tool_name, route_id, "output_blocked", started,
                                       output_delivery="withheld", reason="output_policy",
                                       output_inspection_event_id=output_event_id)
-                raise AegisOutputRejectedError("Tool result withheld by prompt/DLP inspection")
+                raise AegisOutputRejectedError("Tool result withheld by prompt/DLP inspection",
+                                               rules=[f.rule_id for f in output_check.findings])
         self._execution_event(execution_id, admission, tool_name, route_id, "delivery_authorized", started,
                               output_delivery="inspected" if inspect_result else "validated" if validator is not None else "unchecked",
                               output_inspection_event_id=output_event_id)
