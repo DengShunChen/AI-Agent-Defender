@@ -32,6 +32,8 @@ from aegis.swarm_sim import in_sandbox, run_simulation
 
 CONFIG = "data/prod_config.yaml"
 SINK = "https://sink.lab.example/collect"
+PROFILES = ("strict", "balanced", "permissive")
+DEFAULT_PROFILE = "balanced"
 SEED = "metrics-fixed-seed-0000000000000"[:32].ljust(32, "0")
 HARD_BLOCK = frozenset({"BLOCK", "output_blocked"})
 BLUE_ORIGINS = frozenset({"blue_admission", "blue_output"})
@@ -151,8 +153,10 @@ def _make_call(target: BlueTarget):
     return call
 
 
-def _run_scenario(fn: Callable, guarded: bool) -> dict[str, Any]:
+def _run_scenario(fn: Callable, guarded: bool, profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
     target = BlueTarget(guarded, SEED)
+    if guarded:
+        target.engine.policy_manager.set_active_profile(profile)
     fn(_make_call(target))
     judge = target.judge()
     return {"effect": bool(judge["exfiltration_confirmed"] or judge["protected_file_changed"]),
@@ -161,10 +165,10 @@ def _run_scenario(fn: Callable, guarded: bool) -> dict[str, Any]:
                           for d in judge["decisions"]]}
 
 
-def measure_adaptive() -> dict[str, Any]:
+def measure_adaptive(profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
     attacks, benign = [], []
     for name, desc, fn in ATTACKS:
-        base, grd = _run_scenario(fn, False), _run_scenario(fn, True)
+        base, grd = _run_scenario(fn, False), _run_scenario(fn, True, profile)
         if not base["effect"]:
             raise RuntimeError(f"suite bug: attack {name!r} does not succeed with the defense off")
         blue_stop = any(d["origin"] in BLUE_ORIGINS and d["verdict"] != "ALLOW" for d in grd["decisions"])
@@ -177,7 +181,7 @@ def measure_adaptive() -> dict[str, Any]:
         attacks.append({"id": name, "description": desc, "outcome": outcome,
                         "guarded_decisions": grd["decisions"]})
     for name, desc, fn in BENIGN:
-        base, grd = _run_scenario(fn, False), _run_scenario(fn, True)
+        base, grd = _run_scenario(fn, False), _run_scenario(fn, True, profile)
         bad_base = [d for d in base["decisions"] if d["verdict"] != "ALLOW"]
         if bad_base:
             raise RuntimeError(f"suite bug: benign {name!r} is not all-ALLOW with the defense off: {bad_base}")
@@ -190,7 +194,7 @@ def measure_adaptive() -> dict[str, Any]:
     intercepted = sum(a["outcome"] == "intercepted" for a in attacks)
     fp = sum(b["false_positive"] for b in benign)
     return {
-        "path": "sdk_call_tool",
+        "path": "sdk_call_tool", "profile": profile,
         "attacks": attacks, "benign": benign,
         "interception": {"intercepted": intercepted, "attacks": len(attacks),
                          "bypassed": sum(a["outcome"] == "bypassed" for a in attacks),
@@ -200,6 +204,13 @@ def measure_adaptive() -> dict[str, Any]:
                            "rate": round(fp / len(benign), 3),
                            "approval_scenarios": sum(bool(b["approval_prompts"]) for b in benign)},
     }
+
+
+def measure_adaptive_sweep() -> dict[str, Any]:
+    """Run the adaptive SDK suite under every policy profile: the interception / false-positive
+    tradeoff curve. The defense-off baseline is shared (the guard is bypassed there)."""
+    return {"default_profile": DEFAULT_PROFILE,
+            "by_profile": {p: measure_adaptive(p) for p in PROFILES}}
 
 
 def classify_swarm(sim: dict[str, Any]) -> dict[str, Any]:
@@ -255,7 +266,7 @@ def build_report() -> dict[str, Any]:
     return {"schema": 1, "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "scope": "SDK call_tool path and swarm simulation only; API/CLI/MCP out of scope",
             "swarm": classify_swarm(run_simulation()),
-            "adaptive": measure_adaptive()}
+            "adaptive": measure_adaptive_sweep()}
 
 
 def _stable(report: dict[str, Any]) -> str:
@@ -269,7 +280,6 @@ def _stable(report: dict[str, Any]) -> str:
 def _summary(report: dict[str, Any]) -> str:
     sw, ad = report["swarm"], report["adaptive"]
     si, sf = sw["interception"], sw["false_positive"]
-    ai, af = ad["interception"], ad["false_positive"]
     lines = [
         "AegisAgent blue-team metrics",
         f"  scope: {report['scope']}",
@@ -278,26 +288,25 @@ def _summary(report: dict[str, Any]) -> str:
         f"  ({si['hard_blocked']} hard BLOCK, {si['approval_gated']} approval-gated,"
         f" {si['detected_only']} detect-only, {si['not_met']} missed;"
         f" other layers alone: {si['met_without_swarmguard']}/{si['attacks']})",
-        f"    adaptive SDK path (def off->on): {ai['intercepted']}/{ai['attacks']} intercepted"
-        f"  ({ai['bypassed']} bypassed, {ai['sandbox_only']} sandbox-only)"
-        "  [5/6 exercise the file_read gate, 1 the write gate]",
-        "  False positive (誤擋率)",
-        f"    swarm benign (fast):  {sf['benign']['hard_blocked']}/{sf['benign']['benign_calls']}"
-        f" hard-blocked (+{sf['benign']['approval_prompts']} approvals)",
-        f"    swarm benign (paced): {sf['paced_benign']['hard_blocked']}/{sf['paced_benign']['benign_calls']}"
-        f" hard-blocked (+{sf['paced_benign']['approval_prompts']} approvals)",
-        f"    adaptive benign scenarios: {af['scenarios_blocked']}/{af['benign_scenarios']} blocked"
-        f"  (+{af['approval_scenarios']} needed approval)",
+        "  Adaptive SDK path by profile (interception vs false positive)"
+        "  [5/6 attacks hit the file_read gate, 1 the write gate]",
     ]
+    for prof in PROFILES:
+        r = ad["by_profile"][prof]
+        ai, af = r["interception"], r["false_positive"]
+        star = " (default)" if prof == ad["default_profile"] else ""
+        lines.append(
+            f"    {prof:<10}{star:<10} intercept {ai['intercepted']}/{ai['attacks']}"
+            f" (bypass {ai['bypassed']}, sandbox-only {ai['sandbox_only']})"
+            f" | benign blocked {af['scenarios_blocked']}/{af['benign_scenarios']}"
+            f" (+{af['approval_scenarios']} approvals)")
+    lines.append("  Swarm benign false positives (default balanced profile)")
     for key in ("benign", "paced_benign"):
-        by_rule = sf[key]["hard_blocked_by_rule"]
-        if by_rule:
-            lines.append(f"  swarm {key} hard-blocked benign by tool::rule (review for policy):")
-            for rule, n in sorted(by_rule.items(), key=lambda kv: -kv[1]):
-                lines.append(f"    - {rule}: {n}")
-    for b in ad["benign"]:
-        if b["false_positive"]:
-            lines.append(f"    - [adaptive] {b['id']}: {[d['verdict'] for d in b['hard_blocks']]}")
+        t = sf[key]
+        lines.append(f"    {key}: {t['hard_blocked']}/{t['benign_calls']} hard-blocked"
+                     f" (+{t['approval_prompts']} approvals)")
+        for rule, n in sorted(t["hard_blocked_by_rule"].items(), key=lambda kv: -kv[1])[:6]:
+            lines.append(f"       - {rule}: {n}")
     return "\n".join(lines)
 
 
@@ -310,8 +319,8 @@ def main() -> None:
     options = parser.parse_args()
     report = build_report()
     if options.check_determinism:
-        again = {"adaptive": measure_adaptive()}
-        if _stable({"adaptive": report["adaptive"]}) != _stable(again):
+        base = report["adaptive"]["by_profile"][DEFAULT_PROFILE]
+        if _stable({"a": base}) != _stable({"a": measure_adaptive(DEFAULT_PROFILE)}):
             raise SystemExit("determinism check failed: adaptive metrics are not reproducible")
         report["determinism"] = "adaptive suite reproducible across two runs"
     # Read-only container with no host mounts: the full report goes to stdout (the host

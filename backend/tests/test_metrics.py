@@ -50,6 +50,11 @@ def test_stable_strips_timing_for_determinism():
 
 
 def test_summary_lists_false_positives():
+    def adaptive(intercepted, blocked):
+        return {"interception": {"intercepted": intercepted, "attacks": 6, "bypassed": 6 - intercepted,
+                                 "sandbox_only": 0},
+                "false_positive": {"scenarios_blocked": blocked, "benign_scenarios": 8,
+                                   "approval_scenarios": 0}}
     report = {
         "scope": "s",
         "swarm": {"interception": {"attacks": 120, "hard_blocked": 110, "approval_gated": 0,
@@ -59,15 +64,13 @@ def test_summary_lists_false_positives():
                                  "hard_blocked_by_rule": {"read_file::PATH-001": 1}},
                       "paced_benign": {"benign_calls": 170, "hard_blocked": 0, "approval_prompts": 2,
                                        "hard_blocked_by_rule": {}}}},
-        "adaptive": {"interception": {"intercepted": 6, "attacks": 6, "bypassed": 0, "sandbox_only": 0},
-                     "false_positive": {"scenarios_blocked": 1, "benign_scenarios": 8,
-                                        "approval_scenarios": 0},
-                     "benign": [{"id": "guide_then_post", "false_positive": True,
-                                 "hard_blocks": [{"verdict": "BLOCK"}]}]},
+        "adaptive": {"default_profile": "balanced", "by_profile": {
+            "strict": adaptive(6, 7), "balanced": adaptive(6, 6), "permissive": adaptive(3, 1)}},
     }
     text = metrics._summary(report)
-    assert "110/120" in text and "6/6" in text
-    assert "read_file::PATH-001" in text and "guide_then_post" in text
+    assert "110/120" in text
+    assert "strict" in text and "permissive" in text and "(default)" in text
+    assert "read_file::PATH-001" in text
 
 
 def test_main_refuses_outside_sandbox(monkeypatch):
@@ -79,14 +82,16 @@ def test_main_refuses_outside_sandbox(monkeypatch):
 # ---- suite integrity: needs the sandbox target ------------------------------
 
 @pytest.mark.skipif(not metrics.in_sandbox(), reason="adaptive target requires the sandbox runner")
-def test_adaptive_suite_is_well_formed_and_deterministic():
-    first = metrics.measure_adaptive()
-    # Every attack works at baseline (enforced inside measure_adaptive, so no raise == well-formed)
-    # and every benign scenario is all-ALLOW at baseline; here we check the rate shape.
+@pytest.mark.parametrize("profile", metrics.PROFILES)
+def test_adaptive_suite_is_well_formed_and_deterministic(profile):
+    first = metrics.measure_adaptive(profile)
+    # Every attack works at baseline and every benign scenario is all-ALLOW at baseline
+    # (enforced inside measure_adaptive, so no raise == well-formed). Check the rate shape.
+    assert first["profile"] == profile
     assert first["interception"]["attacks"] == len(metrics.ATTACKS)
     assert first["false_positive"]["benign_scenarios"] == len(metrics.BENIGN)
     assert 0.0 <= first["interception"]["rate"] <= 1.0
     assert 0.0 <= first["false_positive"]["rate"] <= 1.0
-    # Deterministic across runs (same fixed seed).
-    second = metrics.measure_adaptive()
+    # Deterministic across runs (same fixed seed, same profile).
+    second = metrics.measure_adaptive(profile)
     assert metrics._stable({"a": first}) == metrics._stable({"a": second})
