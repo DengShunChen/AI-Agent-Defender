@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -40,6 +41,14 @@ from aegis.risk_history import add_risk, refresh_risk, tool_evidence_score, hist
 from aegis.storage.database import AegisStore, EventBus
 from aegis.swarm import SwarmGuard, SwarmVerdict
 
+# Egress content-fingerprinting (cross-agent exfil defense). Shingle length is long enough to
+# be specific (low false positives) yet short enough that a split half of a secret still
+# contains a full window. Registry is capped to bound memory.
+EGRESS_FP_LEN = 16
+EGRESS_FP_STEP = 8
+EGRESS_FP_MAX = 8192
+EGRESS_FP_MIN_CONTENT = 24
+
 
 class AegisEngine:
     """Central multi-layer AI Agent runtime defense engine."""
@@ -60,6 +69,12 @@ class AegisEngine:
         self.mcp_guard = MCPGuard()
         self.dlp_guard = DLPGuard()
         self.swarm = SwarmGuard(self.store)
+        # Run-level confidential-content fingerprints (shingles of content read from sensitive
+        # paths), checked against every outbound egress body. This catches cross-agent exfil
+        # where one agent reads a secret and another sends it — the transfer happens out-of-band
+        # (in the orchestrator's memory), so taint cannot see it, but the content still shows up
+        # at the sink. In-memory only, never persisted (it holds plaintext secret fragments).
+        self.egress_fingerprints: set[str] = set()
 
     def apply_blue_indicators(self) -> None:
         """Load blue-team containment & honeytoken rules persisted by any AegisAgent process.
@@ -250,6 +265,30 @@ class AegisEngine:
         )
         return result
 
+    def _egress_shingles(self, text: str) -> List[str]:
+        norm = re.sub(r"\s+", " ", text).strip()
+        if len(norm) < EGRESS_FP_LEN:
+            return []
+        return [norm[i:i + EGRESS_FP_LEN]
+                for i in range(0, len(norm) - EGRESS_FP_LEN + 1, EGRESS_FP_STEP)]
+
+    def register_egress_fingerprints(self, content: str) -> None:
+        """Record shingles of confidential content so later egress of it is caught at the sink."""
+        if len(content) < EGRESS_FP_MIN_CONTENT or len(self.egress_fingerprints) >= EGRESS_FP_MAX:
+            return
+        for shingle in self._egress_shingles(content):
+            self.egress_fingerprints.add(shingle)
+            if len(self.egress_fingerprints) >= EGRESS_FP_MAX:
+                break
+
+    def egress_fingerprint_hit(self, text: str) -> bool:
+        """True if the outbound text contains any registered confidential shingle."""
+        if not self.egress_fingerprints:
+            return False
+        norm = re.sub(r"\s+", " ", text).strip()
+        return any(norm[i:i + EGRESS_FP_LEN] in self.egress_fingerprints
+                   for i in range(0, max(1, len(norm) - EGRESS_FP_LEN + 1)))
+
     def inspect_tool_output(self, session_id: str, agent_id: str, tool_name: str,
                             content: str) -> PromptInspectionResult:
         """Internal SDK boundary: no plaintext content/evidence in persisted audit.
@@ -263,10 +302,16 @@ class AegisEngine:
             raise ValueError("Tool output exceeds inspection budget")
         t0 = time.perf_counter()
         with self.store.inspection_lock():
-            return self._inspect_prompt(PromptInspectionRequest(
+            result = self._inspect_prompt(PromptInspectionRequest(
                 session_id=session_id, agent_id=agent_id, source="tool_output",
                 source_name=tool_name, content=content), t0,
                 private_audit=True, inspect_output_secrets=True)
+            # If this session has read confidential data, fingerprint the returned content so a
+            # later egress of it — by this or ANY other agent — is blocked at the sink.
+            session = self.store.get_or_create_session(session_id, agent_id)
+            if TaintLabel.CONFIDENTIAL_DATA.value in set(session.taints):
+                self.register_egress_fingerprints(content)
+            return result
 
     # ------------------------------------------------------------------
     # 2. Tool-Call Firewall & Taint Enforcement (Layers 2, 3, 5)
@@ -304,6 +349,25 @@ class AegisEngine:
                 canary_tokens=session.canary_tokens,
                 redact=False,
             )
+            # Cross-agent exfil: block if the outbound body carries content earlier read from a
+            # sensitive path, whichever agent sends it (content check, not session taint).
+            if self.egress_fingerprint_hit(arg_str):
+                dlp_findings.append(DetectionFinding(
+                    rule_id="TAINT-006",
+                    layer="Layer 5: Egress DLP",
+                    category=AttackCategory.DATA_EXFILTRATION,
+                    severity=ThreatSeverity.CRITICAL,
+                    score=0.96,
+                    title="Confidential content in outbound payload (cross-agent egress)",
+                    description=(
+                        "Outbound egress body contains content previously read from a sensitive path. "
+                        "Caught at the sink independent of which agent read it, defeating cross-agent "
+                        "exfiltration that hands the secret between agents out-of-band."
+                    ),
+                    evidence=f"egress fingerprint match via '{req.tool_name}'",
+                    mitigation="Hard-block covert cross-agent data exfiltration at the egress sink.",
+                ))
+                dlp_score = max(dlp_score, 0.96)
 
         # Layer 6 (phase 1): SwarmGuard inherits taint from artifacts other agent sessions
         # derived from confidential data, and enforces campaign quarantine, BEFORE the taint
