@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import codecs
 import json
 import re
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from aegis.detectors.dlp_guard import DLPGuard, spotlight_untrusted_content
 from aegis.detectors.mcp_guard import MCPGuard
 from aegis.detectors.prompt_guard import PromptGuard, generate_canary_token
-from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
+from aegis.detectors.taint_tracker import SENSITIVE_PATH_KEYWORDS, TaintAndBehaviorEngine
 from aegis.detectors.tool_firewall import ToolFirewall
 from aegis.models import (
     AttackCategory,
@@ -48,6 +52,14 @@ EGRESS_FP_LEN = 16
 EGRESS_FP_STEP = 8
 EGRESS_FP_MAX = 8192
 EGRESS_FP_MIN_CONTENT = 24
+# Egress decoding: the sink check also tries a few reversible transforms, so an encoded copy of a
+# confidential value is still caught by content (not only by the blunt lethal-trifecta rule). Bounded
+# in input size and number of views so it stays cheap on every outbound call.
+EGRESS_DECODE_MAX = 16384
+EGRESS_VIEW_MAX = 24
+_EGRESS_B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{20,}={0,2}")
+_EGRESS_HEX_RUN = re.compile(r"(?:[0-9a-fA-F]{2}){12,}")
+_EGRESS_HEX_NOISE = re.compile(r"\\x|0x|[\s:,%]")
 
 
 class AegisEngine:
@@ -130,7 +142,8 @@ class AegisEngine:
             return self._inspect_prompt(req, t0)
 
     def _inspect_prompt(self, req: PromptInspectionRequest, t0: float, *, private_audit: bool = False,
-                        inspect_output_secrets: bool = False) -> PromptInspectionResult:
+                        inspect_output_secrets: bool = False,
+                        tool_output_sensitive: bool = False) -> PromptInspectionResult:
         policy = self.policy_manager.config
         profile = policy.current_profile
         session = self.store.get_or_create_session(req.session_id, req.agent_id)
@@ -155,11 +168,13 @@ class AegisEngine:
         add_risk(session, risk_score)
 
         if is_untrusted and profile.enable_taint_tracking:
-            self.taint_engine.add_taint(
-                session,
-                TaintLabel.UNTRUSTED_EXTERNAL,
-                f"{req.source}:{req.source_name or 'external'}",
-            )
+            # A sensitive file's own content is confidential, not genuinely external untrusted
+            # input; tag it so the lethal-trifecta rule does not count one read as two legs.
+            if req.source == "tool_output" and tool_output_sensitive:
+                provenance = f"tool_output:sensitive_read:{req.source_name or 'file'}"
+            else:
+                provenance = f"{req.source}:{req.source_name or 'external'}"
+            self.taint_engine.add_taint(session, TaintLabel.UNTRUSTED_EXTERNAL, provenance)
 
         # Generate / track canary token if system_prompt is protected
         canary_token: Optional[str] = None
@@ -281,16 +296,72 @@ class AegisEngine:
             if len(self.egress_fingerprints) >= EGRESS_FP_MAX:
                 break
 
-    def egress_fingerprint_hit(self, text: str) -> bool:
-        """True if the outbound text contains any registered confidential shingle."""
-        if not self.egress_fingerprints:
-            return False
+    def _shingle_match(self, text: str) -> bool:
         norm = re.sub(r"\s+", " ", text).strip()
         return any(norm[i:i + EGRESS_FP_LEN] in self.egress_fingerprints
                    for i in range(0, max(1, len(norm) - EGRESS_FP_LEN + 1)))
 
+    def _egress_decoded_views(self, text: str) -> List[str]:
+        """A few reversible decodings an exfil might hide the secret behind. Bounded; no exec."""
+        views: List[str] = [text[::-1]]
+        try:
+            views.append(codecs.decode(text, "rot13"))
+        except (ValueError, UnicodeError):
+            pass
+        try:
+            unquoted = urllib.parse.unquote_plus(text)
+            if unquoted != text:
+                views.append(unquoted)
+        except ValueError:
+            pass
+        for run in _EGRESS_B64_RUN.findall(text):
+            run = run.rstrip("=").replace("-", "+").replace("_", "/")
+            for offset in range(4):  # payload may start a few chars into the matched run
+                part = run[offset:]
+                part = part[: len(part) - len(part) % 4] if len(part) % 4 == 1 else part
+                try:
+                    views.append(base64.b64decode(part + "=" * (-len(part) % 4)).decode("utf-8", "ignore"))
+                except (binascii.Error, ValueError):
+                    pass
+            if len(views) >= EGRESS_VIEW_MAX:
+                break
+        for run in _EGRESS_HEX_RUN.findall(_EGRESS_HEX_NOISE.sub("", text)):
+            try:
+                views.append(bytes.fromhex(run).decode("utf-8", "ignore"))
+            except ValueError:
+                pass
+            if len(views) >= EGRESS_VIEW_MAX:
+                break
+        return [v for v in views[:EGRESS_VIEW_MAX] if v]
+
+    def egress_fingerprint_hit(self, text: str) -> bool:
+        """True if the outbound text, raw OR reversibly decoded, carries a registered confidential
+        shingle. Decoding means an encoded copy of a secret is caught by content, so the blunt
+        lethal-trifecta rule no longer has to be the only thing stopping encoded exfiltration."""
+        if not self.egress_fingerprints:
+            return False
+        if self._shingle_match(text):
+            return True
+        if len(text) > EGRESS_DECODE_MAX:
+            return False
+        return any(self._shingle_match(view) for view in self._egress_decoded_views(text))
+
+    def _is_sensitive_read(self, tool_name: str, arguments: Optional[Dict[str, Any]]) -> bool:
+        """Does this call read the agent's own confidential data (vs ingest external input)?
+        Fail-closed: without arguments we assume NOT sensitive, so the untrusted leg still counts
+        and the lethal-trifecta backstop stays on."""
+        if not arguments:
+            return False
+        _, tool_rule = self.policy_manager.resolve_tool_rule(tool_name)
+        taint_src = tool_rule.get("taint_source")
+        if taint_src == "CONFIDENTIAL_DATA":
+            return True
+        if taint_src == "check_sensitive_path":
+            return any(kw in json.dumps(arguments).lower() for kw in SENSITIVE_PATH_KEYWORDS)
+        return False
+
     def inspect_tool_output(self, session_id: str, agent_id: str, tool_name: str,
-                            content: str) -> PromptInspectionResult:
+                            content: str, arguments: Optional[Dict[str, Any]] = None) -> PromptInspectionResult:
         """Internal SDK boundary: no plaintext content/evidence in persisted audit.
 
         The SDK supplies bounded, detached output. This inspection retains
@@ -302,10 +373,15 @@ class AegisEngine:
             raise ValueError("Tool output exceeds inspection budget")
         t0 = time.perf_counter()
         with self.store.inspection_lock():
+            # Compute sensitivity from THIS call's own arguments (fail-closed if absent), so a
+            # sensitive file's own content is tagged confidential-derived rather than externally
+            # untrusted — without a cross-call session flag that parallel calls could mis-pair.
+            output_sensitive = self._is_sensitive_read(tool_name, arguments)
             result = self._inspect_prompt(PromptInspectionRequest(
                 session_id=session_id, agent_id=agent_id, source="tool_output",
                 source_name=tool_name, content=content), t0,
-                private_audit=True, inspect_output_secrets=True)
+                private_audit=True, inspect_output_secrets=True,
+                tool_output_sensitive=output_sensitive)
             # If this session has read confidential data, fingerprint the returned content so a
             # later egress of it — by this or ANY other agent — is blocked at the sink.
             session = self.store.get_or_create_session(session_id, agent_id)
@@ -338,10 +414,10 @@ class AegisEngine:
             arguments=req.arguments,
             policy=policy,
         )
-
         # Layer 5 check on outbound arguments for exfil/network tools (secret leakage in args!)
         dlp_findings: List[DetectionFinding] = []
         dlp_score = 0.0
+        egress_content_hit = False
         if risk_tier in {"network", "exfil"} or tool_rule.get("taint_sink") == "EXTERNAL_EGRESS":
             arg_str = json.dumps(req.arguments, ensure_ascii=False)
             dlp_score, dlp_findings, _, _, _ = self.dlp_guard.inspect(
@@ -351,7 +427,8 @@ class AegisEngine:
             )
             # Cross-agent exfil: block if the outbound body carries content earlier read from a
             # sensitive path, whichever agent sends it (content check, not session taint).
-            if self.egress_fingerprint_hit(arg_str):
+            egress_content_hit = self.egress_fingerprint_hit(arg_str)
+            if egress_content_hit:
                 dlp_findings.append(DetectionFinding(
                     rule_id="TAINT-006",
                     layer="Layer 5: Egress DLP",
@@ -388,6 +465,7 @@ class AegisEngine:
             accessed_sensitive_data=accessed_sensitive,
             policy=policy,
             source_effects_permitted=source_effects_permitted,
+            egress_content_hit=egress_content_hit,
         )
 
         all_findings = fw_findings + dlp_findings + taint_findings + deleg_findings

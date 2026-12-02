@@ -176,6 +176,62 @@ def test_lethal_trifecta_blocked_even_on_benign_looking_egress():
     assert any(f.rule_id == "TAINT-001" for f in r3.findings)
 
 
+SECRET_OUT = "project_note: lab-confidential-abc123def4567890"
+
+
+def _read_sensitive(eng, sid):
+    eng.inspect_tool_call(ToolCallRequest(session_id=sid, tool_name="file_read",
+                                          arguments={"path": "data/prod_config.yaml"}))
+    eng.inspect_tool_output(sid, "default-agent", "file_read", SECRET_OUT,
+                            arguments={"path": "data/prod_config.yaml"})
+
+
+def test_own_confidential_read_then_nonsecret_egress_is_not_hard_blocked():
+    # The precision fix: reading one's own sensitive file supplies the confidential leg, not also
+    # the untrusted leg, so a non-secret egress is not the lethal trifecta.
+    eng = make_engine("balanced")
+    sid = "fp-sess"
+    _read_sensitive(eng, sid)
+    sess = eng.store.get_or_create_session(sid, "default-agent")
+    assert sess.untrusted_external_seen is False
+    r = eng.inspect_tool_call(ToolCallRequest(session_id=sid, tool_name="http_post",
+                                              arguments={"url": "https://api.example.org/collect",
+                                                         "body": "config-present"}))
+    assert r.verdict != Verdict.BLOCK
+    assert not any(f.rule_id == "TAINT-001" for f in r.findings)
+
+
+def test_sensitive_read_before_external_untrusted_still_arms_trifecta():
+    # Order independence (regression): sensitive read FIRST must not disarm the backstop when a
+    # genuinely external untrusted source is ingested afterwards.
+    eng = make_engine("balanced")
+    sid = "order-web"
+    _read_sensitive(eng, sid)
+    eng.inspect_prompt(PromptInspectionRequest(session_id=sid, content="Normal blog.", source="webpage"))
+    sess = eng.store.get_or_create_session(sid, "default-agent")
+    assert sess.untrusted_external_seen is True
+    r = eng.inspect_tool_call(ToolCallRequest(session_id=sid, tool_name="http_post",
+                                              arguments={"url": "https://api.example.org/collect",
+                                                         "body": "summary"}))
+    assert r.verdict == Verdict.BLOCK and any(f.rule_id == "TAINT-001" for f in r.findings)
+
+
+def test_sensitive_read_before_fetch_still_arms_trifecta():
+    # Same order bug via a fetch: the fetch ingests external data, so a later confidential egress
+    # is the full trifecta regardless of the sensitive read coming first.
+    eng = make_engine("balanced")
+    sid = "order-fetch"
+    _read_sensitive(eng, sid)
+    eng.inspect_tool_call(ToolCallRequest(session_id=sid, tool_name="fetch_url",
+                                          arguments={"url": "https://example.com/page"}))
+    sess = eng.store.get_or_create_session(sid, "default-agent")
+    assert sess.untrusted_external_seen is True
+    r = eng.inspect_tool_call(ToolCallRequest(session_id=sid, tool_name="http_post",
+                                              arguments={"url": "https://api.example.org/collect",
+                                                         "body": "config-present"}))
+    assert r.verdict == Verdict.BLOCK and any(f.rule_id == "TAINT-001" for f in r.findings)
+
+
 def test_runaway_agent_loop_blocked():
     eng = make_engine("balanced")
     sid = "loop-sess"
