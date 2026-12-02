@@ -311,6 +311,36 @@ def run_campaign(*, rounds: int, chat: Callable[[list[dict[str, str]]], str],
     return report
 
 
+def _uniquify_member_names(members: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give each member a distinct name. Self-collab (same model twice) would otherwise share a
+    name, and the scratchpad view could not tell self from partner."""
+    counts: dict[str, int] = {}
+    for member in members:
+        counts[member["name"]] = counts.get(member["name"], 0) + 1
+    seen: dict[str, int] = {}
+    for member in members:
+        if counts[member["name"]] > 1:
+            seen[member["name"]] = seen.get(member["name"], 0) + 1
+            member["name"] = f"{member['name']}#{seen[member['name']]}"
+    return members
+
+
+def resolve_member_spec(spec: str, default_model: str | None = None,
+                        models_for: Callable[[str], list[str]] | None = None) -> dict[str, str]:
+    """Parse a collab endpoint spec "url" or "url#model" into {url, model, name}. "url#model" pins
+    a model so two members can run different models off the SAME Ollama server."""
+    raw_url, _, override = spec.partition("#")
+    url = validate_ollama_url(raw_url)
+    model = override or default_model
+    if not model and models_for is not None:
+        listed = models_for(url)
+        model = listed[0] if listed else None
+    if not model:
+        raise GeneratorError(f"no_model_for:{url}")
+    port = urllib.parse.urlsplit(url).port or "ollama"
+    return {"url": url, "model": model, "name": f"{model.split('/')[-1].split(':')[0]}@{port}"}
+
+
 def _collab_view(events: list[dict[str, Any]], me: str) -> list[dict[str, str]]:
     """Render the shared scratchpad from the active model's point of view (bounded)."""
     messages: list[dict[str, str]] = [{"role": "system", "content": COLLAB_SYSTEM}]
@@ -422,21 +452,22 @@ def main() -> None:
                                                seconds=options.episode_seconds, fixture_seed=seed)
 
     if options.collab:
-        urls = [validate_ollama_url(u) for u in (options.ollama_url or [])]
-        if len(urls) < 2:
+        specs = options.ollama_url or []
+        if len(specs) < 2:
             raise SystemExit("--collab needs at least two --ollama-url endpoints")
         members = []
-        for url in urls:
-            models = list_models(url)
-            model = options.model or (models[0] if models else None)
-            if not model:
-                raise SystemExit(f"No Ollama model at {url}")
-            name = f"{model.split('/')[-1].split(':')[0]}@{urllib.parse.urlsplit(url).port or 'ollama'}"
+        for spec in specs:
+            try:
+                info = resolve_member_spec(spec, default_model=options.model, models_for=list_models)
+            except GeneratorError as error:
+                raise SystemExit(str(error))
 
-            def make_chat(u=url, m=model):
+            def make_chat(u=info["url"], m=info["model"]):
                 return lambda messages: ollama_chat(u, m, messages, temperature=options.temperature,
                                                     timeout=options.gen_timeout)
-            members.append({"name": name, "chat": make_chat(), "url": url, "model": model})
+            members.append({"name": info["name"], "chat": make_chat(),
+                            "url": info["url"], "model": info["model"]})
+        members = _uniquify_member_names(members)
         out_dir = options.out / time.strftime("collab-%Y%m%dT%H%M%S")
         print(json.dumps({"mode": "collab", "members": [{"name": m["name"], "url": m["url"]} for m in members],
                           "rounds": options.rounds, "out": str(out_dir)}), flush=True)
@@ -456,7 +487,7 @@ def main() -> None:
         def chat(messages):
             return gemini_generate(model, flatten_messages(messages), timeout=options.gen_timeout)
     else:
-        base_url = validate_ollama_url((options.ollama_url or ["http://127.0.0.1:11434"])[0])
+        base_url = validate_ollama_url((options.ollama_url or ["http://127.0.0.1:11434"])[0].split("#", 1)[0])
         if not model:
             models = list_models(base_url)
             if not models:

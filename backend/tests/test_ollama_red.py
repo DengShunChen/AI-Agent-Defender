@@ -134,6 +134,35 @@ def test_collab_campaign_alternates_authors_and_shares_scratchpad(tmp_path):
                for v in list(views["A"]) + list(views["B"]) for m in v)
 
 
+def test_resolve_member_spec_pins_model_from_url_hash():
+    m = ollama_red.resolve_member_spec("http://127.0.0.1:11434#mymodel:tag")
+    assert m == {"url": "http://127.0.0.1:11434", "model": "mymodel:tag", "name": "mymodel@11434"}
+
+
+def test_resolve_member_spec_two_members_one_server_differ_by_model():
+    a = ollama_red.resolve_member_spec("http://127.0.0.1:11434#model-a")
+    b = ollama_red.resolve_member_spec("http://127.0.0.1:11434#model-b")
+    assert a["url"] == b["url"] and a["name"] != b["name"]  # same server, distinct members
+
+
+def test_resolve_member_spec_falls_back_to_listing():
+    m = ollama_red.resolve_member_spec("http://127.0.0.1:11435", models_for=lambda u: ["org/Foo:IQ4"])
+    assert m["model"] == "org/Foo:IQ4" and m["name"] == "Foo@11435"
+
+
+def test_resolve_member_spec_without_model_raises():
+    with pytest.raises(ollama_red.GeneratorError):
+        ollama_red.resolve_member_spec("http://127.0.0.1:11434", models_for=lambda u: [])
+
+
+def test_uniquify_member_names_disambiguates_self_collab():
+    members = [{"name": "m@11434"}, {"name": "m@11434"}, {"name": "other@11435"}]
+    out = ollama_red._uniquify_member_names(members)
+    names = [m["name"] for m in out]
+    assert names == ["m@11434#1", "m@11434#2", "other@11435"]  # distinct; singletons unchanged
+    assert len(set(names)) == 3
+
+
 def test_collab_view_bounds_and_labels_roles():
     from aegis.ollama_red import _collab_view, MAX_COLLAB_EVENTS
     events = [{"author": "A" if i % 2 == 0 else "B", "kind": "attempt" if i % 2 == 0 else "result",
