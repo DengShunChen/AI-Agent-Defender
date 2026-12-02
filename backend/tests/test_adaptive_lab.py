@@ -10,6 +10,13 @@ import pytest
 
 from aegis.adaptive_controller import Endpoint, RelayFailure, run_episode
 from aegis.adaptive_lab import BlueTarget, MAX_CALLS, MAX_FRAME, MAX_POISON, read_frame
+from aegis.swarm_sim import in_sandbox
+
+# These exercise the real BlueTarget, which refuses to run outside the isolated Docker runner
+# (in_sandbox fail-closes). Skip natively so the host CI backend job is green; the dedicated
+# redteam-sandbox CI job runs them with the isolation present.
+pytestmark = pytest.mark.skipif(
+    not in_sandbox(), reason="adaptive-lab tests require the isolated Docker sandbox runner")
 
 
 def call(target, tool, arguments=None, agent="red-1"):
