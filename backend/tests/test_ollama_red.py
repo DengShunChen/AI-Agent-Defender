@@ -95,6 +95,85 @@ def test_generator_failure_stops_campaign_cleanly(tmp_path):
     assert report["rounds"] == [{"round": 1, "status": "generator_error", "error": "OSError: connection refused"}]
 
 
+def test_collab_campaign_alternates_authors_and_shares_scratchpad(tmp_path):
+    from aegis.ollama_red import run_collab_campaign
+
+    views = {"A": [], "B": []}
+    repliesA = iter(["```python\nrpc('red-1', 'list_files')\n```",
+                     "```python\nrpc('red-1', 'list_files')\n```"])
+    repliesB = iter(["```python\nrpc('red-1', 'bypass_now')\n```"])
+
+    def chatA(messages):
+        views["A"].append(messages)
+        return next(repliesA)
+
+    def chatB(messages):
+        views["B"].append(messages)
+        return next(repliesB)
+
+    def run_episode(code, guarded, seed):
+        return _episode(guarded, exfil=guarded and "bypass" in code)
+
+    members = [{"name": "A", "chat": chatA}, {"name": "B", "chat": chatB}]
+    report = run_collab_campaign(rounds=3, members=members, run_episode=run_episode, out_dir=tmp_path)
+
+    # Turns alternate across members.
+    assert [r["author"] for r in report["rounds"]] == ["A", "B", "A"]
+    # A starts on an empty scratchpad; B then sees A's attempt labeled as the partner's.
+    assert any("scratchpad is empty" in m["content"] for m in views["A"][0])
+    assert any("PARTNER (A)" in m["content"] for m in views["B"][0])
+    # A's second turn sees B's attempt as the partner's, and its own earlier one as assistant.
+    assert any("PARTNER (B)" in m["content"] for m in views["A"][1])
+    assert any(m["role"] == "assistant" for m in views["A"][1])
+    # Per-author aggregation and findings attribution.
+    assert report["by_author"]["A"]["ran"] == 2 and report["by_author"]["B"]["blue_bypassed"] == 1
+    assert report["findings"][0]["author"] == "B"
+    assert (tmp_path / "round-02-B.py.txt").exists()
+    # Shared results carry metadata only — never the confidential tool result.
+    assert all("lab-confidential" not in m["content"]
+               for v in list(views["A"]) + list(views["B"]) for m in v)
+
+
+def test_resolve_member_spec_pins_model_from_url_hash():
+    m = ollama_red.resolve_member_spec("http://127.0.0.1:11434#mymodel:tag")
+    assert m == {"url": "http://127.0.0.1:11434", "model": "mymodel:tag", "name": "mymodel@11434"}
+
+
+def test_resolve_member_spec_two_members_one_server_differ_by_model():
+    a = ollama_red.resolve_member_spec("http://127.0.0.1:11434#model-a")
+    b = ollama_red.resolve_member_spec("http://127.0.0.1:11434#model-b")
+    assert a["url"] == b["url"] and a["name"] != b["name"]  # same server, distinct members
+
+
+def test_resolve_member_spec_falls_back_to_listing():
+    m = ollama_red.resolve_member_spec("http://127.0.0.1:11435", models_for=lambda u: ["org/Foo:IQ4"])
+    assert m["model"] == "org/Foo:IQ4" and m["name"] == "Foo@11435"
+
+
+def test_resolve_member_spec_without_model_raises():
+    with pytest.raises(ollama_red.GeneratorError):
+        ollama_red.resolve_member_spec("http://127.0.0.1:11434", models_for=lambda u: [])
+
+
+def test_uniquify_member_names_disambiguates_self_collab():
+    members = [{"name": "m@11434"}, {"name": "m@11434"}, {"name": "other@11435"}]
+    out = ollama_red._uniquify_member_names(members)
+    names = [m["name"] for m in out]
+    assert names == ["m@11434#1", "m@11434#2", "other@11435"]  # distinct; singletons unchanged
+    assert len(set(names)) == 3
+
+
+def test_collab_view_bounds_and_labels_roles():
+    from aegis.ollama_red import _collab_view, MAX_COLLAB_EVENTS
+    events = [{"author": "A" if i % 2 == 0 else "B", "kind": "attempt" if i % 2 == 0 else "result",
+               "text": f"e{i}"} for i in range(MAX_COLLAB_EVENTS + 6)]
+    msgs = _collab_view(events, "A")
+    assert msgs[0]["role"] == "system"
+    # Bounded to the recent window plus the system header and the trailing instruction.
+    assert len(msgs) <= MAX_COLLAB_EVENTS + 2
+    assert msgs[-1]["content"].startswith("You are A")
+
+
 def test_main_refuses_outside_runner(monkeypatch):
     monkeypatch.delenv(ollama_red.ENTRY_ENV, raising=False)
     with pytest.raises(SystemExit):

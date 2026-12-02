@@ -37,6 +37,16 @@ if [[ "${1:-}" == "ollama" || "${1:-}" == "gemini" ]]; then
     --backend "$BACKEND" --out "$ROOT/redteam-runs" "$@"
 fi
 
+if [[ "${1:-}" == "collab" ]]; then
+  # Collaborative red team: two+ Ollama models share one scratchpad against the same blue
+  # defense. Pass each endpoint with a repeated --ollama-url. Same container isolation as ollama.
+  shift
+  bash "$ROOT/deploy/adaptive/build_red.sh" >/dev/null
+  cd "$ROOT/backend"
+  AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.ollama_red \
+    --collab --out "$ROOT/redteam-runs" "$@"
+fi
+
 if [[ "${1:-}" == "victim" ]]; then
   shift
   # Victim mode uses only the blue container (built above); the victim agent and the red
