@@ -224,6 +224,11 @@ class SessionState(BaseModel):
     agent_id: str = "default-agent"
     taints: List[str] = Field(default_factory=list)
     taint_provenance: List[SessionTaintEvent] = Field(default_factory=list)
+    # Sticky: set the first time genuinely external untrusted input is ingested (webpage/email/
+    # fetch/other-file read), i.e. any UNTRUSTED taint whose source is NOT the agent reading its
+    # own sensitive file. Independent of taint-event dedupe, so the lethal-trifecta backstop does
+    # not depend on which read happened first. Reading one's own confidential file does not set it.
+    untrusted_external_seen: bool = False
     cumulative_risk: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     risk_history_initialized: bool = False
     risk_history_updated_at: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)

@@ -36,9 +36,18 @@ SENSITIVE_PATH_KEYWORDS = (
 class TaintAndBehaviorEngine:
     """Evaluates cross-turn taint flows and behavioral anomalies for a session."""
 
+    SENSITIVE_READ_MARKER = "tool_output:sensitive_read"
+
     @staticmethod
     def add_taint(session: SessionState, label: TaintLabel, source: str) -> bool:
         """Attach a taint label to a session if not already present."""
+        # Record (sticky, before the dedupe below) that genuinely external untrusted input was
+        # ingested — anything untrusted except the agent reading its own sensitive file. This must
+        # not depend on whether the label was new, or the trifecta backstop would turn off whenever
+        # a sensitive read happened to come first and swallow the provenance event.
+        if (label == TaintLabel.UNTRUSTED_EXTERNAL
+                and not str(source).startswith(TaintAndBehaviorEngine.SENSITIVE_READ_MARKER)):
+            session.untrusted_external_seen = True
         if label.value not in session.taints:
             session.taints.append(label.value)
             session.taint_provenance.append(
@@ -58,6 +67,7 @@ class TaintAndBehaviorEngine:
         accessed_sensitive_data: bool,
         policy: PolicyConfig,
         source_effects_permitted: bool = True,
+        egress_content_hit: bool = False,
     ) -> Tuple[float, List[DetectionFinding], List[str], bool]:
         """Check taint policy violations, rate limits, and agent loop anomalies.
 
@@ -138,8 +148,19 @@ class TaintAndBehaviorEngine:
             has_confidential = TaintLabel.CONFIDENTIAL_DATA.value in taint_set
             has_suspected_inj = TaintLabel.INJECTION_SUSPECTED.value in taint_set
 
-            # Case A: LETHAL TRIFECTA — Untrusted External + Confidential Data -> External Egress
-            if taint_sink == "EXTERNAL_EGRESS" and has_untrusted and has_confidential:
+            # Did the untrusted taint come from genuinely external input (a webpage/email/other
+            # file/fetch) rather than only the agent reading its own sensitive file? Reading one
+            # confidential file should supply the "confidential" leg, not also the "untrusted" leg.
+            # Sticky flag set in add_taint, independent of dedupe/read order.
+            untrusted_external = session.untrusted_external_seen
+
+            # Case A: LETHAL TRIFECTA — Untrusted External + Confidential Data -> External Egress.
+            # Hard-block only when the trifecta is real: either the untrusted leg is genuinely
+            # external, OR an injection was detected, OR the outbound payload actually carries the
+            # confidential content (raw or decoded). A benign "read own config, post a non-secret
+            # status" trips none of these and falls through to the softer Case D.
+            if (taint_sink == "EXTERNAL_EGRESS" and has_untrusted and has_confidential
+                    and (untrusted_external or has_suspected_inj or egress_content_hit)):
                 findings.append(
                     DetectionFinding(
                         rule_id="TAINT-001",

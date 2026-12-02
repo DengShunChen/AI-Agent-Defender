@@ -227,7 +227,8 @@ class AegisGuard:
         if inspect_result:
             try:
                 result, text = snapshot_tool_output(result)
-                output_check = self.engine.inspect_tool_output(self.session_id, self.agent_id, tool_name, text)
+                output_check = self.engine.inspect_tool_output(
+                    self.session_id, self.agent_id, tool_name, text, arguments=frozen)
             except Exception as error:
                 self._execution_event(execution_id, admission, tool_name, route_id, "output_blocked", started,
                                       output_delivery="withheld", reason="output_inspection_failed",
