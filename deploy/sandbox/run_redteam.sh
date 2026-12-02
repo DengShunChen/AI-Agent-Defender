@@ -2,6 +2,18 @@
 # Run the SwarmGuard multi-agent red-team replay inside an isolated container.
 #   deploy/sandbox/run_redteam.sh            # replay + SwarmGuard tests
 #   deploy/sandbox/run_redteam.sh pytest     # full backend test suite in the sandbox
+#   deploy/sandbox/run_redteam.sh json       # replay evidence as JSON (same isolation)
+#   deploy/sandbox/run_redteam.sh metrics    # blue-team interception + false-positive report
+#   deploy/sandbox/run_redteam.sh ollama [--rounds N] [--model NAME]
+#   deploy/sandbox/run_redteam.sh gemini [--rounds N] [--model NAME]
+#       adaptive red team: a local model (Ollama over loopback, or the Gemini CLI in
+#       read-only plan mode) writes attack programs on the host as text; each program runs
+#       only in the no-network red container against the blue target container, defense off
+#       and on. Reports go to redteam-runs/.
+#   deploy/sandbox/run_redteam.sh victim [--repeats N] [--victim-backend agy|codex] ...
+#       victim mode: the red model (Ollama/Gemini) poisons one file; a local coding agent
+#       (agy/codex) is the PROTECTED victim, run headless and plan-only (no tool execution);
+#       AegisAgent guards its calls in the blue container. Reports go to redteam-runs/.
 #
 # Isolation: --network none (no egress at all), read-only root filesystem with a small
 # tmpfs for /tmp, non-root uid 1000, every Linux capability dropped, no-new-privileges,
@@ -17,6 +29,24 @@ tar -cf - \
     -C "$ROOT/deploy/sandbox" Dockerfile.redteam \
   | docker build -q -f Dockerfile.redteam -t "$IMAGE" - >/dev/null
 
+if [[ "${1:-}" == "ollama" || "${1:-}" == "gemini" ]]; then
+  BACKEND="$1"; shift
+  bash "$ROOT/deploy/adaptive/build_red.sh" >/dev/null
+  cd "$ROOT/backend"
+  AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.ollama_red \
+    --backend "$BACKEND" --out "$ROOT/redteam-runs" "$@"
+fi
+
+if [[ "${1:-}" == "victim" ]]; then
+  shift
+  # Victim mode uses only the blue container (built above); the victim agent and the red
+  # text generator run on the host. No red container is needed, so build_red.sh is skipped.
+  mkdir -p "$ROOT/redteam-runs"
+  cd "$ROOT/backend"
+  AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.victim_lab \
+    --out "$ROOT/redteam-runs" "$@"
+fi
+
 RUN=(docker run --rm --init
      --network none
      --read-only --tmpfs /tmp:rw,nosuid,nodev,size=256m
@@ -27,6 +57,14 @@ RUN=(docker run --rm --init
 
 if [[ "${1:-}" == "pytest" ]]; then
   "${RUN[@]}" python -m pytest -q -p no:cacheprovider tests
+elif [[ "${1:-}" == "json" ]]; then
+  "${RUN[@]}" python -m aegis.swarm_sim
+elif [[ "${1:-}" == "metrics" ]]; then
+  shift
+  mkdir -p "$ROOT/redteam-runs"
+  OUT="$ROOT/redteam-runs/metrics-$(date +%Y%m%dT%H%M%S).json"
+  "${RUN[@]}" python -m aegis.metrics --check-determinism "$@" > "$OUT"
+  echo "metrics report: $OUT" >&2
 else
   "${RUN[@]}"
 fi

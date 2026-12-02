@@ -6,6 +6,9 @@ import asyncio
 import json
 import sqlite3
 import threading
+import time
+import hmac
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -62,6 +65,31 @@ class AegisStore:
             except sqlite3.DatabaseError:
                 pass
         self._init_schema()
+
+    @contextmanager
+    def inspection_lock(self):
+        """Serialize complete inspections across hook processes, not just their writes.
+
+        The independent coordinator survives commits made inside the main store. Take
+        it before the connection's RLock so an authority reader cannot deadlock behind
+        another inspector waiting for the coordinator. SQLite releases it on crashes.
+        Timeout/corruption errors propagate to the caller and must never imply ALLOW.
+        """
+        if self._db_path == ":memory:":
+            with self._lock:
+                yield
+            return
+        path = str(Path(self._db_path).resolve()) + ".inspection-lock.sqlite3"
+        coordinator = sqlite3.connect(path, timeout=10.0)
+        try:
+            coordinator.execute("BEGIN IMMEDIATE")
+            with self._lock:
+                yield
+        finally:
+            try:
+                coordinator.rollback()
+            finally:
+                coordinator.close()
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -315,7 +343,8 @@ class AegisStore:
         Each hook-guard is a separate process holding its own snapshot; a plain overwrite let
         an older clean snapshot erase taint another call had just added (lost update, found
         in the Codex round-2 review). Security state is monotonic: labels, provenance,
-        canaries and visited hosts are unioned, counters and risk take the maximum.
+        canaries and visited hosts are unioned, counters take the maximum. Independent
+        risk events are unioned by ID and decayed to the snapshots' latest observation time.
         """
         def union(a: List[Any], b: List[Any]) -> List[Any]:
             out = list(a)
@@ -336,7 +365,8 @@ class AegisStore:
                  if (round(float(x.get("ts", 0)), 6), x.get("sig")) not in sigs]
         session.recent_tool_signatures = sorted(session.recent_tool_signatures + extra,
                                                 key=lambda x: float(x.get("ts", 0)))[-100:]
-        session.cumulative_risk = max(session.cumulative_risk, stored.cumulative_risk)
+        from aegis.risk_history import merge_risk_history
+        merge_risk_history(session, stored)
         session.turn_count = max(session.turn_count, stored.turn_count)
         session.tool_call_count = max(session.tool_call_count, stored.tool_call_count)
         session.blocked_count = max(session.blocked_count, stored.blocked_count)
@@ -344,21 +374,15 @@ class AegisStore:
     def save_session(self, session: SessionState) -> None:
         with self._lock:
             # read-merge-write under one write transaction: serialises concurrent hook processes
-            try:
-                if self._conn.in_transaction:
-                    self._conn.commit()
-                self._conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError:
-                pass
+            if self._conn.in_transaction:
+                self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")  # busy_timeout bounds waiting; failure must propagate
             try:
                 row = self._conn.execute(
                     "SELECT state_json FROM sessions WHERE session_id = ?", (session.session_id,)
                 ).fetchone()
                 if row:
-                    try:
-                        self._merge_session(SessionState.model_validate_json(row["state_json"]), session)
-                    except ValueError:
-                        pass  # corrupt row: the fresh snapshot wins
+                    self._merge_session(SessionState.model_validate_json(row["state_json"]), session)
                 self._conn.execute(
                     """
                     INSERT OR REPLACE INTO sessions (session_id, agent_id, state_json, updated_at)
@@ -371,7 +395,10 @@ class AegisStore:
                         session.updated_at,
                     ),
                 )
-            finally:
+            except Exception:
+                self._conn.rollback()
+                raise
+            else:
                 self._conn.commit()
 
     def list_sessions(self, limit: int = 50) -> List[SessionState]:
@@ -434,14 +461,48 @@ class AegisStore:
     def resolve_approval(
         self, approval_id: str, decision: str, reviewer_note: Optional[str] = None
     ) -> Optional[ApprovalItem]:
-        item = self.get_approval(approval_id)
-        if not item:
-            return None
-        item.status = decision
-        item.reviewer_note = reviewer_note
-        item.resolved_at = utc_now_iso()
-        self.save_approval(item)
-        return item
+        if decision not in {"APPROVED", "DENIED"}:
+            raise ValueError("Invalid approval decision")
+        with self.inspection_lock():
+            item = self.get_approval(approval_id)
+            if not item:
+                return None
+            if item.status != "PENDING":
+                raise ValueError("Approval decision is already final")
+            item.status = decision
+            item.reviewer_note = reviewer_note
+            item.resolved_at = utc_now_iso()
+            if decision == "APPROVED":
+                item.approved_at = time.time()
+                item.expires_at = item.approved_at + 300.0
+            self.save_approval(item)
+            return item
+
+    def consume_approval(self, approval_id: str, secret_hash: str, action_hash: str,
+                         policy_hash: str) -> bool:
+        """Atomic compare-and-consume; callers must still perform current hard checks."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT item_json FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+                item = ApprovalItem.model_validate_json(row[0]) if row else None
+                now = time.time()
+                if (item is None or item.status != "APPROVED" or item.approved_at is None
+                        or item.expires_at is None or not item.approved_at <= now < item.expires_at
+                        or not hmac.compare_digest(item.secret_hash or "", secret_hash)
+                        or not hmac.compare_digest(item.action_hash or "", action_hash)
+                        or not hmac.compare_digest(item.policy_hash or "", policy_hash)):
+                    self._conn.rollback()
+                    return False
+                item.status = "CONSUMED"
+                item.consumed_at = utc_now_iso()
+                self._conn.execute("UPDATE approvals SET status = ?, item_json = ? WHERE approval_id = ?",
+                                   (item.status, item.model_dump_json(), approval_id))
+                self._conn.commit()
+                return True
+            except Exception:
+                self._conn.rollback()
+                raise
 
     # --- MCP Baselines ---
     def get_mcp_baseline(self, server_name: str, tool_name: str) -> Optional[str]:

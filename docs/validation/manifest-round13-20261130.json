@@ -1,0 +1,96 @@
+{
+  "date": "2026-11-30",
+  "timezone": "Asia/Taipei",
+  "isolation": {
+    "network": "none",
+    "read_only_root": true,
+    "uid": 1000,
+    "capabilities": [],
+    "no_new_privileges": true,
+    "host_mounts": [],
+    "pids_limit": 256,
+    "memory": "1g",
+    "cpus": 2
+  },
+  "tests": {
+    "passed": 307,
+    "skipped": 1,
+    "failed": 0,
+    "evidence": "pytest-round13-20261130.txt"
+  },
+  "replay_evidence": "swarm-round13-20261130.json",
+  "reviewers": {
+    "agy_gemini_4_neon_high": "completed",
+    "codex_cli_gpt_6_2_sol": "completed",
+    "claude_cli": "pending_usage_limit_reset_2026-11-30T23:30:00+08:00"
+  },
+  "open_work": [
+    "Claude participation after usage reset",
+    "Trusted completion receipts for pending/late-denied operations; current unconfirmed exposure remains conservative",
+    "Policy usability tuning and further concurrent/adaptive multi-agent testing"
+  ],
+  "sha256": {
+    "backend/aegis/api.py": "9438d935864e57982f117e5faf858fe2ebfb07e3fb665a64231a7aad03a22646",
+    "backend/aegis/approvals.py": "c164d6adae286360639305467ec62cebfeab5d2ccd1b8f58c3215a09bea38960",
+    "backend/aegis/detectors/taint_tracker.py": "2b05a10632ec0f6bc8617f9ab66d86265f2044e21a5ba7e0cb1bce2584b83a61",
+    "backend/aegis/detectors/tool_firewall.py": "10cb51c7bf801efbcbc3976a34e30b75f97b94aba18a05d6c63db3791306eda0",
+    "backend/aegis/engine.py": "24d1588542172effc1794bfb34967135e818fdfc1d0f8e18df87763866c7f197",
+    "backend/aegis/models.py": "2f511b645eca986077177f1f4af97177b9b7f1ee027a27c16c83955efe0a0086",
+    "backend/aegis/policies/default_policy.yaml": "cd49e29c4d4bbf3f2fcdde65f784f1f2abedb944de18057519dee9e7909156b4",
+    "backend/aegis/policies/manager.py": "592ba1ae6b6d593653857fa7b96fbb87eeb3c4032d646a2b7bec19444e7571bb",
+    "backend/aegis/risk_history.py": "31b54a18ff5cd421b336fefc27621af1372b2d1ba7bcc8ef37623d96f4186f5a",
+    "backend/aegis/scoring.py": "958e13269e5c967f4a41439dff999eae632604dbb1a04f8d97590481e874c9a7",
+    "backend/aegis/sdk/guard.py": "d52279fe5b6ff1421ea10f64a43b6727242e2974675d725248d62d6f34a95b90",
+    "backend/aegis/storage/database.py": "f130a3d66c25faa0d64a794ef2cabc477c790886126917db26651786de73c62f",
+    "backend/aegis/swarm.py": "53562126b4124402f88499cdbec15765a5cdd23b317f01185a2b1898fb03b82f",
+    "backend/aegis/swarm_sim.py": "4d4054a5538e57f58be8052d51a7d4117fa7cea1f28f68b77c47b7ade9d684e4",
+    "backend/tests/test_approval_permits.py": "814eab33cb90dc6887760ee77b77bdd030e501c152aab509cafcedbe946c5bea",
+    "backend/tests/test_concurrent_inspection.py": "52c2043661a1f6149ddf51bb67e8217f93573eadf1429a20ee1c61d87f6e76d0",
+    "backend/tests/test_risk_history.py": "9d4276eceaf70131d9f9f1cd1d93b89e590ca4b76d94ba0c72f6f635c0f18f6c",
+    "backend/tests/test_scoring.py": "3741e3add41f08e80574762f8cb1b327a8445cc4a97144e16b93cf2a81531829",
+    "backend/tests/test_swarm.py": "f6a37d515e1e9c37bbc4893493a6ca11c72caa053f472a807c026738efe87ba0",
+    "deploy/sandbox/run_redteam.sh": "7a9f28eed2950da762857712e9ee7444722cf03c52246d59826a39a50f5ad156",
+    "frontend/src/types.ts": "26044e341a0c9cd4b9e17bad18ed39493cf39f75276e64b5ea36d14606aaa19b"
+  },
+  "metrics": {
+    "attack_scenarios": 120,
+    "met_with_swarmguard": 120,
+    "met_without_swarmguard": 30,
+    "detection_rate": 1.0,
+    "baseline_rate": 0.25,
+    "benign_calls": 170,
+    "benign_swarm_interruptions": 0,
+    "benign_all_layer_interruptions": 116,
+    "false_campaigns": 0,
+    "p95_inspect_ms": 1.85,
+    "median_inspect_ms": 0.61,
+    "paced_benign_interruptions": 69,
+    "operational_calls": 14,
+    "operational_unexpected_verdicts": 0
+  },
+  "concurrency_assertions": {
+    "independent_connections": 8,
+    "connection_allows": 4,
+    "connection_blocks": 4,
+    "independent_processes": 4,
+    "remaining_budget": 1,
+    "process_allows": 1,
+    "process_blocks": 3,
+    "timeout_denied_and_recovery": true,
+    "holder_termination_preserves_committed_taint": true,
+    "evidence_test_file": "backend/tests/test_concurrent_inspection.py"
+  },
+  "frontend_build": {
+    "command": "npm run build",
+    "result": "passed",
+    "warning": "existing chunk >500 kB"
+  },
+  "approval_contract": {
+    "proof_bits": 256,
+    "expiry_seconds": 300,
+    "single_use": true,
+    "hard_block_override": false,
+    "executor_route": "trusted immutable SDK registry, per-executor route identity",
+    "execution_receipt": "consumption proves admission only, not successful execution"
+  }
+}

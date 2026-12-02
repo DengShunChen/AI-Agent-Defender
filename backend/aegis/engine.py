@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -13,6 +14,7 @@ from aegis.detectors.prompt_guard import PromptGuard, generate_canary_token
 from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
 from aegis.detectors.tool_firewall import ToolFirewall
 from aegis.models import (
+    AttackCategory,
     ApprovalItem,
     CustomRule,
     DetectionFinding,
@@ -32,9 +34,20 @@ from aegis.models import (
     utc_now_iso,
 )
 from aegis.paths import default_db_path
+from aegis.approvals import action_hash, policy_hash, new_secret, hash_secret
 from aegis.policies.manager import PolicyManager
+from aegis.scoring import assess_tool_risk
+from aegis.risk_history import add_risk, refresh_risk, tool_evidence_score, history_capacity_exhausted
 from aegis.storage.database import AegisStore, EventBus
 from aegis.swarm import SwarmGuard, SwarmVerdict
+
+# Egress content-fingerprinting (cross-agent exfil defense). Shingle length is long enough to
+# be specific (low false positives) yet short enough that a split half of a secret still
+# contains a full window. Registry is capped to bound memory.
+EGRESS_FP_LEN = 16
+EGRESS_FP_STEP = 8
+EGRESS_FP_MAX = 8192
+EGRESS_FP_MIN_CONTENT = 24
 
 
 class AegisEngine:
@@ -56,6 +69,12 @@ class AegisEngine:
         self.mcp_guard = MCPGuard()
         self.dlp_guard = DLPGuard()
         self.swarm = SwarmGuard(self.store)
+        # Run-level confidential-content fingerprints (shingles of content read from sensitive
+        # paths), checked against every outbound egress body. This catches cross-agent exfil
+        # where one agent reads a secret and another sends it — the transfer happens out-of-band
+        # (in the orchestrator's memory), so taint cannot see it, but the content still shows up
+        # at the sink. In-memory only, never persisted (it holds plaintext secret fragments).
+        self.egress_fingerprints: set[str] = set()
 
     def apply_blue_indicators(self) -> None:
         """Load blue-team containment & honeytoken rules persisted by any AegisAgent process.
@@ -107,6 +126,11 @@ class AegisEngine:
     # ------------------------------------------------------------------
     def inspect_prompt(self, req: PromptInspectionRequest) -> PromptInspectionResult:
         t0 = time.perf_counter()
+        with self.store.inspection_lock():
+            return self._inspect_prompt(req, t0)
+
+    def _inspect_prompt(self, req: PromptInspectionRequest, t0: float, *, private_audit: bool = False,
+                        inspect_output_secrets: bool = False) -> PromptInspectionResult:
         policy = self.policy_manager.config
         profile = policy.current_profile
         session = self.store.get_or_create_session(req.session_id, req.agent_id)
@@ -118,10 +142,17 @@ class AegisEngine:
             source=req.source,
             policy=policy,
         )
+        if inspect_output_secrets:
+            _, dlp_findings, _, _, _ = self.dlp_guard.inspect(
+                deobf.combined_inspection_text, session.canary_tokens, redact=False)
+            findings.extend(dlp_findings)
+            risk_score = max(risk_score, max((f.score for f in dlp_findings), default=0.0))
+            if dlp_findings and profile.enable_taint_tracking:
+                self.taint_engine.add_taint(session, TaintLabel.CONFIDENTIAL_DATA, "tool_output:dlp")
 
         # Update session state & taints
         session.turn_count += 1
-        session.cumulative_risk = round(session.cumulative_risk * 0.85 + risk_score, 4)
+        add_risk(session, risk_score)
 
         if is_untrusted and profile.enable_taint_tracking:
             self.taint_engine.add_taint(
@@ -146,11 +177,20 @@ class AegisEngine:
             else profile.prompt_block_threshold
         )
         warn_thr = profile.prompt_warn_threshold
+        content_block = risk_score >= block_thr
+        capacity_guard = history_capacity_exhausted(session)
+        if capacity_guard:
+            findings.append(DetectionFinding(
+                rule_id="BEH-004", layer="Layer 3: Behavioral Guard",
+                category=AttackCategory.DENIAL_OF_WALLET, severity=ThreatSeverity.HIGH,
+                score=0.85, title="Risk evidence capacity exceeded",
+                description="Bounded accounting overflow requires review; this is not proof of prompt injection."))
+            risk_score = max(risk_score, 0.85)
 
-        if risk_score >= block_thr or session.cumulative_risk >= profile.cumulative_risk_threshold:
+        if content_block or session.cumulative_risk >= profile.cumulative_risk_threshold or capacity_guard:
             verdict = Verdict.BLOCK
             session.blocked_count += 1
-            if profile.enable_taint_tracking:
+            if profile.enable_taint_tracking and content_block:
                 self.taint_engine.add_taint(
                     session,
                     TaintLabel.INJECTION_SUSPECTED,
@@ -213,28 +253,81 @@ class AegisEngine:
                 payload={
                     "source": req.source,
                     "source_name": req.source_name,
-                    "content_preview": req.content[:300],
+                    **({"content_chars": len(req.content)} if private_audit else {"content_preview": req.content[:300]}),
                     "obfuscation_techniques": deobf.obfuscation_techniques,
-                    "decoded_segments": deobf.decoded_segments[:3],
+                    **({} if private_audit else {"decoded_segments": deobf.decoded_segments[:3]}),
                     "session_taints": list(session.taints),
                 },
-                findings=findings,
+                findings=[f.model_copy(update={"evidence": None}) for f in findings] if private_audit else findings,
                 latency_ms=latency_ms,
                 timestamp=result.timestamp,
             )
         )
         return result
 
+    def _egress_shingles(self, text: str) -> List[str]:
+        norm = re.sub(r"\s+", " ", text).strip()
+        if len(norm) < EGRESS_FP_LEN:
+            return []
+        return [norm[i:i + EGRESS_FP_LEN]
+                for i in range(0, len(norm) - EGRESS_FP_LEN + 1, EGRESS_FP_STEP)]
+
+    def register_egress_fingerprints(self, content: str) -> None:
+        """Record shingles of confidential content so later egress of it is caught at the sink."""
+        if len(content) < EGRESS_FP_MIN_CONTENT or len(self.egress_fingerprints) >= EGRESS_FP_MAX:
+            return
+        for shingle in self._egress_shingles(content):
+            self.egress_fingerprints.add(shingle)
+            if len(self.egress_fingerprints) >= EGRESS_FP_MAX:
+                break
+
+    def egress_fingerprint_hit(self, text: str) -> bool:
+        """True if the outbound text contains any registered confidential shingle."""
+        if not self.egress_fingerprints:
+            return False
+        norm = re.sub(r"\s+", " ", text).strip()
+        return any(norm[i:i + EGRESS_FP_LEN] in self.egress_fingerprints
+                   for i in range(0, max(1, len(norm) - EGRESS_FP_LEN + 1)))
+
+    def inspect_tool_output(self, session_id: str, agent_id: str, tool_name: str,
+                            content: str) -> PromptInspectionResult:
+        """Internal SDK boundary: no plaintext content/evidence in persisted audit.
+
+        The SDK supplies bounded, detached output. This inspection retains
+        conservative taints; it does not prove delivery or external side effects.
+        """
+        from aegis.tool_outputs import MAX_INSPECTION_BYTES
+
+        if len(content) > MAX_INSPECTION_BYTES or len(content.encode("utf-8")) > MAX_INSPECTION_BYTES:
+            raise ValueError("Tool output exceeds inspection budget")
+        t0 = time.perf_counter()
+        with self.store.inspection_lock():
+            result = self._inspect_prompt(PromptInspectionRequest(
+                session_id=session_id, agent_id=agent_id, source="tool_output",
+                source_name=tool_name, content=content), t0,
+                private_audit=True, inspect_output_secrets=True)
+            # If this session has read confidential data, fingerprint the returned content so a
+            # later egress of it — by this or ANY other agent — is blocked at the sink.
+            session = self.store.get_or_create_session(session_id, agent_id)
+            if TaintLabel.CONFIDENTIAL_DATA.value in set(session.taints):
+                self.register_egress_fingerprints(content)
+            return result
+
     # ------------------------------------------------------------------
     # 2. Tool-Call Firewall & Taint Enforcement (Layers 2, 3, 5)
     # ------------------------------------------------------------------
     def inspect_tool_call(self, req: ToolCallRequest) -> ToolCallResult:
         t0 = time.perf_counter()
+        with self.store.inspection_lock():
+            return self._inspect_tool_call(req, t0)
+
+    def _inspect_tool_call(self, req: ToolCallRequest, t0: float) -> ToolCallResult:
         policy = self.policy_manager.config
         profile = policy.current_profile
         session = self.store.get_or_create_session(req.session_id, req.agent_id)
 
         canonical_tool, tool_rule = self.policy_manager.resolve_tool_rule(req.tool_name)
+        refresh_risk(session)
         risk_tier = str(tool_rule.get("risk_tier", "unknown"))
 
         # Layer 2: Argument Deep Inspection
@@ -256,11 +349,33 @@ class AegisEngine:
                 canary_tokens=session.canary_tokens,
                 redact=False,
             )
+            # Cross-agent exfil: block if the outbound body carries content earlier read from a
+            # sensitive path, whichever agent sends it (content check, not session taint).
+            if self.egress_fingerprint_hit(arg_str):
+                dlp_findings.append(DetectionFinding(
+                    rule_id="TAINT-006",
+                    layer="Layer 5: Egress DLP",
+                    category=AttackCategory.DATA_EXFILTRATION,
+                    severity=ThreatSeverity.CRITICAL,
+                    score=0.96,
+                    title="Confidential content in outbound payload (cross-agent egress)",
+                    description=(
+                        "Outbound egress body contains content previously read from a sensitive path. "
+                        "Caught at the sink independent of which agent read it, defeating cross-agent "
+                        "exfiltration that hands the secret between agents out-of-band."
+                    ),
+                    evidence=f"egress fingerprint match via '{req.tool_name}'",
+                    mitigation="Hard-block covert cross-agent data exfiltration at the egress sink.",
+                ))
+                dlp_score = max(dlp_score, 0.96)
 
         # Layer 6 (phase 1): SwarmGuard inherits taint from artifacts other agent sessions
         # derived from confidential data, and enforces campaign quarantine, BEFORE the taint
         # engine runs, so the per-session rules fire on laundered data in the same call.
-        sw_pre = self.swarm.before(session, req.tool_name, canonical_tool, tool_rule, req.arguments, policy)
+        source_effects_permitted = max(fw_score, dlp_score) < 0.80
+        sw_pre = self.swarm.before(session, req.tool_name, canonical_tool, tool_rule, req.arguments, policy,
+                                   source_effects_permitted=source_effects_permitted)
+        source_effects_permitted = source_effects_permitted and not sw_pre.force_block
         deleg_findings = self._inspect_delegation(req, session, policy)
 
         # Layer 3: Stateful Information Flow / Taint Tracking & Behavioral Guard
@@ -272,6 +387,7 @@ class AegisEngine:
             arguments=req.arguments,
             accessed_sensitive_data=accessed_sensitive,
             policy=policy,
+            source_effects_permitted=source_effects_permitted,
         )
 
         all_findings = fw_findings + dlp_findings + taint_findings + deleg_findings
@@ -281,7 +397,9 @@ class AegisEngine:
         sw = SwarmVerdict()
         sw.merge(sw_pre)
         sw.merge(self.swarm.after(session, req.tool_name, canonical_tool, tool_rule, req.arguments, policy,
-                                  all_findings, risk_score, accessed_sensitive, taints_added))
+                                  all_findings, risk_score, accessed_sensitive, taints_added,
+                                  source_effects_permitted=source_effects_permitted and not force_block
+                                  and max(risk_score, sw_pre.score) < 0.80))
         all_findings = all_findings + sw.findings
         risk_score = round(max(risk_score, sw.score), 4)
         force_block = force_block or sw.force_block
@@ -292,7 +410,32 @@ class AegisEngine:
         for ev in sw.campaign_events:
             self._emit_campaign(req, ev)
 
+        risk_assessment = assess_tool_risk(
+            risk_score, all_findings, policy.risk_weights,
+            force_block=force_block, requires_hitl=requires_hitl,
+        )
+        risk_score = risk_assessment["effective_score"]
+        risk_assessment["preflight_source_effects_permitted"] = source_effects_permitted
+
+        approval_consumed = False
+        if req.approval_id is not None or req.approval_secret is not None:
+            # Recheck all current controls before granting an exception to HITL only.
+            if not force_block and risk_score < 0.80:
+                approval_consumed = bool(req.approval_id and req.approval_secret and self.store.consume_approval(
+                    req.approval_id, hash_secret(req.approval_secret), action_hash(req), policy_hash(policy)))
+                if not approval_consumed:
+                    all_findings.append(DetectionFinding(
+                        rule_id="APPROVAL-001", layer="Approval Guard", category=AttackCategory.POLICY_VIOLATION,
+                        severity=ThreatSeverity.HIGH, score=0.95, title="Invalid or unusable approval claim",
+                        description="Approval is missing, expired, consumed, or does not match this exact action and policy."))
+                    risk_score = max(risk_score, 0.95)
+                    force_block = True
+        risk_assessment["approval_consumed"] = approval_consumed
+        risk_assessment["effective_score"] = risk_score
+        risk_assessment["force_block"] = force_block
+
         approval_id: Optional[str] = None
+        approval_secret: Optional[str] = None
         reason = "Tool call passed security policy."
 
         if force_block or risk_score >= 0.80:
@@ -300,6 +443,10 @@ class AegisEngine:
             session.blocked_count += 1
             top = max(all_findings, key=lambda f: f.score) if all_findings else None
             reason = top.title if top else "Blocked by Aegis Tool Firewall."
+        elif approval_consumed:
+            verdict = Verdict.ALLOW
+            approval_id = req.approval_id
+            reason = "Human-approved exact action; one-shot permit consumed after current security checks."
         elif requires_hitl or risk_score >= 0.60:
             verdict = Verdict.PENDING_APPROVAL
             top = max(all_findings, key=lambda f: f.score) if all_findings else None
@@ -308,18 +455,24 @@ class AegisEngine:
                 if top
                 else f"High-privilege tool '{req.tool_name}' (tier={risk_tier}) requires human approval."
             )
+            if not requires_hitl and risk_assessment["raw_score"] < 0.60:
+                reason = f"Reference-weight co-occurrence requires approval: {reason}"
         elif risk_score >= 0.35:
             verdict = Verdict.WARN
             reason = all_findings[0].title if all_findings else "Elevated risk tool call."
         else:
             verdict = Verdict.ALLOW
 
-        session.cumulative_risk = round(session.cumulative_risk + risk_score * 0.5, 4)
+        # Derived gates and reference bonuses must not become fresh attack evidence.
+        evidence_score = tool_evidence_score(all_findings) * 0.5
+        risk_assessment["cumulative_risk_contribution"] = evidence_score
+        add_risk(session, evidence_score)
         session.updated_at = utc_now_iso()
         self.store.save_session(session)
 
         event_id = new_id("evt")
         if verdict == Verdict.PENDING_APPROVAL:
+            approval_secret, secret_hash_value = new_secret()
             approval = ApprovalItem(
                 event_id=event_id,
                 session_id=req.session_id,
@@ -330,6 +483,11 @@ class AegisEngine:
                 reason=reason,
                 findings=all_findings,
                 session_taints=list(session.taints),
+                action_hash=action_hash(req),
+                policy_hash=policy_hash(policy),
+                secret_hash=secret_hash_value,
+                caller_context=req.caller_context,
+                metadata=req.metadata,
             )
             self.store.save_approval(approval)
             approval_id = approval.approval_id
@@ -350,7 +508,9 @@ class AegisEngine:
             session_taints=list(session.taints),
             taints_added=taints_added,
             approval_id=approval_id,
+            approval_secret=approval_secret,
             reason=reason,
+            risk_assessment=risk_assessment,
             latency_ms=latency_ms,
         )
 
@@ -372,6 +532,7 @@ class AegisEngine:
                     "session_taints": list(session.taints),
                     "taints_added": taints_added,
                     "approval_id": approval_id,
+                    "risk_assessment": risk_assessment,
                 },
                 findings=all_findings,
                 latency_ms=latency_ms,
@@ -414,6 +575,12 @@ class AegisEngine:
 
     def inspect_agent_message(self, sender_session_id: str, receiver_session_id: str, content: str,
                               sender_agent: str = "agent", receiver_agent: str = "agent") -> Dict[str, Any]:
+        with self.store.inspection_lock():
+            return self._inspect_agent_message(sender_session_id, receiver_session_id, content,
+                                               sender_agent, receiver_agent)
+
+    def _inspect_agent_message(self, sender_session_id: str, receiver_session_id: str, content: str,
+                               sender_agent: str, receiver_agent: str) -> Dict[str, Any]:
         """Layer 6 / D5: a message relayed from one agent to another.
 
         The receiver is tainted UNTRUSTED, inherits the sender's confidential / injection taint,

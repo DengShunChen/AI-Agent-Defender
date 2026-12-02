@@ -1,0 +1,7 @@
+唯讀審查發現 **3 項中風險缺陷，未發現高風險缺陷**。共進行 5 次唯讀查閱，未執行測試、攻擊或動態紅隊程式，也未讀取憑證或資料庫內容。
+
+1. **中風險｜延後結果的清理失敗會漏記 `deferred`。** `result.close()` 先於事件寫入。若工具回傳已啟動的產生器，且其清理程式拋出例外，稽核只會留下 `started`，輸出仍會被扣留。修正時先持久化 `deferred`，再執行清理，並以獨立診斷欄位或事件記錄清理失敗。 [guard.py:185](/Users/chendengshun/AI_defender/backend/aegis/sdk/guard.py:185)
+2. **中風險｜字串雜湊失敗會漏記 `returned`。** Python 字串可以包含未配對的 Unicode 代理碼位，預設 UTF-8 編碼會拋出 `UnicodeEncodeError`。此時工具已返回，但稽核只留下 `started`，驗證器也未執行。修正時將雜湊設為輔助欄位，編碼失敗時仍寫入 `returned`，再依既有驗證與持久化條件決定是否交付。 [guard.py:191](/Users/chendengshun/AI_defender/backend/aegis/sdk/guard.py:191)
+3. **中風險｜驗證器拋出例外時，終態落在指定清單之外。** 驗證器回傳非 `True` 時會記 `output_blocked`，拋出例外時則記 `validation_raised`。只依指定六種狀態處理的消費端會漏算這類已扣留的輸出。修正時統一記為 `output_blocked`，並用原因欄位區分驗證器拒絕與驗證器出錯。 [guard.py:196](/Users/chendengshun/AI_defender/backend/aegis/sdk/guard.py:196)
+
+其餘指定條件在審查範圍內符合。`returned` 將外部效果標為 `unverified`。有設定驗證器時，只有 `is True` 才能通過。事件寫入與提交失敗會向上拋出，交付前的持久化失敗會阻止結果返回。同名路由在鎖內拒絕重複註冊。 [guard.py:136](/Users/chendengshun/AI_defender/backend/aegis/sdk/guard.py:136) · [guard.py:194](/Users/chendengshun/AI_defender/backend/aegis/sdk/guard.py:194) · [engine.py:93](/Users/chendengshun/AI_defender/backend/aegis/engine.py:93) · [database.py:174](/Users/chendengshun/AI_defender/backend/aegis/storage/database.py:174)

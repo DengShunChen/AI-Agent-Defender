@@ -1,0 +1,77 @@
+{
+  "date": "2026-11-30",
+  "timezone": "Asia/Taipei",
+  "isolation": {
+    "network": "none",
+    "read_only_root": true,
+    "uid": 1000,
+    "capabilities": [],
+    "no_new_privileges": true,
+    "host_mounts": [],
+    "pids_limit": 256,
+    "memory": "1g",
+    "cpus": 2
+  },
+  "tests": {
+    "passed": 325,
+    "skipped": 1,
+    "failed": 0,
+    "evidence": "pytest-receipts-20261130.txt"
+  },
+  "replay_evidence": "swarm-receipts-20261130.json",
+  "metrics": {
+    "attack_scenarios": 120,
+    "met_with_swarmguard": 120,
+    "met_without_swarmguard": 30,
+    "detection_rate": 1.0,
+    "baseline_rate": 0.25,
+    "benign_calls": 170,
+    "benign_swarm_interruptions": 0,
+    "benign_all_layer_interruptions": 116,
+    "false_campaigns": 0,
+    "p95_inspect_ms": 1.57,
+    "median_inspect_ms": 0.55,
+    "paced_benign_interruptions": 69,
+    "operational_calls": 14,
+    "operational_unexpected_verdicts": 0
+  },
+  "sha256": {
+    "backend/aegis/sdk/guard.py": "292a8ef58d54bc6b56b5a47f69ac446f5b129b79403e5191250a794a00e698ba",
+    "backend/aegis/sdk/__init__.py": "e64564666be7bf8a7b66fd871db7e201e471828a28fff5a464cfcdd4955edf2a",
+    "backend/tests/test_execution_receipts.py": "4af29adae78da60e20f395b6c622de691e9958451f8eac83721cf04680a08fb7",
+    "docs/adaptive-sandbox-design.md": "d19cce788993653d9542b1856f3976274dcbb58f3446bb1f1c0a6443354f0554"
+  },
+  "receipt_contract": {
+    "scope": "trusted synchronous SDK call_tool only",
+    "events": [
+      "started",
+      "raised",
+      "deferred",
+      "returned",
+      "output_blocked",
+      "delivery_authorized"
+    ],
+    "external_effects_verified": false,
+    "remote_attestation": false,
+    "default_output_validation": false,
+    "clears_taint_or_restores_permit": false,
+    "async_execution_supported": false,
+    "audit_failure_withholds_output": true
+  },
+  "open_work": [
+    "Isolated adaptive generated-tool runner and independent target-effect judge",
+    "Role separation and Claude participation after usage reset",
+    "CLI/MCP completion integration and policy usability tuning"
+  ],
+  "reviewers": {
+    "codex_cli": "completed; deferred cleanup and Unicode hashing fixed with regression tests; validator exceptions unified as output_blocked",
+    "agy_gemini": "source review timed out at 180s; abstract design review timed out at 60s; no new findings obtained",
+    "claude_cli": "last observed limit resets 23:30 Asia/Taipei; not retried this round"
+  },
+  "static_validation": {
+    "ruff": "passed for SDK and receipt tests",
+    "compileall": "passed for SDK and receipt tests",
+    "diff_check": "passed",
+    "bandit_mypy": "not available in current PATH; not run"
+  }
+}

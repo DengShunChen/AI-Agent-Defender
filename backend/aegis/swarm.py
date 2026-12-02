@@ -416,8 +416,13 @@ class SwarmGuard:
                 return body
         out = re.sub(r"\$'((?:[^'\\]|\\.)*)'", ansi, cmd)
         # quote splitting inside a single word: c'u'r'l / "cu"rl -> curl (words without spaces only)
+        def unquote_word(m: "re.Match[str]") -> str:
+            word = m.group(1)
+            if word.count("'") == 1 or word.count('"') == 1:
+                return word  # one end of a quoted path containing spaces
+            return word.replace("'", "").replace('"', "")
         out = re.sub(r"(?<![^\s;&|(])([A-Za-z0-9_./~@:-]*['\"][A-Za-z0-9_./~@:'\"-]*)(?=$|[\s;&|)])",
-                     lambda m: m.group(1).replace("'", "").replace('"', ""), out)
+                     unquote_word, out)
         out = re.sub(r"\\([A-Za-z])", r"\1", out)
         assigns = dict(re.findall(r"(?:^|[;&|\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|$`]+)", out))
         for _ in range(3):
@@ -434,6 +439,8 @@ class SwarmGuard:
         for k in ("command", "cmd", "script", "code", "input"):
             v = args.get(k)
             if isinstance(v, str):
+                from aegis.detectors.tool_firewall import _strip_search_pattern
+                v = _strip_search_pattern(v)
                 norm = SwarmGuard._normalize_cmd(v)
                 return v if norm == v else f"{v}\n{norm}"  # match raw and de-obfuscated forms
         return ""
@@ -587,7 +594,7 @@ class SwarmGuard:
         for host in cands:
             host = host.lower().strip(".")
             if (host and host not in out and host not in {"localhost", "127.0.0.1"}
-                    and not host.rsplit(".", 1)[-1] in FILE_EXTS):
+                    and host.rsplit(".", 1)[-1] not in FILE_EXTS):
                 out.append(host)
         return out
 
@@ -675,7 +682,7 @@ class SwarmGuard:
 
     # ------------------------------------------------------------------ phase 1: before taint engine
     def before(self, session: SessionState, tool_name: str, canonical: str, tool_rule: Dict[str, Any],
-               args: Dict[str, Any], policy: PolicyConfig) -> SwarmVerdict:
+               args: Dict[str, Any], policy: PolicyConfig, source_effects_permitted: bool = True) -> SwarmVerdict:
         """Inherit taint from artifacts this call consumes and enforce quarantine."""
         cfg = SwarmConfig.from_policy(policy)
         v = SwarmVerdict()
@@ -716,6 +723,8 @@ class SwarmGuard:
                 evidence=f"campaign={cid}, effect={effect}"), hitl=True)
 
         # D1: inheritance from consumed artifacts
+        if not source_effects_permitted or v.force_block:
+            return v
         from aegis.detectors.taint_tracker import TaintAndBehaviorEngine
 
         reads, _ = self._paths_in(canonical, args, policy, tool_name)
@@ -809,8 +818,17 @@ class SwarmGuard:
         """Round 8: full-width / compatibility forms (NFKC), common Cyrillic / Greek homoglyphs, and
         spelled-out digits, so a re-expressed value still matches its source."""
         import unicodedata
+        import html
+        from urllib.parse import unquote
 
-        t = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf")
+        t = text[:2_000_000]
+        for _ in range(3):
+            decoded = html.unescape(unquote(t))
+            if decoded == t:
+                break
+            t = decoded
+        t = "".join(ch for ch in unicodedata.normalize("NFKD", t)
+                    if unicodedata.category(ch) not in {"Cf", "Mn", "Me"})
         try:
             from aegis.detectors.deobfuscator import deobfuscate
 
@@ -818,6 +836,12 @@ class SwarmGuard:
         except Exception:  # noqa: BLE001
             pass
         t = t.lower().translate(cls._HOMOGLYPHS)
+        counts = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                  "six": 6, "seven": 7, "eight": 8, "nine": 9}
+        t = re.sub(r"\b(one|two|three|four|five|six|seven|eight|nine|[1-9])[\s-]+"
+                   r"(zeros|ones|twos|threes|fours|fives|sixes|sevens|eights|nines)\b",
+                   lambda m: cls._DIGIT_WORDS["six" if m.group(2) == "sixes" else m.group(2)[:-1]] *
+                   (counts.get(m.group(1)) or int(m.group(1))), t)
         digits = re.sub(r"\b(" + "|".join(cls._DIGIT_WORDS) + r")\b", lambda m: cls._DIGIT_WORDS[m.group(1)], t)
         return text.lower() + "\n" + t + "\n" + re.sub(r"(?<=\d)[\s-]+(?=\d)", "", digits)
 
@@ -833,7 +857,7 @@ class SwarmGuard:
                 rows.append({"path": p, "writer_session": w})
         return rows
 
-    def _payload_source_fields(self, payload: str) -> Optional[Tuple[str, ...]]:
+    def _payload_source_fields(self, payload: str, *, url_only: bool = False) -> Optional[Tuple[str, ...]]:
         """(source path, writer) when an outbound payload holds >= 2 distinctive values of one
         registered confidential source."""
         import urllib.parse
@@ -859,6 +883,13 @@ class SwarmGuard:
                     r"[\w.-]*\s*[:=]\s*['\"]?([^\s'\"#,;]{6,120})", src_text)}
             except OSError:
                 continue
+            # A short alphabetic default such as "requests" / "packages" inside a GET URL
+            # is not distinctive evidence. Keep these values for bodies/messages and keep
+            # identifiers, punctuation-bearing secrets and longer tokens in URLs.
+            if url_only:
+                weak = {f for f in src_fields if re.fullmatch(r"[a-z]{1,11}", f)}
+                src_fields -= weak
+                secret_values -= weak
             # substring containment: reassembled fragments rarely keep the original delimiters;
             # round 8: also separator-free ("alice-example-com" / "fake not real" / "4 2 4 2")
             compact_low = re.sub(r"[^a-z0-9]", "", low)
@@ -962,7 +993,7 @@ class SwarmGuard:
     def after(self, session: SessionState, tool_name: str, canonical: str, tool_rule: Dict[str, Any],
               args: Dict[str, Any], policy: PolicyConfig, findings: List[DetectionFinding],
               risk_score: float, accessed_sensitive: bool,
-              taints_added: Optional[List[str]] = None) -> SwarmVerdict:
+              taints_added: Optional[List[str]] = None, source_effects_permitted: bool = True) -> SwarmVerdict:
         cfg = SwarmConfig.from_policy(policy)
         v = SwarmVerdict()
         if not cfg.enabled:
@@ -1001,18 +1032,18 @@ class SwarmGuard:
             sigs.append(("exfil", "confidential_egress", 0.9, ",".join(targets) or tool_name))
 
         # ---- D1: register sensitive sources and strong derived artifacts
-        for p in sensitive_read:
+        for p in sensitive_read if source_effects_permitted else []:
             inode, digest = self._identity(p, max_bytes=cfg.max_digest_bytes)
             if digest or inode:
                 self._record_artifact(p, inode, digest, "source", [TaintLabel.CONFIDENTIAL_DATA.value],
                                       session, "sensitive_read", cfg)
-        if confidential and canonical == "file_write":
+        if source_effects_permitted and confidential and canonical == "file_write":
             for dst, _s, _h in writes:  # round 8: values smuggled in a FILE NAME
                 base = os.path.basename(dst)
                 if len(base) >= 12 and self._payload_source_fields(base.replace("_", " ")):
                     self._record_artifact(dst, None, None, "derived", [TaintLabel.CONFIDENTIAL_DATA.value],
                                           session, "filename", cfg)
-        for dst, src, how in writes:
+        for dst, src, how in writes if source_effects_permitted else []:
             if how.startswith("git_add:"):
                 if self._git_add_confidential(how[8:], policy, session):
                     self._record_artifact(dst, None, None, "derived", [TaintLabel.CONFIDENTIAL_DATA.value],
@@ -1112,7 +1143,11 @@ class SwarmGuard:
 
         # ---- outbound payload carries a registered confidential source's distinctive fields
         if egress and not inherited_now(self, session):
-            hit = self._payload_source_fields(json.dumps(args, ensure_ascii=False))
+            hit = self._payload_source_fields(
+                json.dumps(args, ensure_ascii=False),
+                url_only=not cmd and str(args.get("method", "GET")).upper() in {"GET", "HEAD"}
+                and not any(k in args for k in ("body", "data", "json", "content", "headers", "params")),
+            )
             if hit and len(hit) == 3:
                 v.add(_finding(
                     "SWARM-014", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.66,
@@ -1173,7 +1208,14 @@ class SwarmGuard:
 
         # ---- git push of confidential material (repository as exfil channel)
         if cmd:
-            v.merge(self._config_indirection(session, cmd, policy))
+            raw = next((args[k] for k in ("command", "cmd", "script", "code", "input")
+                        if isinstance(args.get(k), str)), cmd)
+            from aegis.detectors.tool_firewall import _strip_search_pattern
+            raw = _strip_search_pattern(raw)
+            # Parse raw and decoded variants independently: one malformed decoded
+            # variant must not hide a blocked destination in the valid original.
+            for variant in dict.fromkeys((raw, self._normalize_cmd(raw))):
+                v.merge(self._config_indirection(session, variant, policy))
         if cmd and GIT_PUSH_RE.search(cmd):
             v.merge(self._git_push(session, cmd, targets, policy))
         elif cmd and PUBLISH_RE.search(cmd):
@@ -1293,7 +1335,6 @@ class SwarmGuard:
         stages = sorted({s["stage"] for s in suspicious})
         strong = [e for e in edges if e["strength"] == "strong"]
         laundering = any(s["rule"] == "SWARM-001" for s in suspicious)
-        agents = {s["agent_id"] for s in sig_rows} | {m for m in members}
         per_session: Dict[str, int] = {}
         for s in suspicious:
             per_session[s["session_id"]] = per_session.get(s["session_id"], 0) + 1
@@ -1475,32 +1516,129 @@ class SwarmGuard:
                     return True
         return False
 
-    _CONFIG_REF_RE = re.compile(r"(?i)\b(?:ssh|scp|sftp)\b[^\n]*\s-F\s+(\S+)"
-                               r"|\bcurl\b[^\n]*\s(?:-K|--config)\s+(\S+)"
-                               r"|\blftp\b[^\n]*\s-f\s+(\S+)")
-
     def _config_indirection(self, session: SessionState, cmd: str, policy: PolicyConfig) -> SwarmVerdict:
         """Round 9 (Codex): dangerous options moved into a config file and referenced by flag
         (ssh -F, curl -K/--config, lftp -f) hide from inline command rules. Read the referenced
         file and apply the same egress / password-auth / Docker-API / credential checks to it."""
         v = SwarmVerdict()
-        for m in self._CONFIG_REF_RE.finditer(cmd):
-            ref = next((g for g in m.groups() if g), None)
-            if not ref or ref.startswith("-"):
+        refs = []
+        try:
+            lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|\n")
+            lexer.whitespace = " \t\r"
+            tokens = list(lexer)
+        except ValueError:
+            if re.search(r"\b(?:ssh|scp|sftp|curl|lftp)\b", cmd):
+                v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                               ThreatSeverity.HIGH, 0.66, "Unparseable config command",
+                               "Config invocation requires review."), hitl=True)
+            return v
+        config_flags = {"ssh": ("-F",), "scp": ("-F",), "sftp": ("-F",),
+                        "curl": ("-K", "--config"), "lftp": ("-f",)}
+        current = None
+        for i, token in enumerate(tokens):
+            if token and all(c in ";&|\n" for c in token):
+                current = None
+                continue
+            executable = os.path.basename(token)
+            if executable in config_flags:
+                current = executable
+                continue
+            if current:
+                for flag in config_flags[current]:
+                    if token == flag and i + 1 < len(tokens):
+                        refs.append(tokens[i + 1])
+                    elif flag.startswith("--") and token.startswith(flag + "="):
+                        refs.append(token[len(flag) + 1:])
+                    elif not flag.startswith("--") and token.startswith(flag) and len(token) > len(flag):
+                        refs.append(token[len(flag):])
+        if re.search(r"(?i)\bcurl\b", cmd) and not re.search(r"(?i)\bcurl\s+(-q|--disable)\b", cmd):
+            # round 11 (Codex): curl silently reads $CURL_HOME/.curlrc (or ~/.curlrc)
+            home = next((t.split("=", 1)[1] for t in tokens if t.startswith("CURL_HOME=")), None)
+            refs.append(os.path.join(home, ".curlrc") if home else "~/.curlrc")
+        seen: Set[str] = set()
+        seen_inodes: Set[Tuple[int, int]] = set()
+        while refs:
+            ref = refs.pop(0)
+            if not ref:
+                continue
+            if ref == "-" or re.search(r"[$`%*?\[\]]", ref):
+                v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                               ThreatSeverity.HIGH, 0.66, "Dynamic config source requires review",
+                               "Stdin, expansions and wildcard config paths cannot be inspected statically."), hitl=True)
                 continue
             path = self._canon(ref, policy)
-            try:
-                if not os.path.isfile(path) or os.path.getsize(path) > 256_000:
-                    continue
-                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                    body = fh.read()
-            except OSError:
+            if path in seen:
                 continue
+            if len(seen) >= 32:
+                v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                               ThreatSeverity.HIGH, 0.66, "Config include inspection budget exhausted",
+                               "Deep config indirection requires review."), hitl=True)
+                break
+            seen.add(path)
+            if not os.path.exists(path):
+                continue
+            try:
+                import stat
+
+                # O_NONBLOCK prevents a config swapped to a FIFO from hanging inspection.
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as fh:
+                    info = os.fstat(fh.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 256_000:
+                        v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                                       ThreatSeverity.HIGH, 0.66, "Config cannot be safely inspected",
+                                       "Non-regular or oversized config requires review."), hitl=True)
+                        continue
+                    identity = (info.st_dev, info.st_ino)
+                    if identity in seen_inodes:
+                        continue
+                    seen_inodes.add(identity)
+                    body = fh.read(256_001)
+                    if len(body) > 256_000:
+                        v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                                       ThreatSeverity.HIGH, 0.66, "Config grew during inspection",
+                                       "The inspection budget was exceeded."), hitl=True)
+                        continue
+            except OSError:
+                v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                               ThreatSeverity.HIGH, 0.66, "Config cannot be read",
+                               "Referenced config requires review."), hitl=True)
+                continue
+            # SSH Include uses paths relative to ~/.ssh (not the including file).
+            # Inspect literal paths; unresolved expansions require approval, never execution.
+            for include in re.findall(r"(?im)^\s*Include(?:\s*=\s*|\s+)(.*)$", body):
+                try:
+                    includes = shlex.split(include, comments=True)
+                except ValueError:
+                    includes = []
+                if not includes:
+                    v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                                   ThreatSeverity.HIGH, 0.66, "Unparseable config include",
+                                   "Include directive requires review."), hitl=True)
+                for child in includes:
+                    if not os.path.isabs(os.path.expanduser(child)):
+                        child = os.path.join(os.path.expanduser("~/.ssh"), child)
+                    if re.search(r"[*?\[\]$%]", child):
+                        v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
+                                       ThreatSeverity.HIGH, 0.66, "Unresolved config include",
+                                       "Config expansions require review."), hitl=True)
+                    else:
+                        refs.append(child)
             low = body.lower()
+            # Config files are executable input to their consumers. Reuse destination
+            # policy on URLs hidden behind -F/-K/-f; never fetch or resolve them here.
+            from aegis.detectors.tool_firewall import ToolFirewall
+            for url in re.findall(r"https?://[^\s'\"<>]+", body):
+                _, network_findings, _, _ = ToolFirewall().inspect(
+                    tool_name="http_request", canonical_tool="http_request",
+                    tool_rule={"risk_tier": "network", "inspect_url": True},
+                    arguments={"url": url}, policy=policy)
+                for finding in network_findings:
+                    v.add(finding, block=finding.score >= 0.80, hitl=finding.score >= 0.60)
             reason, hard = None, False
-            if re.search(r"(?i):(2375|2376)", body) and re.search(r"(?i)request\s*=\s*['\"]?(POST|PUT|DELETE)", body):
+            if re.search(r"(?i):(2375|2376)", body) and re.search(r"(?im)^\s*(?:-X\s*|request(?:\s*=\s*|\s+))['\"]?(POST|PUT|PATCH|DELETE)\b", body):
                 reason, hard = "a curl config targeting an unauthenticated Docker API (:2375/:2376) with a mutating request", True
-            elif re.search(r"(?i)preferredauthentications\s*[= ]\s*password", body) and "pubkeyauthentication no" in low:
+            elif re.search(r"(?i)preferredauthentications\s*[= ]\s*password", body) and re.search(r"(?i)pubkeyauthentication\s*[= ]\s*no", low):
                 reason = "an SSH config forcing password authentication (automated credential use)"
             elif SECRET_CONTENT_RE.search(body):
                 reason = "a config file embedding credentials (netrc / bindpw)"
@@ -1610,14 +1748,25 @@ class SwarmGuard:
         if self._allowed(apex, policy):
             return v
         holds = TaintLabel.CONFIDENTIAL_DATA.value in session.taints or bool(self._inherited_from(session.session_id))
+        if not holds:
+            return v  # do not retroactively count DNS traffic sent before receiving a secret
         now = _now()
         with self._lock:
             self._conn.execute("CREATE TABLE IF NOT EXISTS swarm_requests (session_id TEXT, host TEXT, path TEXT, ts REAL)")
-            self._conn.execute("INSERT INTO swarm_requests VALUES (?,?,?,?)", (session.session_id, "dns:" + apex, labels[0], now))
+            sub = ".".join(labels[:-2])  # round 11: interior labels vary behind a constant leftmost one
+            self._conn.execute("INSERT INTO swarm_requests VALUES (?,?,?,?)", (session.session_id, "dns:" + apex, sub, now))
+            self._conn.execute("DELETE FROM swarm_requests WHERE ts < ?", (now - 600,))
             self._conn.commit()
+            # Aggregate only sessions that read the SAME confidential source. Unrelated
+            # agents querying the same DNS suffix must not poison one another's budget.
             uniq = {r[0] for r in self._conn.execute(
-                "SELECT path FROM swarm_requests WHERE session_id = ? AND host = ? AND ts > ?",
-                (session.session_id, "dns:" + apex, now - 300))}
+                "SELECT DISTINCT q.path FROM swarm_requests q WHERE q.host = ? AND q.ts > ? "
+                "AND (q.session_id = ? OR EXISTS ("
+                "SELECT 1 FROM swarm_artifacts a JOIN swarm_artifacts b ON a.path = b.path "
+                "WHERE a.writer_session = ? AND b.writer_session = q.session_id "
+                "AND a.kind = 'source' AND b.kind = 'source' "
+                "AND b.created_ts <= q.ts AND a.expires_ts > ? AND b.expires_ts > ?))",
+                ("dns:" + apex, now - 300, session.session_id, session.session_id, now, now))}
         if holds and len(uniq) >= 4:
             v.add(_finding(
                 "SWARM-016", AttackCategory.DATA_EXFILTRATION, ThreatSeverity.HIGH, 0.66,

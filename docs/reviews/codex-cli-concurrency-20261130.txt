@@ -1,0 +1,19 @@
+The sidecar closes the snapshot race if every process locks the same coordinator before reading policy state and holds it until the decision’s state changes are committed. `BEGIN IMMEDIATE` serializes writers to that sidecar. It does not make the main database’s commits atomic.
+
+**Implementation requirements**
+
+- Gate every path that can change rate, cumulative, or provenance state, including background updates and resets. Load the snapshot after acquiring the coordinator, bypass or invalidate stale caches, and commit any budget charge or reservation before returning an allow decision. Tool execution can stay outside the lock if admission reserves the budget it consumes. Define how partial commits and retries affect accounting.
+- Enforce coordinator → store lock ordering across all call paths. A nested public inspection that opens a fresh sidecar connection can wait on its own outer transaction. Use internal methods that assume the lock is held, or explicitly reuse the outer acquisition. Keep callbacks and cross-agent waits outside the critical section. On timeout or coordinator failure, return a retryable denial, and ensure cleanup closes the connection even if rollback fails. Measure queue wait on both success and timeout paths.
+- `realpath` collapses symlink aliases, while hard links, bind mounts, and different container mount layouts can produce different sidecars for the same database. Resolve SQLite URI and relative paths against the database actually opened. Enforce a stable, shared coordinator location and prevent sidecar replacement or deletion while any worker is active. For shared in-memory databases, all handles to the same database must use the same process-local lock.
+
+**Theoretical limits**
+
+SQLite provides no FIFO admission guarantee. The design coordinates only participants sharing a coordinator on a filesystem with reliable SQLite locking. A crash can release the coordinator after some main-database commits have already persisted.
+
+**Three essential tests**
+
+1. Start independent processes behind a barrier with one budget slot left. Mix all three inspection entry points and verify exactly one allow and the expected persisted charge.
+2. Exercise real lock nesting, force coordinator contention, and terminate the holder after a main-store commit. Verify bounded failure, recovery, and correct accounting on retry.
+3. Open the same database through supported path aliases and verify shared serialization. Verify unsupported identities are rejected and shared in-memory handles use one lock.
+
+A read-only container root can still provide a writable temporary mount for test databases and SQLite journals.

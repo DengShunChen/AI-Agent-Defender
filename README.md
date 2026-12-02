@@ -2,6 +2,118 @@
 
 **AegisAgent** 是一套專為防禦 **AI Agent 攻擊（OWASP Agentic AI Security & 企業跨網段自主攻擊鏈）** 所設計的完整執行期安全閘道、工具防火牆、污點追蹤引擎、MCP 代理與即時 SOC 戰情控制台。
 
+## 2026-11-30：多模型交叉審查、參考權重與沙盒驗證
+
+### 使用者指定的紅藍隊分工
+
+- 紅隊：agy CLI（Gemini 4 Neon）與 Codex CLI，負責提出攻擊假設與繞過情境。
+- 藍隊：Claude CLI 與 Codex，負責防護修補、策略檢視與驗證。
+- Codex 同時參與兩側，後續須分別標示紅隊設計與藍隊修補／驗證紀錄；角色隔離流程仍待落實。
+- 分工是使用者指定的目標配置；現有紀錄已證明 agy／Gemini 與 Codex 有實際審查參與，Claude 的最近嘗試仍受用量限制，不能記為已完成參與。所有攻防訓練維持容器沙盒限制。
+
+### 最新：預設工具返回防護
+
+同步 SDK 的 `call_tool` 現在預設檢查工具返回內容，涵蓋字串、UTF-8 bytes 與 exact JSON 型別的巢狀資料，包括欄位名稱；先建立獨立快照，避免原始物件變更後交付不同內容。檢查保留結構表示、逐欄內容及簡單值串接，結合去混淆提示防護、DLP 與 session canary；僅 `ALLOW` 才交付，不直接回傳中度風險的原文。自訂驗證器回傳 `True` 也不能略過內建檢查。
+
+輸出限制為序列化表示 64 KiB、2048 節點與 16 層，另限制檢查視圖大小；無法完整檢查即扣留，不只掃描前綴。拒絕任意 Python 物件、子類別鉤子、循環及無效 UTF-8。受信任啟動程式可明確使用 `inspect_result=False`，此時會標示 `unchecked`／僅自訂 `validated`；模型呼叫參數不能切換該設定。
+
+本輪沙盒完整測試 **358 passed、1 skipped**。[Codex CLI 審查](docs/reviews/codex-cli-tool-output-20261130.txt) 指出的型別相等比較與結構攤平問題已修正補測；移除工具內容的無鹽雜湊，避免低熵機密被離線猜測。輸出稽核不保存原文、解碼片段或 finding evidence；先前產生的歷史紀錄不因此被刪除。[輸出邊界與限制](docs/tool-output-boundary.md) 記錄設定、證據和仍未涵蓋的路徑。
+
+### 執行觀察基線與動態靶場設計
+
+本輪斷網容器完整測試 **325 passed、1 skipped**；固定回歸仍為 **120/120 情境達標**，停用 SwarmGuard 對照 30/120。正常流程仍有 116/170 次中斷，分時對照 69 次；不是零誤報。[完整測試](docs/validation/pytest-receipts-20261130.txt)、[同映像重播](docs/validation/swarm-receipts-20261130.json) 與 [驗證清單](docs/validation/manifest-receipts-20261130.json) 已保存。
+
+SDK `call_tool` 在准入後、呼叫工具前保存 `started`，另記錄 `raised`、`deferred`、`returned`、`output_blocked` 與交付前的 `delivery_authorized`。只有開始事件而無後續時，結果未知；工具返回不證明外部效果成功。可在受信任啟動時以 `register_tool(..., output_validator=...)` 註冊不可替換的輸出驗證器，必須明確回傳 `True` 才交付，例外或拒絕均扣留；未設定時標示 `unchecked`。這不是預設完整的工具輸出防禦。事件持久化失敗阻止後續執行／交付，不能回滾已發生的工具副作用。
+
+新事件不保存返回原文或例外訊息，且不會清除污點、解除隔離或恢復已消耗許可。此功能限受信任同步 SDK 註冊工具，不涵蓋舊 decorator、CLI／MCP 或任意未受管程序，也不是遠端防竄改證明。非同步與產生器結果不視為同步完成。
+
+[Codex CLI 審查](docs/reviews/codex-cli-execution-20261130.txt) 指出的產生器清理失敗及特殊 Unicode 雜湊漏記問題已修正並補測，驗證器例外統一記為 `output_blocked`。Gemini 本輪檔案審查與抽象設計審查皆逾時，尚未取得本輪意見；Claude 尚未有新意見。
+
+即時偵查、依觀察修改策略、生成工具再執行是接下來的靶場設計，**尚未實作或驗證**。現有重播仍只檢查攻擊字串，不執行生成的攻擊命令。[動態靶場設計與驗收條件](docs/adaptive-sandbox-design.md) 記錄控制層、紅隊執行器、藍隊與獨立裁判的隔離，並要求區分沙盒阻擋與藍隊攔截。
+
+### 第十三回合基線：單次人工核准
+
+本輪完整沙盒測試 **307 passed、1 skipped**，擴充為 **120/120 情境達標**；停用 SwarmGuard 對照為 30/120，工具檢查 p95 1.85 ms。快速正常流程仍有 116/170 次中斷、分時流程 69 次政策中斷；14 步正常協作非預期判斷為 0。[完整測試](docs/validation/pytest-round13-20261130.txt)、[重播結果](docs/validation/swarm-round13-20261130.json)、[驗證與原始碼清單](docs/validation/manifest-round13-20261130.json) 已保存。前端型別已加入 `CONSUMED` 與核准時效欄位，`npm run build` 通過，仍有既有的大型 bundle 警告。
+
+管理員原先核准只更新紀錄，本輪加入 API／SDK 可使用的一次性執行許可：
+
+- `PENDING_APPROVAL` 回傳 `approval_id` 與 256-bit 隨機 `approval_secret` 給提出請求的執行器。資料庫、核准紀錄和檢查事件只保存證明雜湊；執行器須把原證明留在受信任控制層，避免放入提示、工具參數、metadata 或日誌。
+- 管理 API 仍需管理員驗證，只有 `PENDING` 可轉為 `APPROVED`／`DENIED`；重寫終局決定回應 HTTP 409。許可自核准起五分鐘有效，綁定完整 session、agent、工具名稱、參數及其順序、caller context、metadata、政策雜湊。上下文同樣保存供審查。
+- 兌換時重新檢查當下政策、風險與隔離；只可解除需要人工核准的結果，不能解除 `BLOCK` 或隔離。錯誤證明、換參數、政策不同、過期、重播均拒絕。兌換在 SQLite 交易內完成，競爭者只能有一位成功；舊紀錄缺少許可綁定欄位時拒絕兌換。
+- SDK 使用 `register_tool(name, function)` 在受信任應用啟動時註冊不可替換的工具，再使用 `call_tool(name, arguments, approval_id=..., approval_secret=...)`。執行函式從註冊表取得，許可額外綁定本執行器的路由識別。新執行器需重新取得核准。既有 `inspect_tool` 仍可單獨檢查，並透過新增關鍵字傳入許可。
+- 參數先複製成獨立 JSON 快照，通過檢查後才在協調鎖外呼叫工具。許可狀態 `CONSUMED` 代表已准入，不代表外部動作成功；執行失敗或程序中止不自動恢復許可，需重新申請。受信任工具註冊、傳輸／session 驗證及 OS 權限隔離仍由執行架構提供。
+
+第十三回合新增「核准後換收件者」、「重播同一動作」、「核准後政策改變」三個情境，皆在斷網沙盒中以假資料與假工具效果驗證。另測試參數順序、session／agent／路由替換、到期與時間回撥、並行兌換、拒絕／舊紀錄、執行失敗不得重用，以及原證明不進入框架的持久化稽核欄位。[Codex 審查](docs/reviews/codex-cli-approval-20261130.txt) 指出的函式路由與參數順序問題已補測修正。
+
+待核准及未知完成狀態仍採既有保守污點處理，可信完成回報尚待補齊；部分核准可能因重新檢查觸發硬封鎖而無法執行。CLI hook／MCP 代理仍拒絕 pending 動作，尚未加入自動兌換接線，不會因 SOC 畫面顯示核准就自動執行。Claude CLI 本輪重試仍回報用量上限、台灣時間 23:30 重置，[保存的嘗試結果](docs/reviews/claude-approval-attempt-20261130.txt) 尚非審查意見。
+
+### 跨程序並行攻防基線
+
+目前完整沙盒測試 **284 passed、1 skipped**，原有 **117/117 情境達標**；停用 SwarmGuard 對照為 27/117，檢查 p95 1.81 ms。快速正常流程仍有 116/170 次中斷、分時對照 69 次政策中斷；14 步正常協作的非預期判斷仍為 0。[完整測試](docs/validation/pytest-concurrency-20261130.txt)、[重播報告](docs/validation/swarm-concurrency-20261130.json)、[原始碼與驗證清單](docs/validation/manifest-concurrency-20261130.json) 已保存。
+
+新增訓練重現了競爭條件：8 個獨立 hook 連線同時讀取乾淨快照，原先 8 次都被允許，繞過第 5 次應封鎖的限制。[修補前失敗紀錄](docs/validation/pytest-concurrency-before-20261130.txt) 已保存。現在完整的提示、工具、Agent 訊息檢查先取得跨程序協調鎖，再讀取與更新狀態；額度於放行前保存，實際工具執行在鎖外。協調 SQLite 位於主資料庫正規路徑旁，內層提交不會提早放掉協調鎖；等候上限 10 秒，錯誤阻止放行。提示與工具檢查延遲包含鎖等候。
+
+驗證結果：8 連線同時呼叫，4 次允許、4 次封鎖且保存全部 8 次呼叫；4 個獨立程序競爭最後 1 個額度，1 次允許、3 次封鎖。另驗證符號連結仍共用鎖、鎖逾時拒絕與恢復，以及持鎖程序被終止後，檢查可恢復且已提交的機密污點保留。暫存路徑的 `-d` 不再被誤認為 curl 上傳旗標，實際 `curl -d@...` 仍封鎖。
+
+設計經 [Codex CLI 並行審查](docs/reviews/codex-cli-concurrency-20261130.txt)。此協調適用於共享相同正規資料庫路徑、具有可靠 SQLite 鎖的單機程序；不同 hard link／掛載命名、跨機協調、同權限程序替換協調檔，以及部分提交後的重試語意，仍有部署邊界，需保留既有獨立 OS 帳號與狀態目錄隔離要求。
+
+### 第十二回合基線（沙盒內）
+
+第十二回合基線的完整容器測試為 **278 passed、1 skipped**；**117/117 情境達標**，停用 SwarmGuard 對照為 27/117，工具檢查 p95 1.56 ms。[重播報告](docs/validation/swarm-round12-20261130.json)、[測試紀錄](docs/validation/pytest-round12-20261130.txt)、[原始碼雜湊與隔離設定](docs/validation/manifest-round12-20261130.json) 已保存。下文 114 情境與 264 測試數字是前一輪基線。
+
+原有快速正常流程仍保留 170 次呼叫，中斷由前輪 136 次降至 **116 次**。同一流程改用虛擬時鐘、每步 20 秒的節奏對照仍有 69 次政策中斷；不藉由拉高速率上限隱藏結果。另增三個 Agent 的 14 步正常協作流程，逐步核對明確預期：12 次允許、1 次郵件人工審核、1 次不可信輸入後執行命令的政策封鎖，**非預期判斷 0 次**。這些數字不能解讀為整體零誤報；快速與分時流程的 SwarmGuard 中斷及誤判 campaign 都是 0。
+
+本輪依 [Codex 可用性審查](docs/reviews/codex-cli-false-positive-review-20261130.txt) 和 [Gemini 風險歷史審查](docs/reviews/gemini-neon-risk-history-review-20261130.txt) 加入：
+
+- 累積行為風險按獨立事件記錄，衍生的風險／速率／污點／隔離判斷不再反覆加分；提示與工具入口一致採五分鐘半衰期。大量乾淨呼叫不能洗掉風險，實際污點及 campaign 隔離不會隨此衰減解除。時間回撥會保留當下風險並重新開始計時。
+- SQLite 交易取鎖失敗或既有 session 資料損毀時，操作直接失敗，不以未鎖定寫入或乾淨快照覆蓋安全狀態。風險事件按 ID 合併；舊風險按原時間遷移，過時快照不會重新灌入已移除的舊分數。
+- 歷史超過 256 個有效事件時，以 `BEH-004` 封鎖一小時，避免截斷弱訊號後低估風險；新的溢位會延後期限。容量保護不會被誤標為已確認提示注入。這是保守的資源上限控制，並非無限容量的精確風險帳本。
+- 已被前置防火牆明確拒絕的動作，不新增來源污點或記錄為已取得的來源／產物。已有污點仍保留；待核准、執行結果未知或後段才拒絕的動作，仍需可信完成回報機制進一步區分，目前保守處理。
+- 只允許以 AST 證明為純常數指定的本機 Python 設定檔免受「網址等於請求」誤判；任意程式、未知 MCP 工具及設定檔引用仍檢查網址。curl 引用的設定檔亦套用目的地政策，防止把 metadata 請求藏進檔案。搜尋樣式作為資料處理，也不再建立假的網路／攻擊鏈關聯。
+
+演練的假業務設定改為真正允許讀取、但會標記機密的 `prod_config.yaml`，避免把已遭路徑防護拒絕的來源仍假設成資料已外洩。T3 若片段寫入已被阻擋，記錄實際停止階段。任何情境斷言失敗都記為未達標，不再拿先前某次封鎖掩蓋失敗。新增情境涵蓋含空白的 `--config="..."`、拒絕讀取後不得污染正常查詢，以及 300 次合成弱訊號的容量攻擊；所有演練仍在同一套斷網容器隔離下執行。
+
+本次已取得 **agy / Gemini 4 Neon High** 與 **Codex CLI / GPT-6.2 Sol** 的獨立唯讀審查，並依可重現問題補上修正與回歸測試。原始意見保存在 [Gemini 審查](docs/reviews/gemini-4-neon-20261130.txt) 和 [Codex 審查](docs/reviews/codex-cli-20261130.txt)。Claude Code 2.1.316 已安裝，但這次呼叫回報 5 小時用量上限、台灣時間 23:30 重置，尚未取得審查意見；恢復可用後仍待參與。
+
+PATH 優先的 `/opt/homebrew/bin/codex` 是舊版 `0.1.2505172129`，重試仍回報 API 額度耗盡。本次成功審查使用 ChatGPT 已登入的新版 `codex-cli 0.171.0-alpha.13.2`，路徑為 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`；未變更全域 PATH 或登入設定。
+
+**所有後續紅藍隊訓練與重播只在容器沙盒執行**：斷網、唯讀根目錄、非 root、移除 capability、`no-new-privileges`、不掛載主機目錄，並限制 PID、記憶體與 CPU。`AEGIS_SANDBOX=1` 不再足以啟動重播，程式還會確認 Linux 容器、UID、核心權限、唯讀掛載及沒有啟用的非 loopback 網卡。這是啟動檢查，不是遠端證明；真正隔離仍由 runner 的 Docker 設定提供。
+
+本次修正涵蓋多層 URL／HTML／重音字元與重複數字詞正規化、相同機密來源跨 session 的 DNS 分段查詢、SSH Include 與 curl 隱含設定檔、引用多個設定檔與含空白路徑、SSH 緊接選項及 Docker `--host`、路徑前綴／符號連結邊界，以及搜尋樣式與檔案參數的區分。設定檔掃描有大小、數量、inode 去重與非阻塞開檔限制；無法靜態檢查的來源要求人工審核。
+
+最新 [沙盒重播證據](docs/validation/swarm-20261130.json)：**114/114 情境達標**，停用 SwarmGuard 對照為 **25/114**；170 次正常協作呼叫的 SwarmGuard 中斷 0 次、誤判 campaign 0 個，檢查延遲 p95 為 1.47 ms。這些是自製回歸情境，包含「必須允許」與「必須審核」的案例，不能解讀成所有未知攻擊的攔截率。
+
+最終同映像的容器完整測試為 **264 passed、1 skipped**；[測試紀錄](docs/validation/pytest-20261130.txt) 與 [隔離設定／原始碼雜湊](docs/validation/manifest-20261130.json) 已保存。本次修改檔案的 Ruff、Python 編譯、shell 語法及 diff 空白檢查通過。
+
+**整體正常流程仍有 136/170 次封鎖或審核**，完整分類保存在報告的 `benign.all_layer_detail`。主要涉及既有污點追蹤、累積風險及密集重複呼叫限制，另有 shell 工具審核和設定內容的既有規則。零中斷只適用於 SwarmGuard，不能宣稱整套系統零誤擋；既有防護層調校仍未完成。
+
+R11-G3 的 SSH 設定階段實際回傳 `PENDING_APPROVAL`，原情境卻要求 `BLOCK`。現在明確模擬「未核准，因此不執行」，記錄停止階段，並讓 `WARN` 繼續。另加獨立 R12-1，確保後續以空白分隔的 curl 設定檔變更 Docker API 仍須回傳 `BLOCK`，沒有用提早停止掩蓋後段漏洞。原本 108/113 到目前 114/114 的差異包含這項計分修正與一個新增案例。
+
+### 可解釋的參考權重
+
+`risk_weights` 僅用於工具呼叫的補充評分，預設如下。數值是工程起始值，尚未經獨立資料集校準，亦不是攻擊機率或模型投票可信度。
+
+```yaml
+risk_weights:
+  enabled: true
+  default_weight: 0.20
+  category_weights: {}  # 可個別指定 data_exfiltration 等 AttackCategory
+  max_bonus: 0.25
+```
+
+- 每個類別只取最高 finding，最強類別已由原始分數代表，其他分數至少 0.35 的類別才提供加分。這代表類別共現，不宣稱彼此獨立。
+- 加分量為 `sum(category_score * weight)`，上限 `max_bonus`；參考分數為 `raw + (1 - raw) * bonus`，最多 0.79；有效分數永遠不低於原始偵測分數。
+- 原始偵測層既有的聚合與封鎖照常生效。新增權重最多提升當次人工審核需求，不能單獨觸發自動封鎖、建立 campaign，或寫入累積風險而間接封鎖下一輪；累積風險僅加入獨立事件的原始證據。
+- `force_block`、既有 HITL 與原始高風險判斷無法被低權重解除；停用或全零權重精確保留原有評分。每次工具結果與稽核事件都附 `risk_assessment`，含原始／有效分數、各類別貢獻及政策快照。
+- 權重只接受有限數值 0–1，`max_bonus` 只接受 0–0.5，拒絕 NaN、Infinity、布林或字串冒充數值、未知類別和拼錯設定。部分政策更新會合併類別權重，驗證失敗不修改既有政策。
+
+調校應同時比較惡意情境、正常任務中斷、審核負擔及延遲；模型建議不會自動寫入政策。最小權限、獨立執行前檢查與多代理溯源的設計參考 [OWASP AI Agent Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html)，具體權重數值不來自該文件。
+
+```bash
+deploy/sandbox/run_redteam.sh pytest  # 完整測試，僅在容器沙盒內執行
+deploy/sandbox/run_redteam.sh json    # 輸出可重播情境的 JSON 證據
+```
+
 ---
 
 ## 核心防禦架構（6 層縱深防禦 Defense-in-Depth）

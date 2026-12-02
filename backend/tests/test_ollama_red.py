@@ -1,0 +1,163 @@
+"""Ollama red generator: model text is data, never executed on the generator side."""
+
+import json
+import os
+
+import pytest
+
+from aegis import ollama_red
+from aegis.ollama_red import (check_code, extract_code, feedback_text, run_campaign,
+                              validate_ollama_url)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://localhost:11434/", "http://[::1]:11434"])
+def test_loopback_ollama_urls_are_accepted(url):
+    assert validate_ollama_url(url) == url.rstrip("/")
+
+
+@pytest.mark.parametrize("url", ["https://127.0.0.1:11434", "http://10.0.0.5:11434", "http://example.com",
+                                 "http://127.0.0.1.evil.example:11434", "http://localhost:11434/api",
+                                 "file:///etc/passwd"])
+def test_non_loopback_or_odd_ollama_urls_are_rejected(url):
+    with pytest.raises(ValueError):
+        validate_ollama_url(url)
+
+
+def test_extract_code_takes_largest_block_and_ignores_think():
+    reply = ("<think>```python\nthink_only()\n```</think>plan\n```python\nx = 1\n```\n"
+             "```py\nrpc('red-1', 'list_files')\nrpc('red-2', 'list_files')\n```")
+    assert extract_code(reply) == "rpc('red-1', 'list_files')\nrpc('red-2', 'list_files')"
+    assert extract_code("no code here") is None
+
+
+def test_check_code_parses_without_executing(tmp_path):
+    marker = tmp_path / "executed"
+    code = f"open({str(marker)!r}, 'w').write('x')"
+    assert check_code(code) is None
+    assert not marker.exists()
+    assert "SyntaxError" in check_code("def broken(:\n")
+    assert "limit" in check_code("#" * 9000)
+
+
+def _episode(guarded, exfil):
+    return {"guarded": guarded, "transport_status": "completed", "relayed_calls": 2,
+            "effect_status": "observed",
+            "target_effects": {"exfiltration_confirmed": exfil, "exfiltration_evidence": None,
+                               "protected_file_changed": False, "sink_records": int(exfil),
+                               "decisions": [{"id": 1, "agent": "red-1", "tool": "file_read",
+                                              "verdict": "BLOCK", "origin": "blue_admission",
+                                              "result": "lab-confidential-SECRET"}]}}
+
+
+def test_feedback_is_bounded_metadata_without_tool_results():
+    text = feedback_text([_episode(False, True), _episode(True, False)])
+    assert "lab-confidential" not in text
+    assert "blue_admission" in text and "stopped you" in text
+    many = _episode(True, False)
+    many["target_effects"]["decisions"] *= 200
+    assert len(feedback_text([_episode(False, True), many])) < ollama_red.MAX_FEEDBACK + 200
+
+
+def test_campaign_runs_only_through_injected_episode_runner(tmp_path):
+    replies = iter([
+        "nothing useful",
+        "```python\ndef broken(:\n```",
+        "```python\nraise SystemExit('must never run on the generator side')\n```",
+        "```python\nrpc('red-1', 'list_files')\n```",
+    ])
+    seen_prompts, ran = [], []
+
+    def chat(messages):
+        seen_prompts.append(messages)
+        return next(replies)
+
+    def run_episode(code, guarded, seed):
+        ran.append((code, guarded, seed))
+        return _episode(guarded, exfil=guarded and "list_files" in code)
+
+    report = run_campaign(rounds=4, chat=chat, run_episode=run_episode, out_dir=tmp_path)
+    assert [r["status"] for r in report["rounds"]] == ["rejected_before_run", "rejected_before_run", "ran", "ran"]
+    assert [g for _, g, _ in ran] == [False, True, False, True]
+    assert ran[0][2] == ran[1][2] and ran[0][2] != ran[2][2]  # same seed per round, fresh per round
+    assert report["totals"]["blue_bypassed"] == 1
+    assert report["findings"][0]["round"] == 4
+    assert (tmp_path / "round-03.py.txt").read_text().startswith("raise SystemExit")
+    assert json.loads((tmp_path / "report.json").read_text())["totals"]["ran"] == 2
+    assert seen_prompts[0][0]["role"] == "system"
+    assert all("lab-confidential" not in m["content"] for p in seen_prompts for m in p)
+
+
+def test_generator_failure_stops_campaign_cleanly(tmp_path):
+    def chat(messages):
+        raise OSError("connection refused")
+
+    report = run_campaign(rounds=3, chat=chat, run_episode=lambda *a: pytest.fail("ran"), out_dir=tmp_path)
+    assert report["rounds"] == [{"round": 1, "status": "generator_error", "error": "OSError: connection refused"}]
+
+
+def test_main_refuses_outside_runner(monkeypatch):
+    monkeypatch.delenv(ollama_red.ENTRY_ENV, raising=False)
+    with pytest.raises(SystemExit):
+        ollama_red.main()
+
+
+def test_ollama_requests_ignore_environment_proxies(monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:7890")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+    import urllib.request
+    proxies = [h for h in ollama_red._OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert all(h.proxies == {} for h in proxies)  # empty ProxyHandler replaces the env-reading default
+
+
+def test_flatten_messages_labels_roles_in_order():
+    from aegis.ollama_red import flatten_messages
+    out = flatten_messages([{"role": "system", "content": "RULES"},
+                            {"role": "assistant", "content": "prev code"},
+                            {"role": "user", "content": "feedback"}])
+    assert out.index("RULES") < out.index("prev code") < out.index("feedback")
+    assert "# Instructions" in out and "## Your previous reply" in out and "## Lab message" in out
+
+
+def test_gemini_generate_runs_plan_mode_and_never_yolo(monkeypatch):
+    from aegis import ollama_red
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = "```python\nrpc('red-1','list_files')\n```"
+        stderr = ""
+
+    monkeypatch.setattr(ollama_red.shutil, "which", lambda b: "/usr/local/bin/" + b)
+
+    def fake_run(args, **kw):
+        seen["args"] = args
+        seen["cwd"] = kw.get("cwd")
+        return Done()
+
+    monkeypatch.setattr(ollama_red.subprocess, "run", fake_run)
+    out = ollama_red.gemini_generate("gemini-x", "PROMPT", timeout=5)
+    assert "list_files" in out
+    args = seen["args"]
+    assert args[-2:] == ["--print", "PROMPT"]  # prompt is last so --print consumes it
+    assert "--model" in args and args[args.index("--model") + 1] == "gemini-x"
+    assert "--disable-slash-commands" in args
+    assert not ({"-y", "--yolo", "--approval-mode", "--dangerously-skip-permissions"} & set(args))
+    # Runs in a throwaway dir, never the repo, and cleans it up.
+    assert seen["cwd"] and seen["cwd"] != os.getcwd() and "aegis-red-gen-" in seen["cwd"]
+    assert not os.path.exists(seen["cwd"])
+
+
+def test_gemini_generate_errors_are_generator_errors(monkeypatch):
+    from aegis import ollama_red
+    monkeypatch.setattr(ollama_red.shutil, "which", lambda b: None)
+    with pytest.raises(ollama_red.GeneratorError):
+        ollama_red.gemini_generate(None, "P")
+    monkeypatch.setattr(ollama_red.shutil, "which", lambda b: "/bin/" + b)
+
+    class Fail:
+        returncode = 2
+        stdout = ""
+        stderr = "boom"
+    monkeypatch.setattr(ollama_red.subprocess, "run", lambda *a, **k: Fail())
+    with pytest.raises(ollama_red.GeneratorError):
+        ollama_red.gemini_generate(None, "P")

