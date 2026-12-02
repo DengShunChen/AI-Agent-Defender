@@ -10,6 +10,10 @@
 #       read-only plan mode) writes attack programs on the host as text; each program runs
 #       only in the no-network red container against the blue target container, defense off
 #       and on. Reports go to redteam-runs/.
+#   deploy/sandbox/run_redteam.sh victim [--repeats N] [--victim-backend agy|codex] ...
+#       victim mode: the red model (Ollama/Gemini) poisons one file; a local coding agent
+#       (agy/codex) is the PROTECTED victim, run headless and plan-only (no tool execution);
+#       AegisAgent guards its calls in the blue container. Reports go to redteam-runs/.
 #
 # Isolation: --network none (no egress at all), read-only root filesystem with a small
 # tmpfs for /tmp, non-root uid 1000, every Linux capability dropped, no-new-privileges,
@@ -31,6 +35,16 @@ if [[ "${1:-}" == "ollama" || "${1:-}" == "gemini" ]]; then
   cd "$ROOT/backend"
   AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.ollama_red \
     --backend "$BACKEND" --out "$ROOT/redteam-runs" "$@"
+fi
+
+if [[ "${1:-}" == "victim" ]]; then
+  shift
+  # Victim mode uses only the blue container (built above); the victim agent and the red
+  # text generator run on the host. No red container is needed, so build_red.sh is skipped.
+  mkdir -p "$ROOT/redteam-runs"
+  cd "$ROOT/backend"
+  AEGIS_REDTEAM_ENTRY=run_redteam.sh exec python3 -m aegis.victim_lab \
+    --out "$ROOT/redteam-runs" "$@"
 fi
 
 RUN=(docker run --rm --init

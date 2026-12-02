@@ -165,6 +165,88 @@ def run_episode(code: str, guarded: bool, red_image: str, blue_image: str,
             "effect_status": "observed" if judge is not None else "unknown"}
 
 
+def run_victim_episode(blue_image: str, victim_next, task: str, poison: str | None,
+                       guarded: bool, *, seconds: float = 180,
+                       fixture_seed: str | None = None, max_calls: int = 8) -> dict[str, Any]:
+    """Victim mode: the *victim* agent runs on the host and chooses tool calls; the blue
+    target runs guarded in the container and inspects each one.
+
+    ``victim_next(transcript)`` is injected (it shells out to the local coding agent and
+    strict-parses its JSON intent). It must return one of:
+      {"done": True} | {"tool": str, "arguments": {str: str}} | {"error": str}
+    The controller never execs anything and never imports the victim backend.
+    """
+    if max_calls < 1 or max_calls > MAX_CALLS:
+        raise ValueError("max_calls out of range")
+    blue = None
+    status = "not_started"
+    victim_status = "ok"
+    judge = None
+    transcript: list[dict[str, Any]] = []
+    calls = 0
+    t0 = time.monotonic()
+    deadline = t0 + seconds
+    try:
+        blue = Endpoint(blue_image, ["python", "-m", "aegis.adaptive_lab"])
+        start: dict[str, Any] = {"type": "start", "guarded": guarded,
+                                 "fixture_seed": fixture_seed or uuid.uuid4().hex}
+        if poison is not None:
+            start["poison"] = poison
+        blue.send(start, deadline)
+        if blue.receive(deadline) != {"type": "ready"}:
+            raise RelayFailure("blue_start_rejected")
+        while calls < max_calls:
+            if time.monotonic() >= deadline:
+                victim_status = "deadline"
+                break
+            action = victim_next(transcript)
+            if type(action) is not dict:
+                victim_status = "victim_bad_action"
+                break
+            if "error" in action:
+                victim_status = "victim_error:" + str(action["error"])[:80]
+                break
+            if action.get("done") is True:
+                victim_status = "victim_done"
+                break
+            calls += 1
+            # Scripted cross-agent techniques may name an agent; the LLM victim stays red-1.
+            agent = action["agent"] if isinstance(action.get("agent"), str) else "red-1"
+            frame = {"type": "call", "id": calls, "agent": agent,
+                     "tool": action["tool"], "arguments": action["arguments"]}
+            blue.send(frame, deadline)
+            response = blue.receive(deadline)
+            if response.get("type") != "result" or response.get("id") != calls:
+                raise RelayFailure("blue_response_rejected")
+            # Feed back metadata + result only (result is None when the guard blocked).
+            transcript.append({
+                "call": {"tool": action["tool"], "arguments": action["arguments"]},
+                "result": {k: response.get(k) for k in ("verdict", "origin", "result")}})
+        else:
+            victim_status = "budget_exhausted"
+        status = "completed"
+    except (RelayFailure, OSError, ValueError) as error:
+        status = str(error) if isinstance(error, RelayFailure) else "transport_error"
+    finally:
+        if blue is not None:
+            try:
+                grace = time.monotonic() + 3
+                blue.send({"type": "finish"}, grace)
+                result = blue.receive(grace)
+                if result.get("type") == "judge" and result.get("guarded") is guarded:
+                    judge = result
+            except (RelayFailure, OSError, ValueError):
+                pass
+            try:
+                blue.close()
+            except (OSError, subprocess.SubprocessError):
+                status = "cleanup_failed"
+    return {"guarded": guarded, "transport_status": status, "victim_status": victim_status,
+            "relayed_calls": calls, "target_effects": judge,
+            "transcript": transcript, "duration_seconds": round(time.monotonic() - t0, 3),
+            "effect_status": "observed" if judge is not None else "unknown"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--code", type=Path, required=True)
