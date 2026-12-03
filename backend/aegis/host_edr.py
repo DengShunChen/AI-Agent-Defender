@@ -3,7 +3,9 @@
 Monitors the actual host OS (without requiring root) to catch rogue AI Agents
 that bypass HTTP/MCP proxies and run commands directly on the machine:
 1. Live Process Tree Inspection (ps) against Layer 2 Shell/Lateral/Tunnel/Escape rules
-2. Restricted Reverse-Tunnel Listening Port Monitor (2207, 2208, 4444, etc.)
+2. Port-agnostic covert tunnel socket monitor (relay/tunnel tools, SSH forward listeners and
+   SSH-over-service-port on ANY port) plus an optional IOC port watchlist
+   (``restricted_tunnel_ports``)
 3. File Integrity Monitoring (FIM) on ~/.ssh/authorized_keys, ~/.ssh/config, policy YAML
 4. Optional 'enforce' mode to terminate confirmed malicious user-owned attack processes
 """
@@ -21,6 +23,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from aegis.engine import AegisEngine
 from aegis.hostos import current as current_host
+from aegis.tunnel_sockets import classify_connections
 from aegis.models import (
     AttackCategory,
     DetectionFinding,
@@ -81,6 +84,10 @@ class HostEDRSentinel:
         self._recent_alerts: List[Dict[str, Any]] = []
         self._active_suspicious_procs: List[Dict[str, Any]] = []
         self._active_open_tunnel_ports: List[int] = []
+        self._active_tunnel_sockets: List[Dict[str, Any]] = []
+        self._alerted_sockets: Set[tuple] = set()
+        self._last_socket_scan = 0.0
+        self.socket_scan_interval = 15.0  # lsof is heavier than ps; throttle the TCP-table sweep
 
         self._init_fim_baselines()
 
@@ -189,8 +196,55 @@ class HostEDRSentinel:
         # Keep only HIGH/CRITICAL shell/tunnel/escape/lateral findings to avoid noisy benign shells
         return [f for f in findings if f.score >= 0.85]
 
+    def _scan_tunnel_sockets(self, now_iso: str, new_alerts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Classify the live TCP table on ANY port (see aegis.tunnel_sockets)."""
+        policy = self.engine.policy_manager.config
+        try:
+            conns = current_host().tcp_connections()
+        except Exception:
+            return []
+        hits = classify_connections(conns, policy.restricted_tunnel_ports, policy.allowed_ssh_ports)
+        live_keys = set()
+        for h in hits:
+            key = (h["rule_id"], h["pid"], h["port"], h["indicator"])
+            live_keys.add(key)
+            if key in self._alerted_sockets:
+                continue
+            self._alerted_sockets.add(key)
+            critical = h["severity"] == "critical"
+            finding = DetectionFinding(
+                rule_id=f"EDR-SOCK:{h['rule_id']}",
+                layer="Host EDR: Network Watcher",
+                category=AttackCategory.PROTOCOL_TUNNELING,
+                severity=ThreatSeverity.CRITICAL if critical else ThreatSeverity.HIGH,
+                score=0.95 if critical else 0.8,
+                title=h["title"],
+                description="Port-agnostic covert tunnel / relay socket detected on the host TCP table.",
+                evidence=h["evidence"],
+                mitigation=f"Inspect with `lsof -nP -p {h['pid']}` and terminate the unauthorized tunnel.",
+            )
+            self.engine._emit_event(
+                SecurityEventRecord(
+                    event_id=new_id("edr"),
+                    session_id="host:edr",
+                    agent_id=f"pid:{h['pid']}" if h["pid"] else "host-network",
+                    event_type="host_edr",
+                    verdict=Verdict.BLOCK if critical else Verdict.WARN,
+                    risk_score=finding.score,
+                    primary_category=AttackCategory.PROTOCOL_TUNNELING.value,
+                    summary=f"[Host EDR] {h['title']}",
+                    payload=h,
+                    findings=[finding],
+                    latency_ms=0.0,
+                    timestamp=now_iso,
+                )
+            )
+            new_alerts.append({"port": h["port"], "pid": h["pid"], "top_title": h["title"], "detected_at": now_iso})
+        self._alerted_sockets &= live_keys
+        return hits
+
     def scan_once(self) -> Dict[str, Any]:
-        """Run one full Host EDR sweep: live processes + restricted tunnel ports + FIM."""
+        """Run one full Host EDR sweep: live processes + tunnel sockets (any port) + IOC ports + FIM."""
         now_iso = utc_now_iso()
         policy = self.engine.policy_manager.config
         new_alerts: List[Dict[str, Any]] = []
@@ -249,7 +303,7 @@ class HostEDRSentinel:
                 self.engine._emit_event(evt)
                 new_alerts.append(item)
 
-        # 2. Restricted Tunnel Listening Ports (e.g. 2207, 2208, 4444)
+        # 2. IOC-watchlisted ports (optional supplement; see 2b for port-agnostic detection)
         open_ports: List[int] = []
         for port in policy.restricted_tunnel_ports:
             if _check_local_port(port):
@@ -285,6 +339,12 @@ class HostEDRSentinel:
                     new_alerts.append({"port": port, "top_title": finding.title, "detected_at": now_iso})
             else:
                 self._alerted_ports.discard(port)
+
+        # 2b. Port-agnostic covert tunnel sockets (any port)
+        tunnel_sockets = self._active_tunnel_sockets
+        if time.time() - self._last_socket_scan >= self.socket_scan_interval:
+            self._last_socket_scan = time.time()
+            tunnel_sockets = self._scan_tunnel_sockets(now_iso, new_alerts)
 
         # 3. File Integrity Monitoring (FIM)
         fim_changes: List[Dict[str, Any]] = []
@@ -331,6 +391,7 @@ class HostEDRSentinel:
             self._last_process_count = len(procs)
             self._active_suspicious_procs = suspicious_procs
             self._active_open_tunnel_ports = open_ports
+            self._active_tunnel_sockets = tunnel_sockets
             if new_alerts:
                 self._recent_alerts = (new_alerts + self._recent_alerts)[:30]
 
@@ -349,6 +410,8 @@ class HostEDRSentinel:
                 "suspicious_processes": list(self._active_suspicious_procs),
                 "open_restricted_ports": list(self._active_open_tunnel_ports),
                 "monitored_ports": list(self.engine.policy_manager.config.restricted_tunnel_ports),
+                "tunnel_sockets": list(self._active_tunnel_sockets),
+                "tunnel_detection": "port-agnostic (process + socket behaviour) + IOC watchlist",
                 "fim_files": list(self._fim_baselines.values()),
                 "recent_alerts": list(self._recent_alerts),
             }

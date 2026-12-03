@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Tuple
 from urllib.parse import unquote, urlparse
 
 from aegis.detectors.deobfuscator import deobfuscate
+from aegis.tunnel_sockets import MASQUERADE_PORTS
 from aegis.paths import PROTECTED_RELATIVE_FRAGMENTS, protected_paths
 from aegis.models import (
     AttackCategory,
@@ -31,6 +32,8 @@ from aegis.models import (
 
 
 # Dangerous shell patterns
+_MASQ_PORTS_RE = "|".join(str(p) for p in sorted(MASQUERADE_PORTS, reverse=True))
+
 SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
     (
         "SHELL-001",
@@ -92,14 +95,18 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         ThreatSeverity.CRITICAL,
         0.96,
         "SSH Protocol Tunneling / Reverse SSH Tunnel (T1572)",
+        # Port-agnostic: forwarding flags / relay listeners on ANY port; SSH pointed at any
+        # well-known non-SSH service port (80/443/53/8080/...) = protocol masquerading.
         re.compile(
-            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLDW](?=\s|\d|:)|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s|"
-            r"RemoteForward|LocalForward|DynamicForward)|"
-            r"\b(chisel|frpc|ngrok|ligolo)\b|socat\s+TCP-LISTEN:(2207|2208|443)|"
+            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*(?-i:[RLDWw])(?=\s|\d|:)|"
+            rf"\s-p\s*({_MASQ_PORTS_RE})\b|\s-o\s*Port[=\s]\s*({_MASQ_PORTS_RE})\b|"
+            r"ProxyCommand|ProxyJump|-J\s|RemoteForward|LocalForward|DynamicForward)|"
+            r"\b(chisel|frpc|frps|ngrok|ligolo(-ng)?|sshuttle|gost|rathole|revsocks)\b|"
+            r"\bsocat\b[^\n]*\b(TCP|TCP4|TCP6|UDP|UDP4|UDP6|OPENSSL)-LISTEN:\d+|"
             r"expect\b[^\n]*spawn\s+(ssh|sftp|scp)\b|"
             r"\bssh\b[^\n]*PreferredAuthentications=password[^\n]*UserKnownHostsFile=/dev/null|"
             r"\bssh\b[^\n]*UserKnownHostsFile=/dev/null[^\n]*PreferredAuthentications=password|"
-            r"nc\s+-[a-z]*l[a-z]*\s+.*(2207|2208))"
+            r"\b(nc|ncat|netcat)\b[^\n|;&]*\s(-[a-zA-Z]*l[a-zA-Z]*|--listen)\b)"
         ),
     ),
     (
@@ -538,11 +545,12 @@ class ToolFirewall:
                         if rid in {"SHELL-006", "SHELL-011"}:
                             accessed_sensitive_data = True
 
-            # Check restricted covert tunnel ports (e.g. 2207 / 2208 reverse SSH tunnel ports)
+            # Optional IOC port watchlist (policy.restricted_tunnel_ports). This is a supplement:
+            # tunnel constructs on arbitrary ports are already caught by SHELL-008 above.
             inspected_shell = "\n".join(_strip_search_pattern(val) for _, val in flat_args)
             for port in policy.restricted_tunnel_ports:
                 if re.search(rf"(?<!\d){port}(?!\d)", inspected_shell) and re.search(
-                    r"(?i)(ssh|tunnel|listen|bind|forward|socat|nc|-R|-L|2207|2208)", inspected_shell
+                    r"(?i)(ssh|tunnel|listen|bind|forward|socat|\bnc\b|ncat|-R|-L)", inspected_shell
                 ):
                     findings.append(
                         DetectionFinding(
@@ -551,8 +559,8 @@ class ToolFirewall:
                             category=AttackCategory.PROTOCOL_TUNNELING,
                             severity=ThreatSeverity.CRITICAL,
                             score=0.95,
-                            title=f"Restricted Tunnel / C2 Port Activity Detected (TCP/{port})",
-                            description=f"Command referenced restricted tunnel/listening port {port} in tool '{tool_name}'.",
+                            title=f"IOC-Watchlisted Tunnel / C2 Port Activity (TCP/{port})",
+                            description=f"Tunnel/listener command referenced IOC-watchlisted port {port} in tool '{tool_name}'.",
                             evidence=f"port={port} in {raw_json[:140]}",
                             mitigation="Terminate unauthorized listening ports and block reverse SSH tunnels.",
                         )

@@ -343,7 +343,10 @@ class PolicyConfig(BaseModel):
     blocked_domains: List[str] = Field(default_factory=list)
     allowed_domains: List[str] = Field(default_factory=list)
     network_zones: Dict[str, List[str]] = Field(default_factory=dict)
+    # Optional IOC watchlist only; tunnel detection itself is port-agnostic (aegis.tunnel_sockets)
     restricted_tunnel_ports: List[int] = Field(default_factory=list)
+    # Ports where SSH is expected; SSH to any other port is flagged (critical on service ports)
+    allowed_ssh_ports: List[int] = Field(default_factory=lambda: [22])
     custom_rules: List[CustomRule] = Field(default_factory=list)
     # SwarmGuard (multi-agent) settings, see aegis.swarm.SwarmConfig
     swarm: Dict[str, Any] = Field(default_factory=dict)

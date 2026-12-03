@@ -263,6 +263,17 @@ export interface HostEdrStatus {
   }>;
   open_restricted_ports: number[];
   monitored_ports: number[];
+  tunnel_sockets?: Array<{
+    rule_id: string;
+    severity: string;
+    title: string;
+    evidence: string;
+    pid: number | null;
+    process: string;
+    port: number;
+    status: string;
+  }>;
+  tunnel_detection?: string;
   fim_files: HostEdrFimFile[];
   recent_alerts: Array<Record<string, unknown>>;
 }

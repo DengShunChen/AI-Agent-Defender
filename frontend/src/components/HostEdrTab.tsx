@@ -56,8 +56,8 @@ export const HostEdrTab: React.FC<Props> = ({
           </h2>
           <p className="text-xs text-slate-400 mt-1">
             {lang === 'zh'
-              ? '即使 AI Agent 繞過 HTTP 代理直接在本機下 Shell/SSH 指令，Host EDR 哨兵仍持續巡檢真實程序樹、反向隧道埠口 (2207/2208) 與 SSH/策略檔 SHA-256 完整性，並可透過 PreToolUse Hook 物理阻斷危險工具。'
-              : 'Protects the actual host OS even if an AI Agent bypasses HTTP proxies: live process scanning, reverse-tunnel port monitoring (2207/2208), SSH/policy FIM, and native PreToolUse hard-blocking hooks.'}
+              ? '即使 AI Agent 繞過 HTTP 代理直接在本機下 Shell/SSH 指令，Host EDR 哨兵仍持續巡檢真實程序樹、任意埠口的隱匿隧道與中繼監聽（另可設定 IOC 觀察埠清單）與 SSH/策略檔 SHA-256 完整性，並可透過 PreToolUse Hook 物理阻斷危險工具。'
+              : 'Protects the actual host OS even if an AI Agent bypasses HTTP proxies: live process scanning, port-agnostic covert tunnel / relay socket detection (plus an optional IOC port watchlist), SSH/policy FIM, and native PreToolUse hard-blocking hooks.'}
           </p>
         </div>
 
@@ -139,17 +139,24 @@ export const HostEdrTab: React.FC<Props> = ({
 
         <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl p-4">
           <div className="text-[11px] text-slate-400">
-            {lang === 'zh' ? '異常隧道監聽埠口' : 'Open Tunnel Ports'}
+            {lang === 'zh' ? '隱匿隧道 Socket（不限埠口）' : 'Tunnel Sockets (any port)'}
           </div>
           <div
             className={`text-xl font-bold font-mono mt-1 ${
-              (edr?.open_restricted_ports.length ?? 0) > 0 ? 'text-rose-400' : 'text-emerald-400'
+              (edr?.tunnel_sockets?.length ?? 0) + (edr?.open_restricted_ports.length ?? 0) > 0
+                ? 'text-rose-400'
+                : 'text-emerald-400'
             }`}
           >
-            {edr?.open_restricted_ports.length ? edr.open_restricted_ports.join(', ') : 'NONE'}
+            {(edr?.tunnel_sockets?.length ?? 0) > 0
+              ? (edr?.tunnel_sockets || []).map((s) => `${s.process || '?'}:${s.port}`).slice(0, 3).join(', ')
+              : edr?.open_restricted_ports.length
+              ? edr.open_restricted_ports.join(', ')
+              : 'NONE'}
           </div>
           <div className="text-[11px] font-mono text-slate-500 mt-1">
-            Watching: {(edr?.monitored_ports || []).join(', ')}
+            {lang === 'zh' ? 'IOC 觀察埠：' : 'IOC watchlist: '}
+            {(edr?.monitored_ports || []).join(', ') || '-'}
           </div>
         </div>
       </div>
