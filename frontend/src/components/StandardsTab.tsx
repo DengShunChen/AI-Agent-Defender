@@ -1,0 +1,353 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpenCheck,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  HelpCircle,
+  Info,
+  RefreshCw,
+  XCircle,
+} from 'lucide-react';
+import type { CombinedComplianceReport, ComplianceEventMapResponse } from '../types';
+import type { Lang } from '../i18n';
+import { SeverityBadge } from './Badges';
+
+interface Props {
+  lang: Lang;
+  report: CombinedComplianceReport | null;
+  eventMap: ComplianceEventMapResponse | null;
+  busy: boolean;
+  onRerun: () => void;
+}
+
+export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, onRerun }) => {
+  const [activeStd, setActiveStd] = useState<string>('owasp_asi_2026');
+  const [showPosture, setShowPosture] = useState<boolean>(false);
+
+  const handleDownload = () => {
+    if (!report) return;
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aegis-standards-${report.report_id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const selectedStd =
+    report?.standards.find((s) => s.standard === activeStd) || report?.standards[0] || null;
+
+  const statusPill = (st: string) => {
+    switch (st) {
+      case 'PASS':
+        return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+      case 'WARN':
+        return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+      case 'FAIL':
+        return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+      case 'UNTESTED':
+        return 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/40';
+      case 'NOT_APPLICABLE':
+        return 'bg-slate-700/40 text-slate-400 border-slate-600';
+      default:
+        return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40';
+    }
+  };
+
+  const statusIcon = (st: string) => {
+    switch (st) {
+      case 'PASS':
+        return <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />;
+      case 'WARN':
+        return <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />;
+      case 'FAIL':
+        return <XCircle className="w-4 h-4 text-rose-400 shrink-0" />;
+      default:
+        return <HelpCircle className="w-4 h-4 text-slate-400 shrink-0" />;
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0d1322] border border-slate-800/90 rounded-xl px-5 py-4">
+        <div>
+          <h2 className="text-base font-semibold text-white flex items-center gap-2">
+            <BookOpenCheck className="w-4 h-4 text-cyan-400" />
+            {lang === 'zh'
+              ? 'AI 資安標準技術控制對照 (OWASP LLM 2025 · OWASP Agentic 2026 · MITRE ATLAS)'
+              : 'AI Security Standard Coverage (OWASP LLM 2025 · OWASP Agentic 2026 · MITRE ATLAS)'}
+          </h2>
+          <p className="text-xs text-slate-400 mt-1">
+            {lang === 'zh'
+              ? '檢查目前啟用政策組態（22 項部署姿勢檢查）並對照三大 AI 威脅框架與即時攔截事件；如需完整沙盒攻擊證據，請執行 deploy/sandbox/run_redteam.sh compliance。'
+              : 'Audits 22 live deployment posture checks against OWASP LLM Top 10 (2025), OWASP Agentic Top 10 (2026), and MITRE ATLAS, plus real-time SOC event attribution.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowPosture((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+          >
+            {showPosture
+              ? lang === 'zh'
+                ? '返回標準控制表'
+                : 'View Framework Controls'
+              : lang === 'zh'
+              ? `檢視 22 項組態檢查 (${report?.posture.filter((p) => p.status === 'PASS').length ?? 0}/${report?.posture.length ?? 22})`
+              : `Posture Checks (${report?.posture.filter((p) => p.status === 'PASS').length ?? 0}/${report?.posture.length ?? 22})`}
+          </button>
+          <button
+            onClick={onRerun}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            {lang === 'zh' ? '重新檢查組態' : 'Re-Check Posture'}
+          </button>
+          <button
+            onClick={handleDownload}
+            disabled={!report}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {lang === 'zh' ? '匯出 JSON' : 'Export JSON'}
+          </button>
+        </div>
+      </div>
+
+      {/* Non-Certification Engineering Disclaimer */}
+      {report && (
+        <div className="bg-slate-900/80 border border-slate-800 rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-slate-400">
+          <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+          <div>{lang === 'zh' ? report.disclaimer_zh : report.disclaimer}</div>
+        </div>
+      )}
+
+      {!report ? (
+        <div className="bg-[#0d1322] border border-slate-800 rounded-xl p-10 text-center text-xs text-slate-400">
+          Loading AI security standards report...
+        </div>
+      ) : (
+        <>
+          {/* 3 Standard Selector Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {report.standards.map((std) => {
+              const selected = !showPosture && selectedStd?.standard === std.standard;
+              const counts = std.summary.counts || {};
+              const hitBucket = eventMap?.controls?.[std.standard] || {};
+              const touchedControls = Object.keys(hitBucket).length;
+
+              return (
+                <button
+                  key={std.standard}
+                  onClick={() => {
+                    setActiveStd(std.standard);
+                    setShowPosture(false);
+                  }}
+                  className={`text-left rounded-xl p-4 border transition cursor-pointer ${
+                    selected
+                      ? 'bg-cyan-500/10 border-cyan-400/70 shadow-lg shadow-cyan-950/30'
+                      : 'bg-[#0d1322] border-slate-800/90 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">{std.name}</div>
+                      <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                        v{std.version} · retrieved {std.retrieved}
+                      </div>
+                    </div>
+                    <span className="text-xl font-bold font-mono text-emerald-400">
+                      {std.summary.pass_pct_of_technical !== null
+                        ? `${std.summary.pass_pct_of_technical}%`
+                        : '—'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 mt-3 text-[10px] font-mono">
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                      PASS {counts.PASS || 0}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">
+                      WARN {counts.WARN || 0}
+                    </span>
+                    {(counts.FAIL || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300">
+                        FAIL {counts.FAIL}
+                      </span>
+                    )}
+                    {(counts.UNTESTED || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300">
+                        UNTESTED {counts.UNTESTED}
+                      </span>
+                    )}
+                    {(counts.NOT_APPLICABLE || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                        N/A {counts.NOT_APPLICABLE}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 text-[11px] font-mono text-slate-500 flex items-center justify-between">
+                    <span>
+                      {lang === 'zh'
+                        ? `SOC 即時事件命中：${touchedControls} 個控制項`
+                        : `Live SOC hits: ${touchedControls} controls`}
+                    </span>
+                    <span>Profile: {report.active_profile}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {showPosture ? (
+            /* 22 Deployment Posture Checks */
+            <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">
+                  {lang === 'zh'
+                    ? `即時部署姿勢檢查 (${report.posture.length} 項 · Profile: ${report.active_profile})`
+                    : `Live Deployment Posture Checks (${report.posture.length} · Profile: ${report.active_profile})`}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/70">
+                {report.posture.map((p) => (
+                  <div key={p.check_id} className="p-4 hover:bg-slate-800/25 transition space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {statusIcon(p.status)}
+                        <span className="text-xs font-mono font-bold text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">
+                          {p.check_id}
+                        </span>
+                        <span className="text-xs font-semibold text-white">
+                          {lang === 'zh' ? p.title_zh : p.title}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <SeverityBadge severity={p.severity} />
+                        <span className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border ${statusPill(p.status)}`}>
+                          {p.status}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="pl-6 space-y-1">
+                      <div className="text-[11px] font-mono text-slate-300 bg-[#070b14] border border-slate-800/80 rounded px-2.5 py-1.5">
+                        {p.evidence}
+                      </div>
+                      {p.remediation && (
+                        <div className="text-xs text-amber-300/90">
+                          <span className="font-semibold">
+                            {lang === 'zh' ? '改善建議：' : 'Remediation: '}
+                          </span>
+                          {p.remediation}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            selectedStd && (
+              /* Selected Framework Control Table */
+              <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-white">
+                      {selectedStd.name} ({selectedStd.version})
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 ml-2">
+                      {selectedStd.controls.length} controls
+                    </span>
+                  </div>
+                  <a
+                    href={selectedStd.source_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-400 hover:text-cyan-300"
+                  >
+                    Primary Source ({selectedStd.retrieved})
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+
+                <div className="divide-y divide-slate-800/70">
+                  {selectedStd.controls.map((c) => {
+                    const liveHits = eventMap?.controls?.[selectedStd.standard]?.[c.id] || 0;
+                    return (
+                      <div key={c.id} className="p-4 hover:bg-slate-800/25 transition space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            {statusIcon(c.status)}
+                            <a
+                              href={c.source_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-xs font-mono font-bold text-cyan-400 hover:underline bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30 inline-flex items-center gap-1"
+                            >
+                              {c.id}
+                              <ExternalLink className="w-2.5 h-2.5 opacity-70" />
+                            </a>
+                            {c.parent && (
+                              <span className="text-[10px] font-mono text-slate-500">
+                                ↳ {c.parent}
+                              </span>
+                            )}
+                            <span className="text-xs font-semibold text-white">
+                              {lang === 'zh' && c.title_zh ? `${c.title_zh} (${c.title})` : c.title}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {liveHits > 0 && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                                {liveHits} SOC events
+                              </span>
+                            )}
+                            <span className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border ${statusPill(c.status)}`}>
+                              {c.status}
+                            </span>
+                          </div>
+                        </div>
+
+                        {(c.posture_checks.length > 0 || c.notes.length > 0) && (
+                          <div className="pl-6 space-y-1">
+                            {c.posture_checks.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                                <span className="text-slate-500">Posture ({c.posture_status || '-'}):</span>
+                                {c.posture_checks.map((chk) => (
+                                  <span
+                                    key={chk}
+                                    className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700"
+                                  >
+                                    {chk}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {c.notes.map((n, idx) => (
+                              <div key={idx} className="text-[11px] text-slate-400 font-mono">
+                                • {n}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )
+          )}
+        </>
+      )}
+    </div>
+  );
+};

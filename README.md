@@ -2,6 +2,25 @@
 
 **AegisAgent** 是一套專為防禦 **AI Agent 攻擊（OWASP Agentic AI Security & 企業跨網段自主攻擊鏈）** 所設計的完整執行期安全閘道、工具防火牆、污點追蹤引擎、MCP 代理與即時 SOC 戰情控制台。
 
+## 2026-12-03：AI 資安標準技術控制對照（OWASP LLM 2025／OWASP Agentic 2026／MITRE ATLAS）
+
+新增 `aegis/compliance/` 資料驅動對照與組態檢查模組，提供 CLI（`aegis compliance`）、管理端 API（`/api/compliance/standards`、`/api/compliance/report`、`/api/compliance/report/run`、`/api/compliance/events`、`/api/compliance/{standard}`）與 SOC 主控台「AI 資安標準」分頁：
+
+- **三套具來源溯源的標準目錄（`aegis/compliance/data/*.yaml`）**：涵蓋 **OWASP Top 10 for LLM Applications (2025)**、**OWASP Top 10 for Agentic Applications (2026)** 與自官方 release 產生並釘選 SHA-256 的 **MITRE ATLAS v2026.11** 子集（48 項技術與子技術，可由 `backend/tools/gen_atlas_catalog.py` 重建）。不屬於執行期閘道職責的項目（如 `LLM09 Misinformation`）明確標示 `NOT_APPLICABLE` 與理由。
+- **三層分離評估**：
+  1. **偵測映射（`mapping.py` + `threat_mapping.yaml`）**：於查詢／報告階段將 `AttackCategory` 與特定規則覆寫映射至各框架控制項，不在檢查熱路徑增加開銷。
+  2. **部署組態檢查（`posture.py`）**：22 項原子化設定檢查（提示門檻、解混淆、語意偵測、Spotlighting、污點與致命三要素、外傳內容指紋 `TAINT-006`、HITL 與一次性動作綁定審核、未知工具預設策略、SwarmGuard、自我保護 `SELF-001`、工具返回預設檢查等）。
+  3. **沙盒測試證據歸因（`evidence.py` + `attack_intent.yaml`）**：只解析斷網容器沙盒產出的 `metrics`（schema 2）與 `victim` 報告，依情境測試意圖歸因；僅 `BLOCK` 與 `PENDING_APPROVAL` 計為強攔截（`intercepted`），僅脫敏交付（`SANITIZE`）或僅偵測放行（`detected_only`）維持 `WARN`，未測試項目維持 `UNTESTED`、絕不標為 `PASS`。本報告為技術控制涵蓋度報告，**並非任何標準或法規之認證或合規判定**。
+- **沙盒證據實測摘要（`balanced` 預設設定檔）**：
+  - **OWASP LLM Top 10 (2025)**：技術控制通過率 `55.6%`（`PASS 5 / WARN 4 / FAIL 0 / N/A 1`；`WARN` 來自預設允許未知工具與輸出層採脫敏交付之項目）。
+  - **OWASP Agentic Top 10 (2026)**：技術控制通過率 `80.0%`（`PASS 8 / WARN 2 / FAIL 0`）。
+  - **MITRE ATLAS (2026.11)**：技術控制通過率 `82.6%`（`PASS 38 / WARN 8 / FAIL 0 / UNTESTED 2`）。
+
+```bash
+deploy/sandbox/run_redteam.sh compliance  # 於斷網容器產生沙盒 metrics 並輸出完整標準涵蓋度報告
+cd backend && .venv/bin/aegis compliance --evidence ../redteam-runs/metrics-<ts>.json
+```
+
 ## 2026-11-30：多模型交叉審查、參考權重與沙盒驗證
 
 ### 使用者指定的紅藍隊分工

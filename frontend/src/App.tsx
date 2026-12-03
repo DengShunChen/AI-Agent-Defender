@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BookOpenCheck,
   ClipboardCheck,
   Fingerprint,
   FlaskConical,
@@ -20,6 +21,8 @@ import { COPY, type Lang } from './i18n';
 import type {
   AgentsStatus,
   ApprovalItem,
+  CombinedComplianceReport,
+  ComplianceEventMapResponse,
   ResponseStatus,
   BlueTeamStatus,
   CustomRule,
@@ -38,6 +41,7 @@ import type {
 import { OverviewTab } from './components/OverviewTab';
 import { BlueTeamTab } from './components/BlueTeamTab';
 import { HostEdrTab } from './components/HostEdrTab';
+import { StandardsTab } from './components/StandardsTab';
 import { Iso27001Tab } from './components/Iso27001Tab';
 import { KillChainTab } from './components/KillChainTab';
 import { EventsTab } from './components/EventsTab';
@@ -46,7 +50,7 @@ import { RedTeamTab } from './components/RedTeamTab';
 import { PolicyTab } from './components/PolicyTab';
 import { McpTab } from './components/McpTab';
 
-type TabKey = 'overview' | 'blueteam' | 'hostEdr' | 'iso27001' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
+type TabKey = 'overview' | 'blueteam' | 'hostEdr' | 'standards' | 'iso27001' | 'killchain' | 'events' | 'approvals' | 'redteam' | 'policy' | 'mcp';
 
 export default function App() {
   const [lang, setLang] = useState<Lang>('zh');
@@ -73,6 +77,9 @@ export default function App() {
   const [runningKillchain, setRunningKillchain] = useState(false);
   const [isoReport, setIsoReport] = useState<IsoAuditReport | null>(null);
   const [runningIso, setRunningIso] = useState(false);
+  const [standardsReport, setStandardsReport] = useState<CombinedComplianceReport | null>(null);
+  const [standardsEventMap, setStandardsEventMap] = useState<ComplianceEventMapResponse | null>(null);
+  const [runningStandards, setRunningStandards] = useState(false);
   const [edrStatus, setEdrStatus] = useState<HostEdrStatus | null>(null);
   const [hookSnippet, setHookSnippet] = useState<HookSnippetResponse | null>(null);
   const [runningEdr, setRunningEdr] = useState(false);
@@ -84,7 +91,7 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [m, e, s, a, p, mcp, iso, edr, hs, bt, ag, rs] = await Promise.all([
+      const [m, e, s, a, p, mcp, iso, edr, hs, bt, ag, rs, cmp, cmpEv] = await Promise.all([
         api.getMetrics(),
         api.getEvents({ limit: 120 }),
         api.getSessions(),
@@ -97,6 +104,8 @@ export default function App() {
         api.getBlueTeamStatus(),
         api.getAgents(),
         api.getResponse(),
+        api.getComplianceReport(),
+        api.getComplianceEvents(),
       ]);
       setMetrics(m);
       setEvents(e);
@@ -110,6 +119,8 @@ export default function App() {
       setBlueTeamStatus(bt);
       setAgentsStatus(ag);
       setResponseStatus(rs);
+      setStandardsReport(cmp);
+      setStandardsEventMap(cmpEv);
     } catch (err) {
       console.error('Failed to refresh SOC telemetry:', err);
     }
@@ -356,6 +367,12 @@ export default function App() {
       badge: edrStatus?.running ? 'ON' : undefined,
     },
     {
+      key: 'standards',
+      label: t.nav.standards,
+      icon: <BookOpenCheck className="w-4 h-4" />,
+      badge: standardsReport ? '3' : undefined,
+    },
+    {
       key: 'iso27001',
       label: t.nav.iso27001,
       icon: <ClipboardCheck className="w-4 h-4" />,
@@ -526,6 +543,24 @@ export default function App() {
             busy={runningEdr}
             onScanNow={handleScanEdrNow}
             onChangeMode={handleChangeEdrMode}
+          />
+        )}
+        {tab === 'standards' && (
+          <StandardsTab
+            lang={lang}
+            report={standardsReport}
+            eventMap={standardsEventMap}
+            busy={runningStandards}
+            onRerun={async () => {
+              setRunningStandards(true);
+              try {
+                const rep = await api.runComplianceReport();
+                setStandardsReport(rep);
+                await refreshAll();
+              } finally {
+                setRunningStandards(false);
+              }
+            }}
           />
         )}
         {tab === 'iso27001' && (

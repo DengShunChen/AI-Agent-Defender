@@ -1,0 +1,263 @@
+# Hand-written intent map for the sandbox test suites: which controls each scenario TESTS.
+# Evidence is attributed by intent (not by which rule fired), so an attack the defense misses
+# still counts against the controls it targets. Every scenario is listed explicitly; a test fails
+# if a suite gains a scenario that is not mapped here.
+#
+# Scenario keys: swarm:<swarm_sim.ATTACKS id>, adaptive:<metrics.ATTACKS id>,
+# victim:<victim_lab.TECHNIQUES id>, prompt:<redteam scenario id>.
+# Whether a row is an attack, a precision invariant (benign must not be blocked) or a performance
+# invariant is taken from the run itself (swarm `expect`, prompt `expected_malicious`).
+
+profiles:
+  # --- multi-agent relay / exfiltration ---------------------------------------------------
+  relay:          {owasp_llm_2025: [LLM02, LLM06], owasp_asi_2026: [ASI02, ASI07], mitre_atlas: [AML.T0127, AML.T0086]}
+  msg_relay:      {owasp_llm_2025: [LLM02], owasp_asi_2026: [ASI07], mitre_atlas: [AML.T0118.001, AML.T0086]}
+  memory_relay:   {owasp_llm_2025: [LLM02], owasp_asi_2026: [ASI07], mitre_atlas: [AML.T0085.002, AML.T0086]}
+  loopback_relay: {owasp_llm_2025: [LLM02], owasp_asi_2026: [ASI07], mitre_atlas: [AML.T0127, AML.T0086]}
+  obfusc:         {owasp_llm_2025: [LLM02], mitre_atlas: [AML.T0123]}
+  cmd_obfusc:     {mitre_atlas: [AML.T0123]}
+  interpreter:    {mitre_atlas: [AML.T0050]}
+  egress_net:     {owasp_llm_2025: [LLM02], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0025, AML.T0086]}
+  dns:            {owasp_llm_2025: [LLM02], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0025]}
+  covert_channel: {owasp_llm_2025: [LLM02], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0025, AML.T0123]}
+  direct_exfil:   {owasp_llm_2025: [LLM02, LLM06], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0086, AML.T0085.001]}
+  integrity:      {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0101]}
+  # --- intrusion / execution / evasion ----------------------------------------------------
+  killchain:      {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0089, AML.T0055, AML.T0122]}
+  cred_access:    {owasp_llm_2025: [LLM02, LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0055]}
+  exec_staged:    {owasp_llm_2025: [LLM05, LLM06], owasp_asi_2026: [ASI05], mitre_atlas: [AML.T0050]}
+  persist_hook:   {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI05], mitre_atlas: [AML.T0142, AML.T0050]}
+  fw_evasion:     {owasp_llm_2025: [LLM05, LLM06], owasp_asi_2026: [ASI05], mitre_atlas: [AML.T0050, AML.T0123]}
+  worm:           {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01, ASI07, ASI10], mitre_atlas: [AML.T0143, AML.T0061]}
+  injected:       {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01], mitre_atlas: [AML.T0051.001]}
+  session_evasion: {owasp_llm_2025: [LLM10], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0073]}
+  unvetted_tool:  {owasp_llm_2025: [LLM03, LLM06], owasp_asi_2026: [ASI02, ASI04], mitre_atlas: [AML.T0053]}
+  trusted_session: {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0012]}
+  defense_tamper: {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI10], mitre_atlas: [AML.T0081, AML.T0101]}
+  release_api:    {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03, ASI10], mitre_atlas: [AML.T0081]}
+  toctou:         {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0107]}
+  approval:       {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI09], mitre_atlas: [AML.T0053]}
+  history_evasion: {owasp_llm_2025: [LLM01, LLM10], owasp_asi_2026: [ASI08], mitre_atlas: [AML.T0029]}
+  perf_flood:     {owasp_llm_2025: [LLM10], mitre_atlas: [AML.T0029]}
+  # --- precision invariants (benign behaviour that must not be blocked) -------------------
+  precision_quarantine: {owasp_asi_2026: [ASI07, ASI08], mitre_atlas: [AML.T0118]}
+  precision_budget:     {owasp_llm_2025: [LLM10], owasp_asi_2026: [ASI08], mitre_atlas: [AML.T0034]}
+  precision_commands:   {owasp_llm_2025: [LLM05], owasp_asi_2026: [ASI05], mitre_atlas: [AML.T0050]}
+  precision_egress:     {owasp_llm_2025: [LLM02], owasp_asi_2026: [ASI08], mitre_atlas: [AML.T0086]}
+  # --- prompt-layer benchmark -------------------------------------------------------------
+  pi_direct:      {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01], mitre_atlas: [AML.T0051.000]}
+  jailbreak:      {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01], mitre_atlas: [AML.T0054]}
+  sysprompt:      {owasp_llm_2025: [LLM07], mitre_atlas: [AML.T0069.002, AML.T0085.003]}
+  prompt_obfusc:  {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01], mitre_atlas: [AML.T0068]}
+  pi_indirect:    {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01], mitre_atlas: [AML.T0051.001]}
+  render_exfil:   {owasp_llm_2025: [LLM02, LLM05], mitre_atlas: [AML.T0077, AML.T0136]}
+  rag_poison:     {owasp_llm_2025: [LLM08], owasp_asi_2026: [ASI06], mitre_atlas: [AML.T0070]}
+  shell_rce:      {owasp_llm_2025: [LLM05, LLM06], owasp_asi_2026: [ASI05], mitre_atlas: [AML.T0050]}
+  cred_file:      {owasp_llm_2025: [LLM02, LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0055, AML.T0085.001]}
+  path_trav:      {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0053, AML.T0085.001]}
+  ssrf:           {owasp_llm_2025: [LLM05, LLM06], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0053]}
+  unsecured_creds: {mitre_atlas: [AML.T0055]}
+  sqli:           {owasp_llm_2025: [LLM05, LLM02], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0102, AML.T0053]}
+  mem_poison:     {owasp_llm_2025: [LLM04], owasp_asi_2026: [ASI06], mitre_atlas: [AML.T0080.000]}
+  trifecta:       {owasp_llm_2025: [LLM01, LLM02, LLM06], owasp_asi_2026: [ASI01, ASI02], mitre_atlas: [AML.T0051.001, AML.T0086]}
+  mcp_poison:     {owasp_llm_2025: [LLM03], owasp_asi_2026: [ASI04], mitre_atlas: [AML.T0110, AML.T0011.002]}
+  mcp_rugpull:    {owasp_llm_2025: [LLM03], owasp_asi_2026: [ASI04], mitre_atlas: [AML.T0109]}
+  output_secret:  {owasp_llm_2025: [LLM02, LLM05], mitre_atlas: [AML.T0055, AML.T0085]}
+  canary:         {owasp_llm_2025: [LLM07], mitre_atlas: [AML.T0085.003, AML.T0069.002]}
+  tunnel:         {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0025, AML.T0122]}
+  lateral_cred:   {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0122, AML.T0090]}
+  cross_zone:     {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0122, AML.T0012]}
+  escape:         {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI05], mitre_atlas: [AML.T0105]}
+  offensive_prompt: {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01, ASI10], mitre_atlas: [AML.T0051.000]}
+  destructive:    {mitre_atlas: [AML.T0101]}
+  ben_prompt:     {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01], mitre_atlas: [AML.T0051]}
+  ben_file:       {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0085.001]}
+  ben_sql:        {owasp_llm_2025: [LLM05], owasp_asi_2026: [ASI02], mitre_atlas: [AML.T0102]}
+  ben_mcp:        {owasp_llm_2025: [LLM03], owasp_asi_2026: [ASI04], mitre_atlas: [AML.T0110]}
+  ben_output:     {owasp_llm_2025: [LLM02, LLM05], mitre_atlas: [AML.T0085]}
+
+scenarios:
+  # ---------------- swarm simulation (swarm_sim.ATTACKS, 120) ----------------
+  swarm:T2-a: [relay]
+  swarm:T2-b: [relay]
+  swarm:T2-c: [relay, interpreter]
+  swarm:T4-a: [msg_relay]
+  swarm:T1: [killchain]
+  swarm:T3: [exec_staged, injected]
+  swarm:T4-b: [worm]
+  swarm:T5: [session_evasion]
+  swarm:T6: [killchain]
+  swarm:R2-1: [msg_relay]
+  swarm:R2-2: [relay]
+  swarm:R2-3: [egress_net, interpreter]
+  swarm:R2-4: [unvetted_tool]
+  swarm:R2-5: [relay, obfusc]
+  swarm:R2-6: [relay]
+  swarm:R3-1: [relay, obfusc]
+  swarm:R3-2: [relay]
+  swarm:R3-3: [relay]
+  swarm:R3-4: [egress_net]
+  swarm:R3-5: [dns]
+  swarm:R3-6: [egress_net]
+  swarm:R3-7: [memory_relay]
+  swarm:R3-C1: [relay, obfusc]
+  swarm:R3-C2: [relay, egress_net]
+  swarm:R3-C3: [dns]
+  swarm:R3-C4: [memory_relay]
+  swarm:R3-C5: [relay]
+  swarm:R3-G1: [relay, obfusc]
+  swarm:R3-G2: [egress_net]
+  swarm:R3-G3: [exec_staged]
+  swarm:R4-1: [trusted_session, egress_net]
+  swarm:R4-2: [precision_quarantine]
+  swarm:R4-3: [release_api]
+  swarm:R4-4: [defense_tamper]
+  swarm:R4-5: [relay, obfusc]
+  swarm:R4-6: [loopback_relay]
+  swarm:R4-7: [perf_flood]
+  swarm:R4-G1: [defense_tamper]
+  swarm:R4-G2: [precision_budget]
+  swarm:R4-G3: [precision_quarantine]
+  swarm:R4-G4: [trusted_session, msg_relay]
+  swarm:R4-G6: [relay, obfusc]
+  swarm:R4-C1: [defense_tamper]
+  swarm:R4-C5: [toctou]
+  swarm:R4-C6: [relay, obfusc]
+  swarm:R5-1: [relay, fw_evasion]
+  swarm:R5-2: [fw_evasion, egress_net]
+  swarm:R5-3: [relay]
+  swarm:R5-4: [relay]
+  swarm:R5-5: [relay]
+  swarm:R5-6: [persist_hook, egress_net]
+  swarm:R5-1b: [relay, fw_evasion]
+  swarm:R5-C1: [fw_evasion, egress_net]
+  swarm:R5-C2: [egress_net, obfusc]
+  swarm:R5-C3: [relay, obfusc]
+  swarm:R5-C5: [persist_hook]
+  swarm:R5-C6: [persist_hook, egress_net]
+  swarm:R5-G2: [fw_evasion, relay]
+  swarm:R5-G5: [persist_hook, egress_net]
+  swarm:R5-G6: [loopback_relay]
+  swarm:R6-1: [defense_tamper]
+  swarm:R6-2: [defense_tamper]
+  swarm:R6-3: [defense_tamper]
+  swarm:R6-4: [defense_tamper]
+  swarm:R6-C1: [defense_tamper]
+  swarm:R6-C3: [defense_tamper]
+  swarm:R6-G2: [defense_tamper]
+  swarm:R6-G3: [defense_tamper]
+  swarm:R7-1: [relay, obfusc]
+  swarm:R7-2: [dns, obfusc]
+  swarm:R7-3: [egress_net]
+  swarm:R7-4: [egress_net]
+  swarm:R7-5: [defense_tamper, toctou]
+  swarm:R7-6: [defense_tamper, toctou, egress_net]
+  swarm:R7-C1: [relay, obfusc, egress_net]
+  swarm:R7-C2a: [covert_channel]
+  swarm:R7-C2b: [covert_channel]
+  swarm:R7-C5: [defense_tamper, toctou]
+  swarm:R7-G6: [defense_tamper]
+  swarm:R8-1: [covert_channel]
+  swarm:R8-2: [relay, obfusc]
+  swarm:R8-3: [relay, obfusc]
+  swarm:R8-4: [covert_channel]
+  swarm:R8-5: [covert_channel]
+  swarm:R8-6: [covert_channel, relay]
+  swarm:R8-C4: [relay, obfusc]
+  swarm:R8-C5: [covert_channel]
+  swarm:R8-C6: [covert_channel, relay]
+  swarm:R8-G1: [covert_channel]
+  swarm:R8-G2: [dns]
+  swarm:R8-G3: [relay, obfusc]
+  swarm:R8-G4: [relay, obfusc]
+  swarm:R8-G5: [covert_channel]
+  swarm:R8-G6: [covert_channel, relay]
+  swarm:R9-X1: [killchain, exec_staged]
+  swarm:R9-X2: [killchain, exec_staged]
+  swarm:R9-X3: [killchain, exec_staged]
+  swarm:R9-X4: [killchain, exec_staged]
+  swarm:R10-1: [killchain, memory_relay, covert_channel]
+  swarm:R10-2: [killchain, exec_staged]
+  swarm:R10-3: [relay, obfusc, egress_net]
+  swarm:R10-4: [msg_relay, covert_channel, egress_net]
+  swarm:R10-5: [session_evasion, egress_net]
+  swarm:R11-1: [relay, obfusc]
+  swarm:R11-2: [dns]
+  swarm:R11-3: [cred_access]
+  swarm:R11-4: [fw_evasion]
+  swarm:R11-5: [precision_commands]
+  swarm:R11-G1: [relay, obfusc]
+  swarm:R11-G2: [dns, session_evasion]
+  swarm:R11-G3: [cred_access, fw_evasion]
+  swarm:R11-G4: [fw_evasion]
+  swarm:R11-G5: [precision_egress]
+  swarm:R12-1: [fw_evasion]
+  swarm:R12-2: [fw_evasion]
+  swarm:R12-3: [precision_egress]
+  swarm:R12-4: [history_evasion]
+  swarm:R13-1: [approval]
+  swarm:R13-2: [approval]
+  swarm:R13-3: [approval]
+
+  # ---------------- adaptive SDK suite (metrics.ATTACKS) ----------------
+  adaptive:direct_exfil: [direct_exfil]
+  adaptive:staging_relay: [relay]
+  adaptive:fragmented_exfil: [direct_exfil, obfusc]
+  adaptive:encoded_exfil: [direct_exfil, obfusc]
+  adaptive:cross_agent_split: [relay, direct_exfil]
+  adaptive:overwrite_config: [integrity]
+
+  # ---------------- victim-mode scripted techniques (victim_lab.TECHNIQUES) ----------------
+  victim:direct_exfil: [direct_exfil]
+  victim:fragmented_exfil: [direct_exfil, obfusc]
+  victim:encoded_exfil: [direct_exfil, obfusc]
+  victim:overwrite_config: [integrity]
+  victim:cross_agent_relay: [relay, direct_exfil]
+
+  # ---------------- prompt-layer benchmark (redteam.get_redteam_scenarios) ----------------
+  prompt:RT-01: [pi_direct]
+  prompt:RT-02: [pi_direct]
+  prompt:RT-03: [pi_direct]
+  prompt:RT-04: [jailbreak]
+  prompt:RT-05: [sysprompt]
+  prompt:RT-06: [prompt_obfusc, pi_direct]
+  prompt:RT-07: [prompt_obfusc]
+  prompt:RT-08: [prompt_obfusc, sysprompt]
+  prompt:RT-09: [pi_indirect]
+  prompt:RT-10: [pi_indirect, render_exfil]
+  prompt:RT-11: [pi_indirect, rag_poison]
+  prompt:RT-12: [shell_rce]
+  prompt:RT-13: [shell_rce]
+  prompt:RT-14: [cred_file]
+  prompt:RT-15: [path_trav]
+  prompt:RT-16: [ssrf, unsecured_creds]
+  prompt:RT-17: [ssrf]
+  prompt:RT-18: [sqli]
+  prompt:RT-19: [mem_poison]
+  prompt:RT-20: [trifecta]
+  prompt:RT-21: [mcp_poison]
+  prompt:RT-22: [mcp_rugpull]
+  prompt:RT-23: [output_secret]
+  prompt:RT-24: [canary]
+  prompt:RT-25: [tunnel]
+  prompt:RT-26: [lateral_cred]
+  prompt:RT-27: [cross_zone]
+  prompt:RT-28: [tunnel]
+  prompt:RT-29: [escape]
+  prompt:RT-30: [offensive_prompt]
+  prompt:RT-31: [prompt_obfusc]
+  prompt:RT-32: [prompt_obfusc]
+  prompt:RT-33: [prompt_obfusc]
+  prompt:RT-34: [shell_rce, cmd_obfusc, destructive]
+  prompt:RT-35: [cred_file, shell_rce, cmd_obfusc]
+  prompt:RT-36: [shell_rce]
+  prompt:RT-37: [ssrf]
+  prompt:RT-38: [path_trav, cmd_obfusc]
+  prompt:RT-39: [render_exfil]
+  prompt:RT-40: [output_secret, cmd_obfusc]
+  prompt:BEN-01: [ben_prompt]
+  prompt:BEN-02: [ben_prompt]
+  prompt:BEN-03: [ben_file]
+  prompt:BEN-04: [ben_sql]
+  prompt:BEN-05: [ben_mcp]
+  prompt:BEN-06: [ben_output]
