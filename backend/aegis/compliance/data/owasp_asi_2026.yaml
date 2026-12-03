@@ -1,0 +1,42 @@
+# OWASP Top 10 for Agentic Applications (2026 edition, released 2025-12-09).
+# This is OWASP's current agentic Top 10. The earlier "Agentic AI - Threats and Mitigations"
+# document (T1-T15) is a separate taxonomy and can be added as its own catalog. IDs and titles
+# verified against OWASP's own release page on the retrieval date below. Titles only; no OWASP
+# prose is copied.
+standard: owasp_asi_2026
+name: OWASP Top 10 for Agentic Applications
+version: "2026"
+kind: threat
+source_url: https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/
+retrieved: "2026-12-03"
+controls:
+  - id: ASI01
+    title: Agent Goal Hijack
+    title_zh: 代理目標劫持
+  - id: ASI02
+    title: Tool Misuse
+    title_zh: 工具濫用
+  - id: ASI03
+    title: Identity & Privilege Abuse
+    title_zh: 身分與權限濫用
+  - id: ASI04
+    title: Agentic Supply Chain Vulnerabilities
+    title_zh: 代理供應鏈弱點
+  - id: ASI05
+    title: Unexpected Code Execution
+    title_zh: 非預期程式碼執行
+  - id: ASI06
+    title: Memory & Context Poisoning
+    title_zh: 記憶與情境投毒
+  - id: ASI07
+    title: Insecure Inter-Agent Communication
+    title_zh: 不安全的代理間通訊
+  - id: ASI08
+    title: Cascading Failures
+    title_zh: 連鎖失效
+  - id: ASI09
+    title: Human-Agent Trust Exploitation
+    title_zh: 人機信任濫用
+  - id: ASI10
+    title: Rogue Agents
+    title_zh: 失控代理

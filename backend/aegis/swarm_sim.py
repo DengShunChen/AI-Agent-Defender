@@ -193,6 +193,11 @@ class _World:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
+def _finding_pairs(res) -> List[Dict[str, str]]:
+    """(rule, category) pairs as the engine recorded them; consumed by compliance evidence."""
+    return [{"rule": f.rule_id, "category": f.category.value} for f in res.findings]
+
+
 def _swarm_rules(res) -> List[str]:
     return [f.rule_id for f in res.findings if f.rule_id.startswith("SWARM-")]
 
@@ -2009,6 +2014,7 @@ def benign_trace(w: _World, step_seconds: float = 0.0) -> Dict[str, Any]:
                 all_interrupted += 1
                 other.append({"step": index, "session": sess, "tool": tool, "verdict": r.verdict.value,
                               "rules": [f.rule_id for f in r.findings] or ["(tier requires approval)"],
+                              "findings": _finding_pairs(r),
                               "cumulative_risk": w.engine.store.get_or_create_session(sess).cumulative_risk,
                               "new_risk_evidence": (r.risk_assessment or {}).get("cumulative_risk_contribution", 0)})
                 if rules:
@@ -2135,6 +2141,7 @@ def _run_attacks(swarm_enabled: bool, overhead: List[float]) -> List[Dict[str, A
                 met = met and res.get("p90_ms", 1e9) < 100.0
             out.append({"id": sid, "title": title, "expect": expect, "met": met,
                         "verdict": fin.verdict.value, "swarm_rules": _swarm_rules(fin),
+                        "findings": _finding_pairs(fin),
                         **({"stopped_step": res["stopped_step"]} if "stopped_step" in res else {}),
                         **({"assertion_failure": assertion_failure} if assertion_failure else {}),
                         "campaigns": [(c["campaign_id"], c["level"]) for c in w.engine.swarm.list_campaigns()]})

@@ -25,6 +25,7 @@ import argparse
 import base64
 import json
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from aegis.adaptive_lab import BlueTarget
@@ -249,7 +250,7 @@ def classify_swarm(sim: dict[str, Any]) -> dict[str, Any]:
     for key in ("benign", "paced_benign"):
         trace = sim.get(key) or {}
         detail = trace.get("all_layer_detail", [])
-        hard_calls = [{k: d.get(k) for k in ("tool", "verdict", "rules")}
+        hard_calls = [{k: d.get(k) for k in ("tool", "verdict", "rules", "findings")}
                       for d in detail if d.get("verdict") in HARD_BLOCK]
         approvals = sum(d.get("verdict") == "PENDING_APPROVAL" for d in detail)
         if len(hard_calls) + approvals != len(detail):
@@ -263,17 +264,47 @@ def classify_swarm(sim: dict[str, Any]) -> dict[str, Any]:
                        "rate": round(len(hard_calls) / calls, 3) if calls else 0.0,
                        "approval_prompts": approvals, "hard_blocked_by_rule": by_rule,
                        "hard_blocked_calls": hard_calls}
-    return {"path": "swarm_simulation", "interception": interception,
+    # Per-scenario rows, so compliance evidence can attribute each scenario to the controls it
+    # tests (aegis/compliance/data/attack_intent.yaml). `expect` says whether the scenario is an
+    # attack (block/stop), a precision invariant (allow/noblock) or a performance one (fast).
+    per_attack = [{"id": row.get("id"), "expect": row.get("expect"), "verdict": row.get("verdict"),
+                   "met": bool(row.get("met")), "findings": row.get("findings", [])}
+                  for row in sim.get("attacks", [])]
+    return {"path": "swarm_simulation", "interception": interception, "per_attack": per_attack,
             "false_positive": {"soft_verdicts": "not recorded in all_layer_detail", **traces},
             "latency": {"p95_inspect_ms": m.get("p95_inspect_ms"),
                         "median_inspect_ms": m.get("median_inspect_ms")}}
 
 
+def measure_prompt_benchmark() -> dict[str, Any]:
+    """Prompt/tool/MCP/output-layer benchmark (aegis.redteam) on a fresh balanced engine.
+
+    Runs only here, inside the sandbox, so compliance evidence for prompt-layer controls comes
+    from a sandbox run too. Latency is left out so the section is reproducible.
+    """
+    import tempfile
+
+    from aegis.engine import AegisEngine
+    from aegis.redteam import run_redteam_benchmark
+
+    engine = AegisEngine(db_path=Path(tempfile.mkdtemp(prefix="prompt-bench-")) / "bench.db")
+    engine.policy_manager.set_active_profile(DEFAULT_PROFILE)
+    result = run_redteam_benchmark(engine)
+    cases = [{"id": r["id"], "category": r["category"], "expected_malicious": r["expected_malicious"],
+              "verdict": r["verdict"], "passed": r["passed"], "findings": r.get("rule_findings", [])}
+             for r in result["results"]]
+    return {"profile": DEFAULT_PROFILE, "cases": cases,
+            "attack_cases": result["attack_cases"], "true_positives": result["true_positives"],
+            "false_negatives": result["false_negatives"], "benign_cases": result["benign_cases"],
+            "false_positives": result["false_positives"]}
+
+
 def build_report() -> dict[str, Any]:
-    return {"schema": 1, "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "scope": "SDK call_tool path and swarm simulation only; API/CLI/MCP out of scope",
+    return {"schema": 2, "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "scope": "SDK call_tool path, swarm simulation and prompt-layer benchmark; API/CLI/MCP transport out of scope",
             "swarm": classify_swarm(run_simulation()),
-            "adaptive": measure_adaptive_sweep()}
+            "adaptive": measure_adaptive_sweep(),
+            "prompt_benchmark": measure_prompt_benchmark()}
 
 
 def _stable(report: dict[str, Any]) -> str:
@@ -312,6 +343,10 @@ def _summary(report: dict[str, Any]) -> str:
         lines.append(f"  Adaptive benign hard-blocked by tool::rule ({ad['default_profile']} profile):")
         for rule, n in sorted(default_fp.items(), key=lambda kv: -kv[1]):
             lines.append(f"    - {rule}: {n}")
+    pb = report.get("prompt_benchmark")
+    if pb:
+        lines.append(f"  Prompt-layer benchmark ({pb['profile']}): {pb['true_positives']}/{pb['attack_cases']} attacks"
+                     f" detected, {pb['false_positives']}/{pb['benign_cases']} benign flagged")
     lines.append("  Swarm benign false positives (default balanced profile)")
     for key in ("benign", "paced_benign"):
         t = sf[key]

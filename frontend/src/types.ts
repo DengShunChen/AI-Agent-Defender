@@ -477,3 +477,86 @@ export interface SwarmSimulation {
     p95_inspect_ms: number;
   };
 }
+
+// ---------------------------------------------------------------- AI Security Standards Compliance
+export interface PostureCheckItem {
+  check_id: string;
+  title: string;
+  title_zh: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  status: 'PASS' | 'WARN' | 'FAIL';
+  evidence: string;
+  remediation: string;
+  controls: Record<string, string[]>;
+}
+
+export interface ComplianceControlEvidence {
+  attacks_tested: number;
+  blocked: number;
+  approval_gated: number;
+  sanitized: number;
+  detected_only: number;
+  missed: number;
+  intercepted: number;
+  invariants_tested: number;
+  invariants_violated: number;
+  fp_hard_blocks: number;
+  missed_scenarios: string[];
+  weak_scenarios: string[];
+  violated_scenarios: string[];
+}
+
+export interface ComplianceControlResult {
+  id: string;
+  title: string;
+  title_zh?: string | null;
+  parent?: string | null;
+  source_url: string;
+  status: 'PASS' | 'WARN' | 'FAIL' | 'UNTESTED' | 'NOT_APPLICABLE' | 'MANUAL';
+  posture_status?: string | null;
+  posture_checks: string[];
+  evidence_status: string;
+  evidence?: ComplianceControlEvidence | null;
+  notes: string[];
+}
+
+export interface StandardComplianceReport {
+  report_id: string;
+  standard: string;
+  name: string;
+  version: string;
+  kind: string;
+  source_url: string;
+  retrieved: string;
+  source_sha256?: string | null;
+  generated: string;
+  summary: {
+    total_controls: number;
+    counts: Record<string, number>;
+    technical_controls: number;
+    pass_pct_of_technical: number | null;
+    evidence_supplied: boolean;
+    basis: string;
+  };
+  controls: ComplianceControlResult[];
+  disclaimer: string;
+  disclaimer_zh: string;
+}
+
+export interface CombinedComplianceReport {
+  report_id: string;
+  generated: string;
+  active_profile: string;
+  evidence_sources: Array<{ path: string; sha256: string; kind: string; generated?: string | null }>;
+  evidence_notes: string[];
+  unmapped_scenarios: string[];
+  posture: PostureCheckItem[];
+  standards: StandardComplianceReport[];
+  disclaimer: string;
+  disclaimer_zh: string;
+}
+
+export interface ComplianceEventMapResponse {
+  events_considered: number;
+  controls: Record<string, Record<string, number>>;
+}

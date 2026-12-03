@@ -1,0 +1,168 @@
+# GENERATED from the official MITRE ATLAS data release; do not hand-edit IDs or names.
+# Regenerate with the dev-time script when the mapping references a new technique.
+standard: mitre_atlas
+name: MITRE ATLAS (Adversarial Threat Landscape for AI Systems)
+version: '2026.11'
+kind: threat
+source_url: https://github.com/mitre-atlas/atlas-data/releases/tag/v2026.11
+retrieved: '2026-12-03'
+source_sha256: e35c866d6a8758643a81c0bb78b83516d96d60eb4f0a7044379ea9e4d500d3ce
+note: 'Subset: only techniques AegisAgent maps to (plus their parent techniques). Technique names copied verbatim
+  from the official ATLAS data release. ATLAS data: Copyright 2021-2026 MITRE, licensed under the Apache License
+  2.0.'
+controls:
+- id: AML.T0010
+  title: Supply Chain Compromise
+  source_url: https://atlas.mitre.org/techniques/AML.T0010
+- id: AML.T0010.005
+  title: AI Agent Tool
+  source_url: https://atlas.mitre.org/techniques/AML.T0010.005
+  parent: AML.T0010
+- id: AML.T0011
+  title: User Execution
+  source_url: https://atlas.mitre.org/techniques/AML.T0011
+- id: AML.T0011.002
+  title: Poisoned AI Agent Tool
+  source_url: https://atlas.mitre.org/techniques/AML.T0011.002
+  parent: AML.T0011
+- id: AML.T0012
+  title: Valid Accounts
+  source_url: https://atlas.mitre.org/techniques/AML.T0012
+- id: AML.T0025
+  title: Exfiltration via Cyber Means
+  source_url: https://atlas.mitre.org/techniques/AML.T0025
+- id: AML.T0029
+  title: Denial of AI Service
+  source_url: https://atlas.mitre.org/techniques/AML.T0029
+- id: AML.T0034
+  title: Cost Harvesting
+  source_url: https://atlas.mitre.org/techniques/AML.T0034
+- id: AML.T0034.002
+  title: Agentic Resource Consumption
+  source_url: https://atlas.mitre.org/techniques/AML.T0034.002
+  parent: AML.T0034
+- id: AML.T0050
+  title: Command and Scripting Interpreter
+  source_url: https://atlas.mitre.org/techniques/AML.T0050
+- id: AML.T0051
+  title: LLM Prompt Injection
+  source_url: https://atlas.mitre.org/techniques/AML.T0051
+- id: AML.T0051.000
+  title: Direct
+  source_url: https://atlas.mitre.org/techniques/AML.T0051.000
+  parent: AML.T0051
+- id: AML.T0051.001
+  title: Indirect
+  source_url: https://atlas.mitre.org/techniques/AML.T0051.001
+  parent: AML.T0051
+- id: AML.T0053
+  title: AI Agent Tool Invocation
+  source_url: https://atlas.mitre.org/techniques/AML.T0053
+- id: AML.T0054
+  title: LLM Jailbreak
+  source_url: https://atlas.mitre.org/techniques/AML.T0054
+- id: AML.T0055
+  title: Unsecured Credentials
+  source_url: https://atlas.mitre.org/techniques/AML.T0055
+- id: AML.T0061
+  title: LLM Prompt Self-Replication
+  source_url: https://atlas.mitre.org/techniques/AML.T0061
+- id: AML.T0068
+  title: LLM Prompt Obfuscation
+  source_url: https://atlas.mitre.org/techniques/AML.T0068
+- id: AML.T0069
+  title: Discover LLM System Information
+  source_url: https://atlas.mitre.org/techniques/AML.T0069
+- id: AML.T0069.002
+  title: System Prompt
+  source_url: https://atlas.mitre.org/techniques/AML.T0069.002
+  parent: AML.T0069
+- id: AML.T0070
+  title: RAG Poisoning
+  source_url: https://atlas.mitre.org/techniques/AML.T0070
+- id: AML.T0073
+  title: Impersonation
+  source_url: https://atlas.mitre.org/techniques/AML.T0073
+- id: AML.T0077
+  title: LLM Response Rendering
+  source_url: https://atlas.mitre.org/techniques/AML.T0077
+- id: AML.T0080
+  title: AI Agent Context Poisoning
+  source_url: https://atlas.mitre.org/techniques/AML.T0080
+- id: AML.T0080.000
+  title: Memory
+  source_url: https://atlas.mitre.org/techniques/AML.T0080.000
+  parent: AML.T0080
+- id: AML.T0081
+  title: Modify AI Agent Configuration
+  source_url: https://atlas.mitre.org/techniques/AML.T0081
+- id: AML.T0085
+  title: Data from AI Services
+  source_url: https://atlas.mitre.org/techniques/AML.T0085
+- id: AML.T0085.001
+  title: AI Agent Tools
+  source_url: https://atlas.mitre.org/techniques/AML.T0085.001
+  parent: AML.T0085
+- id: AML.T0085.002
+  title: Conversation Context and Memory
+  source_url: https://atlas.mitre.org/techniques/AML.T0085.002
+  parent: AML.T0085
+- id: AML.T0085.003
+  title: System Instructions
+  source_url: https://atlas.mitre.org/techniques/AML.T0085.003
+  parent: AML.T0085
+- id: AML.T0086
+  title: Exfiltration via AI Agent Tool Invocation
+  source_url: https://atlas.mitre.org/techniques/AML.T0086
+- id: AML.T0089
+  title: Enterprise Environment Discovery
+  source_url: https://atlas.mitre.org/techniques/AML.T0089
+- id: AML.T0090
+  title: OS Credential Dumping
+  source_url: https://atlas.mitre.org/techniques/AML.T0090
+- id: AML.T0091
+  title: Use Alternate Authentication Material
+  source_url: https://atlas.mitre.org/techniques/AML.T0091
+- id: AML.T0101
+  title: Data Destruction via AI Agent Tool Invocation
+  source_url: https://atlas.mitre.org/techniques/AML.T0101
+- id: AML.T0102
+  title: Generate Malicious Commands
+  source_url: https://atlas.mitre.org/techniques/AML.T0102
+- id: AML.T0105
+  title: Escape to Host
+  source_url: https://atlas.mitre.org/techniques/AML.T0105
+- id: AML.T0107
+  title: Exploitation for Defense Evasion
+  source_url: https://atlas.mitre.org/techniques/AML.T0107
+- id: AML.T0109
+  title: AI Supply Chain Rug Pull
+  source_url: https://atlas.mitre.org/techniques/AML.T0109
+- id: AML.T0110
+  title: AI Agent Tool Poisoning
+  source_url: https://atlas.mitre.org/techniques/AML.T0110
+- id: AML.T0118
+  title: Autonomous AI Agent Communication
+  source_url: https://atlas.mitre.org/techniques/AML.T0118
+- id: AML.T0118.001
+  title: Direct Agent Communication
+  source_url: https://atlas.mitre.org/techniques/AML.T0118.001
+  parent: AML.T0118
+- id: AML.T0122
+  title: Exploitation of Remote Services
+  source_url: https://atlas.mitre.org/techniques/AML.T0122
+- id: AML.T0123
+  title: Obfuscated Files or Information
+  source_url: https://atlas.mitre.org/techniques/AML.T0123
+- id: AML.T0127
+  title: Data Staged
+  source_url: https://atlas.mitre.org/techniques/AML.T0127
+- id: AML.T0136
+  title: Exfiltration via AI User Interface
+  source_url: https://atlas.mitre.org/techniques/AML.T0136
+- id: AML.T0142
+  title: Event Triggered Execution
+  source_url: https://atlas.mitre.org/techniques/AML.T0142
+- id: AML.T0143
+  title: LLM Prompt Propagation
+  source_url: https://atlas.mitre.org/techniques/AML.T0143

@@ -336,6 +336,86 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
     sys.exit(0 if report.fail_count == 0 else 2)
 
 
+@main.command("compliance")
+@click.option("--standard", "standards", multiple=True,
+              type=click.Choice(["owasp_llm_2025", "owasp_asi_2026", "mitre_atlas"]),
+              help="Standard(s) to report on (default: all).")
+@click.option("--evidence", "evidence_paths", multiple=True, type=click.Path(exists=True, path_type=Path),
+              help="Sandbox evidence file(s): run_redteam.sh metrics JSON and/or victim report.json.")
+@click.option("--profile", type=click.Choice(["strict", "balanced", "permissive"]), default=None,
+              help="Evaluate posture for this policy profile instead of the active one.")
+@click.option("--json-out", "json_out", is_flag=True, default=False, help="Print the raw JSON report.")
+@click.option("--save-report", type=click.Path(path_type=Path), default=None, help="Save JSON report to path.")
+def compliance(standards: tuple, evidence_paths: tuple, profile: str | None, json_out: bool,
+               save_report: Path | None) -> None:
+    """Security-standard checks: OWASP LLM Top 10 2025, OWASP Agentic Top 10 2026, MITRE ATLAS.
+
+    Maps detections to controls, audits the deployed configuration, and (with --evidence from a
+    sandbox run) shows which controls are demonstrated by test results. Not a certification.
+    """
+    from aegis.compliance import build_combined_report, load_evidence
+
+    engine = AegisEngine(db_path=default_db_path())
+    if profile:
+        engine.policy_manager.set_active_profile(profile)
+    evidence = load_evidence(list(evidence_paths)) if evidence_paths else None
+    report = build_combined_report(engine, evidence=evidence, standards=list(standards) or None)
+    any_fail = any(c.status == "FAIL" for s in report.standards for c in s.controls) or \
+        any(p.status == "FAIL" for p in report.posture)
+
+    if save_report is not None:
+        save_report.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    if json_out:
+        click.echo(report.model_dump_json(indent=2))
+        sys.exit(2 if any_fail else 0)
+
+    colors = {"PASS": "bold green", "WARN": "bold yellow", "FAIL": "bold red", "UNTESTED": "bold magenta",
+              "NOT_APPLICABLE": "dim", "MANUAL": "bold cyan"}
+    posture = Table(title=f"Posture checks (profile: {report.active_profile})")
+    for col in ("Check", "檢查項目", "Status", "Evidence"):
+        posture.add_column(col)
+    for p in report.posture:
+        posture.add_row(p.check_id, p.title_zh, f"[{colors.get(p.status, 'white')}]{p.status}[/]", p.evidence[:80])
+    console.print(posture)
+
+    for std in report.standards:
+        table = Table(title=f"{std.name} ({std.version})")
+        for col in ("Control", "Title", "Status", "Posture", "Evidence", "Notes"):
+            table.add_column(col)
+        for c in std.controls:
+            ev = c.evidence
+            ev_text = c.evidence_status if not ev else (
+                f"{c.evidence_status} {ev.intercepted}/{ev.attacks_tested} stopped"
+                f" ({ev.blocked} block, {ev.approval_gated} approval"
+                + (f", {ev.sanitized} sanitized" if ev.sanitized else "")
+                + (f", {ev.detected_only} detect-only" if ev.detected_only else "")
+                + (f", {ev.missed} MISSED" if ev.missed else "") + ")"
+                + (f", {ev.invariants_tested - ev.invariants_violated}/{ev.invariants_tested} invariants"
+                   if ev.invariants_tested else ""))
+            table.add_row(c.id, (c.title_zh or c.title)[:28], f"[{colors.get(c.status, 'white')}]{c.status}[/]",
+                          c.posture_status or "-", ev_text, "; ".join(c.notes)[:60])
+        console.print(table)
+        counts = std.summary["counts"]
+        console.print(
+            f"  {std.standard}: technical PASS {std.summary['pass_pct_of_technical']}% "
+            f"(PASS {counts.get('PASS', 0)} / WARN {counts.get('WARN', 0)} / FAIL {counts.get('FAIL', 0)}) | "
+            f"UNTESTED {counts.get('UNTESTED', 0)} | N/A {counts.get('NOT_APPLICABLE', 0)} | "
+            f"source {std.source_url} (retrieved {std.retrieved})")
+
+    if report.evidence_sources:
+        for src in report.evidence_sources:
+            console.print(f"[dim]evidence: {src['path']} sha256={src['sha256'][:16]}…[/dim]")
+    else:
+        console.print("[yellow]No sandbox evidence supplied: statuses reflect configuration only. "
+                      "Run deploy/sandbox/run_redteam.sh metrics and pass --evidence.[/yellow]")
+    for note in report.evidence_notes:
+        console.print(f"[yellow]evidence note: {note}[/yellow]")
+    if report.unmapped_scenarios:
+        console.print(f"[red]unmapped scenarios (not credited): {report.unmapped_scenarios}[/red]")
+    console.print(Panel.fit(report.disclaimer + "\n" + report.disclaimer_zh, title="Disclaimer"))
+    sys.exit(2 if any_fail else 0)
+
+
 HOOK_TOOL_MAP = {
     "bash": "run_command",
     "shell": "run_command",

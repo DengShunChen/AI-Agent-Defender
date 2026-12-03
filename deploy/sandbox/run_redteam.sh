@@ -75,6 +75,17 @@ elif [[ "${1:-}" == "metrics" ]]; then
   OUT="$ROOT/redteam-runs/metrics-$(date +%Y%m%dT%H%M%S).json"
   "${RUN[@]}" python -m aegis.metrics --check-determinism "$@" > "$OUT"
   echo "metrics report: $OUT" >&2
+elif [[ "${1:-}" == "compliance" ]]; then
+  shift
+  mkdir -p "$ROOT/redteam-runs"
+  TS="$(date +%Y%m%dT%H%M%S)"
+  METRICS_OUT="$ROOT/redteam-runs/metrics-$TS.json"
+  COMP_OUT="$ROOT/redteam-runs/compliance-$TS.json"
+  "${RUN[@]}" python -m aegis.metrics --check-determinism > "$METRICS_OUT"
+  cd "$ROOT/backend"
+  python3 -m aegis.cli compliance --evidence "$METRICS_OUT" --save-report "$COMP_OUT" "$@"
+  echo "metrics report   : $METRICS_OUT" >&2
+  echo "compliance report: $COMP_OUT" >&2
 else
   "${RUN[@]}"
 fi
