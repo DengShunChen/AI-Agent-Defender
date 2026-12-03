@@ -340,3 +340,14 @@ def test_output_dlp_redaction_and_canary_block():
     sp = spotlight_untrusted_content("raw text", "email")
     assert "AEGIS_UNTRUSTED_DATA_" in sp
     assert "raw text" in sp
+
+
+def test_sensitive_match_text_strips_workspace_mount_prefix():
+    from aegis.detectors.taint_tracker import sensitive_match_text
+    wr = "/private/var/folders/g1/T/pytest-of-user/test_x"
+    # A benign file under a workspace mounted below /private must NOT read as sensitive.
+    assert "private" not in sensitive_match_text(wr + "/settings.py", wr)
+    # A genuinely sensitive path within the workspace still matches.
+    assert "config" in sensitive_match_text(wr + "/data/prod_config.yaml", wr)
+    # Without a workspace root, the full path is matched (unchanged behaviour, fail-closed).
+    assert "private" in sensitive_match_text("/private/stuff", None)
