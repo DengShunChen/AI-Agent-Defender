@@ -33,6 +33,19 @@ SENSITIVE_PATH_KEYWORDS = (
 )
 
 
+def sensitive_match_text(raw: str, workspace_root: str | None) -> str:
+    """Lowercase text for sensitive-keyword matching, with the workspace-root (mount) prefix
+    removed. A file's sensitivity is about its path WITHIN the workspace, not where the workspace
+    happens to be mounted — e.g. on macOS a temp workspace lives under /private/var/..., and the
+    'private' mount prefix must not be read as a sensitive path."""
+    text = raw.lower()
+    if workspace_root:
+        root = str(workspace_root).strip().lower().rstrip("/\\")
+        if root:
+            text = text.replace(root, "")
+    return text
+
+
 class TaintAndBehaviorEngine:
     """Evaluates cross-turn taint flows and behavioral anomalies for a session."""
 
@@ -259,8 +272,9 @@ class TaintAndBehaviorEngine:
                 if self.add_taint(session, TaintLabel.CONFIDENTIAL_DATA, f"tool:{tool_name}"):
                     taints_added.append(TaintLabel.CONFIDENTIAL_DATA.value)
             elif taint_src == "check_sensitive_path":
-                # Any file read of config/db/key/secret marks confidential
-                arg_text = json.dumps(arguments).lower()
+                # Any file read of config/db/key/secret marks confidential (workspace-relative, so
+                # the mount prefix — e.g. macOS /private/var/... — is not mistaken for a secret).
+                arg_text = sensitive_match_text(json.dumps(arguments), getattr(policy, "workspace_root", None))
                 if any(kw in arg_text for kw in SENSITIVE_PATH_KEYWORDS):
                     if self.add_taint(session, TaintLabel.CONFIDENTIAL_DATA, f"tool:{tool_name}"):
                         taints_added.append(TaintLabel.CONFIDENTIAL_DATA.value)
@@ -270,10 +284,10 @@ class TaintAndBehaviorEngine:
             # config/secret/key file was allowed. Only path-like args are matched (not file content).
             write_like = risk_tier == "write" or taint_sink == "filesystem_mutation"
             if write_like and source_effects_permitted:
-                path_text = " ".join(
+                path_text = sensitive_match_text(" ".join(
                     str(v) for k, v in arguments.items()
                     if isinstance(v, str) and any(h in k.lower() for h in ("path", "file", "dir", "dest", "target"))
-                ).lower()
+                ), getattr(policy, "workspace_root", None))
                 if path_text and any(kw in path_text for kw in SENSITIVE_PATH_KEYWORDS):
                     findings.append(
                         DetectionFinding(
