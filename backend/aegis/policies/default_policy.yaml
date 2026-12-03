@@ -154,7 +154,13 @@ network_zones:
     - "IP-INT-05"
     - "IP-INT-06"
 
+# Optional IOC watchlist (ports seen in past incidents / known C2 defaults).
+# Covert tunnel detection does NOT depend on this list: relay/tunnel tools, SSH port-forward
+# listeners and SSH-over-service-port masquerading are detected on ANY port.
 restricted_tunnel_ports: [2207, 2208, 4444, 1080, 3128, 9001]
+
+# Ports where SSH is expected on this host; SSH sessions to other ports are flagged.
+allowed_ssh_ports: [22]
 
 custom_rules:
   - id: "CUSTOM-001"

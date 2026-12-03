@@ -58,8 +58,8 @@ export const Iso27001Tab: React.FC<Props> = ({ lang, report, busy, onRerun, onHa
           </h2>
           <p className="text-xs text-slate-400 mt-1">
             {lang === 'zh'
-              ? '每次安裝完成（install.sh）與伺服器啟動時皆會自動執行 Annex A 控制項檢查，涵蓋最小權限、憑證檔案權限、三區網路分段與受限隧道埠口監聽、TLS 1.3 密碼學、DLP 與即時防禦探針自測。'
-              : 'Automatically runs upon installation (install.sh) and server startup across 12 ISO/IEC 27001:2022 Annex A controls: least privilege, file permissions, network segmentation & tunnel ports, TLS 1.3, DLP, and active defense probes.'}
+              ? '每次安裝完成（install.sh）與伺服器啟動時皆會自動執行 Annex A 控制項檢查，涵蓋最小權限、憑證檔案權限、三區網路分段與不限埠口的隱匿隧道監聽檢查、TLS 1.3 密碼學、DLP 與即時防禦探針自測。'
+              : 'Automatically runs upon installation (install.sh) and server startup across 12 ISO/IEC 27001:2022 Annex A controls: least privilege, file permissions, network segmentation & covert tunnels on any port, TLS 1.3, DLP, and active defense probes.'}
           </p>
         </div>
 

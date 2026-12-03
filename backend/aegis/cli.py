@@ -616,7 +616,7 @@ def exec_guard(profile: str, command: tuple[str, ...]) -> None:
 @click.option("--enforce", is_flag=True, default=False, help="Actively SIGTERM confirmed malicious user-owned processes.")
 @click.option("--once", is_flag=True, default=False, help="Run a single Host EDR scan and exit.")
 def watch_host(interval: float, enforce: bool, once: bool) -> None:
-    """Run real-time Host OS EDR Sentinel (processes, tunnel ports 2207/2208, SSH FIM)."""
+    """Run real-time Host OS EDR Sentinel (processes, covert tunnels on any port, SSH FIM)."""
     engine = AegisEngine(db_path=default_db_path())
     edr = HostEDRSentinel(engine=engine, interval_seconds=interval, mode="enforce" if enforce else "monitor")
     if once:

@@ -101,8 +101,8 @@ export const BlueTeamTab: React.FC<Props> = ({
           </div>
           <p className="text-xs text-slate-400 mt-1">
             {lang === 'zh'
-              ? '專門針對紅隊自主 AI Agent（PentestGPT / CAI / 滲透代理）：背景主動巡查攻擊工具程序、SSH/443 與 2207/2208 隱匿通道、Crontab / LaunchAgents / SSH 持久化後門、部署誘餌蜜罐 (Honeytokens) 並自動執行 SOAR 隔離封鎖。'
-              : 'Actively hunts Red-Team AI Agents: offensive recon tools, SSH/443 & 2207/2208 covert tunnels, crontab/LaunchAgent persistence, Canary Honeytoken traps, and SOAR auto-containment.'}
+              ? '專門針對紅隊自主 AI Agent（PentestGPT / CAI / 滲透代理）：背景主動巡查攻擊工具程序、任意埠口的隱匿隧道（socat / nc / chisel / frp / ligolo / ngrok、SSH 轉發監聽、SSH 偽裝成 80/443/53 等服務埠）、Crontab / LaunchAgents / SSH 持久化後門、部署誘餌蜜罐 (Honeytokens) 並自動執行 SOAR 隔離封鎖。'
+              : 'Actively hunts Red-Team AI Agents: offensive recon tools, covert tunnels on ANY port (socat/nc/chisel/frp/ligolo/ngrok, SSH forward listeners, SSH masquerading over service ports like 80/443/53), crontab/LaunchAgent persistence, Canary Honeytoken traps, and SOAR auto-containment.'}
           </p>
         </div>
 
@@ -144,7 +144,7 @@ export const BlueTeamTab: React.FC<Props> = ({
         />
         <ModuleCard
           title={lang === 'zh' ? '隱匿網路與隧道巡查' : 'Network & Tunnel Patrol'}
-          sub="lsof TCP · SSH/443 · 2207/2208"
+          sub={lang === 'zh' ? 'TCP 全表 · 不限埠口 · 中繼/轉發/SSH 偽裝' : 'Full TCP table · any port · relay/forward/SSH masquerade'}
           status={rep?.modules?.network_tunnel_patrol?.status || 'READY'}
           metric={`${rep?.summary?.inspected_sockets ?? 0} sockets`}
         />
@@ -246,7 +246,7 @@ export const BlueTeamTab: React.FC<Props> = ({
             <div className="py-10 text-center text-xs text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded-lg">
               <ShieldCheck className="w-6 h-6 mx-auto mb-1.5" />
               {lang === 'zh'
-                ? '本輪主動巡查未發現紅隊 AI 工具、異常 SSH/443 或 2207/2208 隧道、持久化後門或蜜罐觸發。'
+                ? '本輪主動巡查未發現紅隊 AI 工具、任意埠口的隱匿隧道／中繼監聽／SSH 協議偽裝、持久化後門或蜜罐觸發。'
                 : 'Patrol clean: no Red-Team AI tools, covert tunnels, persistence backdoors, or tripped honeytokens.'}
             </div>
           ) : (
@@ -338,7 +338,7 @@ export const BlueTeamTab: React.FC<Props> = ({
               <input
                 value={indicator}
                 onChange={(e) => setIndicator(e.target.value)}
-                placeholder="e.g. 198.51.100.22 or 2207"
+                placeholder="e.g. 198.51.100.22 or 4444"
                 className="col-span-2 bg-[#0d1322] border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-200"
               />
             </div>
