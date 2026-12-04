@@ -65,6 +65,7 @@ PROTECTED_RELATIVE_FRAGMENTS = (
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".aegis/",
+    ".ledger.key",
 )
 
 

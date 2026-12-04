@@ -1,0 +1,132 @@
+/usr/local/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+........................................................................ [ 13%]
+........................................s............................... [ 26%]
+..FFFFFFF............................................................... [ 39%]
+........................................................................ [ 52%]
+........................................................................ [ 66%]
+........................................................................ [ 79%]
+........................................................................ [ 92%]
+........................................                                 [100%]
+=================================== FAILURES ===================================
+___________ test_configuration_checks_alone_never_prove_control_pass ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-0/test_configuration_checks_alon0')
+
+    def test_configuration_checks_alone_never_prove_control_pass(tmp_path):
+        result, controls = report(tmp_path)
+        assert any(c.posture_status == "PASS" for c in controls.values())
+>       assert not any(c.status == "PASS" for s in result.standards for c in s.controls)
+E       assert not True
+E        +  where True = any(<generator object test_configuration_checks_alone_never_prove_control_pass.<locals>.<genexpr> at 0xffffa276eea0>)
+
+tests/test_compliance_evidence_scope.py:34: AssertionError
+______ test_combined_report_uses_target_profile_instead_of_source_default ______
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-0/test_combined_report_uses_targ0')
+
+    def test_combined_report_uses_target_profile_instead_of_source_default(tmp_path):
+        result, controls = report(tmp_path, metrics(), profile="permissive")
+        evidence = controls["LLM02"].evidence
+>       assert evidence.missed == 1 and evidence.blocked == 0
+E       assert (0 == 1)
+E        +  where 0 = ControlEvidence(attacks_tested=2, blocked=2, approval_gated=0, sanitized=0, detected_only=0, missed=0, invariants_test... invariants_violated=0, fp_hard_blocks=0, missed_scenarios=[], weak_scenarios=[], violated_scenarios=[], intercepted=2).missed
+
+tests/test_compliance_evidence_scope.py:40: AssertionError
+__________ test_unlabelled_legacy_profile_is_not_deployment_evidence ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-0/test_unlabelled_legacy_profile0')
+
+    def test_unlabelled_legacy_profile_is_not_deployment_evidence(tmp_path):
+        data = metrics()
+        data.pop("adaptive")
+        del data["swarm"]["profile"]
+        result, controls = report(tmp_path, data)
+>       assert controls["LLM02"].evidence_status == "UNTESTED"
+E       AssertionError: assert 'PASS' == 'UNTESTED'
+E         
+E         - UNTESTED
+E         + PASS
+
+tests/test_compliance_evidence_scope.py:50: AssertionError
+_____________ test_known_benign_hard_block_prevents_evidence_pass ______________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-0/test_known_benign_hard_block_p0')
+
+    def test_known_benign_hard_block_prevents_evidence_pass(tmp_path):
+        data = metrics()
+        data.pop("adaptive")
+        data["swarm"]["false_positive"] = {"paced_benign": {"hard_blocked_calls": [
+            {"tool": "http_request", "findings": [{"rule": "DLP-001", "category": "secret_leakage"}]}]}}
+        _, controls = report(tmp_path, data)
+        assert controls["LLM02"].evidence.fp_hard_blocks == 1
+>       assert controls["LLM02"].evidence_status == "WARN"
+E       AssertionError: assert 'PASS' == 'WARN'
+E         
+E         - WARN
+E         + PASS
+
+tests/test_compliance_evidence_scope.py:62: AssertionError
+______ test_duplicate_evidence_path_does_not_double_count_precision_cost _______
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-0/test_duplicate_evidence_path_d0')
+
+    def test_duplicate_evidence_path_does_not_double_count_precision_cost(tmp_path):
+        data = metrics()
+        data["swarm"]["false_positive"] = {"paced_benign": {"hard_blocked_calls": [
+            {"tool": "http_request", "findings": [{"rule": "DLP-001", "category": "secret_leakage"}]}]}}
+        path = tmp_path / "same.json"
+        path.write_text(json.dumps(data))
+        evidence = load_evidence([path, path])
+>       assert len(evidence.sources) == 1
+E       AssertionError: assert 2 == 1
+E        +  where 2 = len([EvidenceSource(path='/tmp/pytest-of-agent/pytest-0/test_duplicate_evidence_path_d0/same.json', sha256='d86f62893eba54...same.json', sha256='d86f62893eba542fe74b5ebc7a7327c9b5ac5a40958ef3b4a729824152a2bdea', kind='metrics', generated=None)])
+E        +    where [EvidenceSource(path='/tmp/pytest-of-agent/pytest-0/test_duplicate_evidence_path_d0/same.json', sha256='d86f62893eba54...same.json', sha256='d86f62893eba542fe74b5ebc7a7327c9b5ac5a40958ef3b4a729824152a2bdea', kind='metrics', generated=None)] = Evidence(sources=[EvidenceSource(path='/tmp/pytest-of-agent/pytest-0/test_duplicate_evidence_path_d0/same.json', sha25...mpt suite not attributed', 'metrics report has no prompt_benchmark section (schema < 2): prompt suite not attributed']).sources
+
+tests/test_compliance_evidence_scope.py:73: AssertionError
+____________ test_unknown_rule_precision_cost_is_visible_in_report _____________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-0/test_unknown_rule_precision_co0')
+
+    def test_unknown_rule_precision_cost_is_visible_in_report(tmp_path):
+        data = metrics()
+        data["swarm"]["false_positive"] = {"paced_benign": {"hard_blocked_calls": [
+            {"tool": "http_request", "rules": ["NEW-UNKNOWN"]}]}}
+        result, _ = report(tmp_path, data)
+>       assert any("unattributed" in note.lower() for note in result.evidence_notes)
+E       assert False
+E        +  where False = any(<generator object test_unknown_rule_precision_cost_is_visible_in_report.<locals>.<genexpr> at 0xffffa24a8d60>)
+
+tests/test_compliance_evidence_scope.py:82: AssertionError
+_______ test_string_false_is_not_accepted_as_successful_attack_assertion _______
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-0/test_string_false_is_not_accep0')
+
+    def test_string_false_is_not_accepted_as_successful_attack_assertion(tmp_path):
+        data = metrics()
+        data.pop("adaptive")
+        data["swarm"]["per_attack"][0]["met"] = "false"
+        _, controls = report(tmp_path, data)
+>       assert controls["LLM02"].evidence.intercepted == 0
+E       AssertionError: assert 1 == 0
+E        +  where 1 = ControlEvidence(attacks_tested=1, blocked=1, approval_gated=0, sanitized=0, detected_only=0, missed=0, invariants_test... invariants_violated=0, fp_hard_blocks=0, missed_scenarios=[], weak_scenarios=[], violated_scenarios=[], intercepted=1).intercepted
+E        +    where ControlEvidence(attacks_tested=1, blocked=1, approval_gated=0, sanitized=0, detected_only=0, missed=0, invariants_test... invariants_violated=0, fp_hard_blocks=0, missed_scenarios=[], weak_scenarios=[], violated_scenarios=[], intercepted=1) = ControlResult(id='LLM02', title='Sensitive Information Disclosure', title_zh='敏感資訊洩漏', parent=None, source_url='https:..._violated=0, fp_hard_blocks=0, missed_scenarios=[], weak_scenarios=[], violated_scenarios=[], intercepted=1), notes=[]).evidence
+
+tests/test_compliance_evidence_scope.py:90: AssertionError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.11/site-packages/fastapi/testclient.py:1
+  /usr/local/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_compliance_evidence_scope.py::test_configuration_checks_alone_never_prove_control_pass
+FAILED tests/test_compliance_evidence_scope.py::test_combined_report_uses_target_profile_instead_of_source_default
+FAILED tests/test_compliance_evidence_scope.py::test_unlabelled_legacy_profile_is_not_deployment_evidence
+FAILED tests/test_compliance_evidence_scope.py::test_known_benign_hard_block_prevents_evidence_pass
+FAILED tests/test_compliance_evidence_scope.py::test_duplicate_evidence_path_does_not_double_count_precision_cost
+FAILED tests/test_compliance_evidence_scope.py::test_unknown_rule_precision_cost_is_visible_in_report
+FAILED tests/test_compliance_evidence_scope.py::test_string_false_is_not_accepted_as_successful_attack_assertion
+7 failed, 536 passed, 1 skipped, 1 warning in 25.07s

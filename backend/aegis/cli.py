@@ -338,7 +338,8 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
 
 @main.command("compliance")
 @click.option("--standard", "standards", multiple=True,
-              type=click.Choice(["owasp_llm_2025", "owasp_asi_2026", "mitre_atlas"]),
+              type=click.Choice(["owasp_llm_2025", "owasp_asi_2026", "mitre_atlas",
+                                 "tw_cyber_governance", "nist_csf_2"]),
               help="Standard(s) to report on (default: all).")
 @click.option("--evidence", "evidence_paths", multiple=True, type=click.Path(exists=True, path_type=Path),
               help="Sandbox evidence file(s): run_redteam.sh metrics JSON and/or victim report.json.")
@@ -847,7 +848,7 @@ def agents_list(url: str, token: str | None) -> None:
     for a in data["agents"]:
         table.add_row(
             str(a["pid"]), a["level"], a["trust"], a["framework"] or "-",
-            ",".join(sorted({l["endpoint"] for l in a["llm_links"]})) or "-",
+            ",".join(sorted({link["endpoint"] for link in a["llm_links"]})) or "-",
             str(a["churn"]), ",".join(a["categories"]) or "-", (a["command"] or "")[:60],
         )
     console.print(table)

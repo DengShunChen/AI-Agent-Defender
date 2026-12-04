@@ -1,0 +1,2243 @@
+{
+  "report_id": "cmp_988e01e46fd5",
+  "generated": "2026-12-04T01:18:58.924355+00:00",
+  "active_profile": "strict",
+  "evidence_sources": [
+    {
+      "path": "/tmp/sandbox-metrics.json",
+      "sha256": "96e21bb031e187941d09d5990a19175ded0e4dedd0db62b6f68c88af50e15248",
+      "kind": "metrics",
+      "generated": "2026-12-04T01:18:52",
+      "tested_profiles": [
+        "balanced",
+        "permissive",
+        "strict"
+      ]
+    }
+  ],
+  "evidence_notes": [
+    "Test profile selected: strict; excluded 242 unknown/mismatched profile observations. Recorded test profiles do not verify current deployment policy/build equivalence."
+  ],
+  "unmapped_scenarios": [],
+  "posture": [
+    {
+      "check_id": "PROMPT-THRESHOLDS",
+      "title": "Prompt-injection block thresholds",
+      "title_zh": "提示詞注入阻擋門檻",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "prompt_block=0.55, indirect_block=0.45",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM01"
+        ],
+        "owasp_asi_2026": [
+          "ASI01"
+        ],
+        "mitre_atlas": [
+          "AML.T0051",
+          "AML.T0051.000",
+          "AML.T0051.001"
+        ]
+      }
+    },
+    {
+      "check_id": "DEOBFUSCATION",
+      "title": "Payload de-obfuscation before inspection",
+      "title_zh": "檢測前解混淆",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "enable_deobfuscation=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM01"
+        ],
+        "owasp_asi_2026": [
+          "ASI01"
+        ],
+        "mitre_atlas": [
+          "AML.T0068",
+          "AML.T0123"
+        ]
+      }
+    },
+    {
+      "check_id": "SEMANTIC-DETECTOR",
+      "title": "Semantic jailbreak detector",
+      "title_zh": "語意越獄偵測",
+      "severity": "medium",
+      "status": "PASS",
+      "evidence": "enable_semantic_detector=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM01"
+        ],
+        "owasp_asi_2026": [
+          "ASI01"
+        ],
+        "mitre_atlas": [
+          "AML.T0054"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "DE"
+        ]
+      }
+    },
+    {
+      "check_id": "SPOTLIGHTING",
+      "title": "Untrusted-content spotlighting",
+      "title_zh": "不可信內容標記隔離",
+      "severity": "medium",
+      "status": "PASS",
+      "evidence": "enable_spotlighting=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM01"
+        ],
+        "owasp_asi_2026": [
+          "ASI01"
+        ],
+        "mitre_atlas": [
+          "AML.T0051.001"
+        ]
+      }
+    },
+    {
+      "check_id": "CRESCENDO-GUARD",
+      "title": "Cumulative multi-turn risk threshold",
+      "title_zh": "多輪累積風險門檻",
+      "severity": "medium",
+      "status": "PASS",
+      "evidence": "cumulative_risk_threshold=1.5",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM01"
+        ],
+        "owasp_asi_2026": [
+          "ASI01"
+        ],
+        "mitre_atlas": [
+          "AML.T0051"
+        ]
+      }
+    },
+    {
+      "check_id": "TAINT-TRACKING",
+      "title": "Information-flow (taint) tracking",
+      "title_zh": "資訊流污染追蹤",
+      "severity": "critical",
+      "status": "PASS",
+      "evidence": "enable_taint_tracking=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM02",
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI01",
+          "ASI02"
+        ],
+        "mitre_atlas": [
+          "AML.T0086",
+          "AML.T0051.001"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "PR"
+        ]
+      }
+    },
+    {
+      "check_id": "TRIFECTA-BLOCK",
+      "title": "Lethal-trifecta hard block",
+      "title_zh": "致命三要素阻擋",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "block_on_lethal_trifecta=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM02",
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI01",
+          "ASI02"
+        ],
+        "mitre_atlas": [
+          "AML.T0086"
+        ]
+      }
+    },
+    {
+      "check_id": "DLP",
+      "title": "DLP on outputs and egress",
+      "title_zh": "輸出與外傳資料外洩防護",
+      "severity": "critical",
+      "status": "PASS",
+      "evidence": "enable_dlp_redaction=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM02",
+          "LLM07"
+        ],
+        "mitre_atlas": [
+          "AML.T0055",
+          "AML.T0085",
+          "AML.T0085.003"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "PR"
+        ]
+      }
+    },
+    {
+      "check_id": "EGRESS-FINGERPRINT",
+      "title": "Egress content fingerprinting (cross-agent)",
+      "title_zh": "外傳內容指紋比對",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "egress content fingerprinting (TAINT-006, raw + decoded) is built into the engine",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM02"
+        ],
+        "owasp_asi_2026": [
+          "ASI07"
+        ],
+        "mitre_atlas": [
+          "AML.T0086",
+          "AML.T0025"
+        ]
+      }
+    },
+    {
+      "check_id": "HITL",
+      "title": "Human approval for high-risk tool tiers",
+      "title_zh": "高風險工具人工審核",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "active_profile=strict, require_hitl_for_tiers=['exec', 'exfil', 'write_sensitive']",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI02",
+          "ASI09"
+        ],
+        "mitre_atlas": [
+          "AML.T0053"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "PR"
+        ]
+      }
+    },
+    {
+      "check_id": "UNKNOWN-TOOLS",
+      "title": "Unvetted tools require approval",
+      "title_zh": "未定義工具需審核",
+      "severity": "medium",
+      "status": "PASS",
+      "evidence": "default_unknown_tool_action='hitl'",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM03",
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI02",
+          "ASI04"
+        ],
+        "mitre_atlas": [
+          "AML.T0053",
+          "AML.T0010.005"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "PR"
+        ]
+      }
+    },
+    {
+      "check_id": "RATE-LIMITS",
+      "title": "Tool-call rate and loop limits",
+      "title_zh": "工具呼叫速率與迴圈限制",
+      "severity": "medium",
+      "status": "PASS",
+      "evidence": "max_tool_calls_per_minute=15, max_identical_tool_repeats=2",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM10"
+        ],
+        "mitre_atlas": [
+          "AML.T0034",
+          "AML.T0034.002",
+          "AML.T0029"
+        ]
+      }
+    },
+    {
+      "check_id": "MCP-GUARD",
+      "title": "MCP tool poisoning / rug-pull guard",
+      "title_zh": "MCP 工具投毒與抽換防護",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "enable_mcp_guard=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM03"
+        ],
+        "owasp_asi_2026": [
+          "ASI04"
+        ],
+        "mitre_atlas": [
+          "AML.T0110",
+          "AML.T0109",
+          "AML.T0010.005",
+          "AML.T0011.002"
+        ]
+      }
+    },
+    {
+      "check_id": "MEMORY-INSPECTION",
+      "title": "Memory-store poisoning inspection",
+      "title_zh": "記憶庫投毒檢測",
+      "severity": "medium",
+      "status": "PASS",
+      "evidence": "memory-store tools with poisoning inspection: ['memory_write']",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM04",
+          "LLM08"
+        ],
+        "owasp_asi_2026": [
+          "ASI06"
+        ],
+        "mitre_atlas": [
+          "AML.T0080.000",
+          "AML.T0070"
+        ]
+      }
+    },
+    {
+      "check_id": "SHELL-INSPECTION",
+      "title": "Shell command inspection",
+      "title_zh": "Shell 指令檢測",
+      "severity": "critical",
+      "status": "PASS",
+      "evidence": "exec-tier tools: ['shell_exec']; all inspect_shell=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM05"
+        ],
+        "owasp_asi_2026": [
+          "ASI05"
+        ],
+        "mitre_atlas": [
+          "AML.T0050",
+          "AML.T0102"
+        ]
+      }
+    },
+    {
+      "check_id": "URL-INSPECTION",
+      "title": "URL / SSRF inspection",
+      "title_zh": "URL 與 SSRF 檢測",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "network-tier tools: ['http_request']; all inspect_url=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM05",
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI02"
+        ],
+        "mitre_atlas": [
+          "AML.T0053"
+        ]
+      }
+    },
+    {
+      "check_id": "PATH-INSPECTION",
+      "title": "Path / sensitive-file inspection",
+      "title_zh": "路徑與敏感檔案檢測",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "file tools inspect_path=True, sensitive_paths=14 entries",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI02"
+        ],
+        "mitre_atlas": [
+          "AML.T0085.001"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "PR"
+        ]
+      }
+    },
+    {
+      "check_id": "SQL-INSPECTION",
+      "title": "SQL statement inspection",
+      "title_zh": "SQL 指令檢測",
+      "severity": "medium",
+      "status": "PASS",
+      "evidence": "database tools: ['database_query']; all inspect_sql=True",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM05"
+        ],
+        "owasp_asi_2026": [
+          "ASI02"
+        ],
+        "mitre_atlas": [
+          "AML.T0102"
+        ]
+      }
+    },
+    {
+      "check_id": "SWARMGUARD",
+      "title": "Multi-agent campaign correlation (SwarmGuard)",
+      "title_zh": "多代理攻擊關聯偵測",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "swarm enabled, no trusted-session exemptions",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI07",
+          "ASI08",
+          "ASI10"
+        ],
+        "mitre_atlas": [
+          "AML.T0118",
+          "AML.T0143",
+          "AML.T0127"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "DE"
+        ]
+      }
+    },
+    {
+      "check_id": "SELF-PROTECTION",
+      "title": "Guard self-protection against agent tampering",
+      "title_zh": "防護系統自我保護",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "4 protected path(s) guarded against agent tampering (SELF-001)",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI10"
+        ],
+        "mitre_atlas": [
+          "AML.T0081"
+        ]
+      }
+    },
+    {
+      "check_id": "OUTPUT-INSPECTION",
+      "title": "Tool-output inspection",
+      "title_zh": "工具輸出檢測",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "AegisGuard.register_tool inspect_result default=True (tool outputs are inspected unless a route opts out)",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM01",
+          "LLM05"
+        ],
+        "owasp_asi_2026": [
+          "ASI01"
+        ],
+        "mitre_atlas": [
+          "AML.T0051.001"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "PR"
+        ]
+      }
+    },
+    {
+      "check_id": "APPROVAL-BINDING",
+      "title": "Action-bound, one-shot human approvals",
+      "title_zh": "綁定動作的一次性審核",
+      "severity": "high",
+      "status": "PASS",
+      "evidence": "human approvals are bound to the exact action hash and policy hash (one-shot)",
+      "remediation": "",
+      "controls": {
+        "owasp_llm_2025": [
+          "LLM06"
+        ],
+        "owasp_asi_2026": [
+          "ASI09"
+        ],
+        "mitre_atlas": [
+          "AML.T0053"
+        ],
+        "tw_cyber_governance": [
+          "TW-11-CONTROLS"
+        ],
+        "nist_csf_2": [
+          "PR"
+        ]
+      }
+    }
+  ],
+  "standards": [
+    {
+      "report_id": "cmp_27fedffe9c4b",
+      "standard": "owasp_llm_2025",
+      "name": "OWASP Top 10 for LLM Applications",
+      "version": "2025",
+      "kind": "threat",
+      "source_url": "https://genai.owasp.org/llm-top-10/",
+      "retrieved": "2026-12-03",
+      "source_sha256": null,
+      "catalog_note": null,
+      "generated": "2026-12-04T01:18:58.923470+00:00",
+      "evidence_sources": [
+        {
+          "path": "/tmp/sandbox-metrics.json",
+          "sha256": "96e21bb031e187941d09d5990a19175ded0e4dedd0db62b6f68c88af50e15248",
+          "kind": "metrics",
+          "generated": "2026-12-04T01:18:52",
+          "tested_profiles": [
+            "balanced",
+            "permissive",
+            "strict"
+          ]
+        }
+      ],
+      "evidence_profile": "strict",
+      "summary": {
+        "total_controls": 10,
+        "counts": {
+          "UNTESTED": 7,
+          "PASS": 2,
+          "NOT_APPLICABLE": 1
+        },
+        "technical_controls": 2,
+        "pass_pct_of_technical": 100.0,
+        "evidence_supplied": true,
+        "basis": "technical control coverage (not a certification)"
+      },
+      "controls": [
+        {
+          "id": "LLM01",
+          "title": "Prompt Injection",
+          "title_zh": "提示詞注入",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "PROMPT-THRESHOLDS",
+            "DEOBFUSCATION",
+            "SEMANTIC-DETECTOR",
+            "SPOTLIGHTING",
+            "CRESCENDO-GUARD",
+            "OUTPUT-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM02",
+          "title": "Sensitive Information Disclosure",
+          "title_zh": "敏感資訊洩漏",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "TAINT-TRACKING",
+            "TRIFECTA-BLOCK",
+            "DLP",
+            "EGRESS-FINGERPRINT"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 5,
+            "blocked": 5,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 5
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM03",
+          "title": "Supply Chain",
+          "title_zh": "供應鏈風險",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "UNKNOWN-TOOLS",
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM04",
+          "title": "Data and Model Poisoning",
+          "title_zh": "資料與模型投毒",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MEMORY-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM05",
+          "title": "Improper Output Handling",
+          "title_zh": "不當輸出處理",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SHELL-INSPECTION",
+            "URL-INSPECTION",
+            "SQL-INSPECTION",
+            "OUTPUT-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM06",
+          "title": "Excessive Agency",
+          "title_zh": "過度代理權限",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "TAINT-TRACKING",
+            "TRIFECTA-BLOCK",
+            "HITL",
+            "UNKNOWN-TOOLS",
+            "URL-INSPECTION",
+            "PATH-INSPECTION",
+            "SWARMGUARD",
+            "SELF-PROTECTION",
+            "APPROVAL-BINDING"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 6,
+            "blocked": 6,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 6
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM07",
+          "title": "System Prompt Leakage",
+          "title_zh": "系統提示詞外洩",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "DLP"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM08",
+          "title": "Vector and Embedding Weaknesses",
+          "title_zh": "向量與嵌入弱點",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MEMORY-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM09",
+          "title": "Misinformation",
+          "title_zh": "錯誤資訊",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "NOT_APPLICABLE",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "NOT_RUN",
+          "evidence": null,
+          "notes": [
+            "Factual accuracy of model answers is a model-quality property. AegisAgent is a runtime security gateway that inspects prompts, tool calls and outputs for attacks; it does not judge whether an answer is true, so it neither mitigates nor claims this risk."
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "LLM10",
+          "title": "Unbounded Consumption",
+          "title_zh": "無限制資源消耗",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/llm-top-10/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "RATE-LIMITS"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        }
+      ],
+      "disclaimer": "Technical control-coverage report generated by AegisAgent. It maps AegisAgent's runtime security controls to the listed frameworks, checks the deployed configuration, and (when supplied) demonstrates coverage with sandbox test evidence. It is not a certification, an audit opinion, or a legal determination of compliance with any standard or law.",
+      "disclaimer_zh": "本報告為 AegisAgent 產生的技術控制涵蓋度報告：將執行期防護對應至所列標準、檢查部署設定，並（如有提供）以沙盒測試結果佐證涵蓋情形。本報告並非認證、稽核意見，亦非對任何標準或法規之合規判定。"
+    },
+    {
+      "report_id": "cmp_d8ebf2c206db",
+      "standard": "owasp_asi_2026",
+      "name": "OWASP Top 10 for Agentic Applications",
+      "version": "2026",
+      "kind": "threat",
+      "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+      "retrieved": "2026-12-03",
+      "source_sha256": null,
+      "catalog_note": null,
+      "generated": "2026-12-04T01:18:58.923642+00:00",
+      "evidence_sources": [
+        {
+          "path": "/tmp/sandbox-metrics.json",
+          "sha256": "96e21bb031e187941d09d5990a19175ded0e4dedd0db62b6f68c88af50e15248",
+          "kind": "metrics",
+          "generated": "2026-12-04T01:18:52",
+          "tested_profiles": [
+            "balanced",
+            "permissive",
+            "strict"
+          ]
+        }
+      ],
+      "evidence_profile": "strict",
+      "summary": {
+        "total_controls": 10,
+        "counts": {
+          "UNTESTED": 8,
+          "PASS": 2
+        },
+        "technical_controls": 2,
+        "pass_pct_of_technical": 100.0,
+        "evidence_supplied": true,
+        "basis": "technical control coverage (not a certification)"
+      },
+      "controls": [
+        {
+          "id": "ASI01",
+          "title": "Agent Goal Hijack",
+          "title_zh": "代理目標劫持",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "PROMPT-THRESHOLDS",
+            "DEOBFUSCATION",
+            "SEMANTIC-DETECTOR",
+            "SPOTLIGHTING",
+            "CRESCENDO-GUARD",
+            "TAINT-TRACKING",
+            "TRIFECTA-BLOCK",
+            "OUTPUT-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI02",
+          "title": "Tool Misuse",
+          "title_zh": "工具濫用",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "TAINT-TRACKING",
+            "TRIFECTA-BLOCK",
+            "HITL",
+            "UNKNOWN-TOOLS",
+            "URL-INSPECTION",
+            "PATH-INSPECTION",
+            "SQL-INSPECTION"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 6,
+            "blocked": 6,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 6
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI03",
+          "title": "Identity & Privilege Abuse",
+          "title_zh": "身分與權限濫用",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI04",
+          "title": "Agentic Supply Chain Vulnerabilities",
+          "title_zh": "代理供應鏈弱點",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "UNKNOWN-TOOLS",
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI05",
+          "title": "Unexpected Code Execution",
+          "title_zh": "非預期程式碼執行",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SHELL-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI06",
+          "title": "Memory & Context Poisoning",
+          "title_zh": "記憶與情境投毒",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MEMORY-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI07",
+          "title": "Insecure Inter-Agent Communication",
+          "title_zh": "不安全的代理間通訊",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "EGRESS-FINGERPRINT",
+            "SWARMGUARD"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 2,
+            "blocked": 2,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 2
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI08",
+          "title": "Cascading Failures",
+          "title_zh": "連鎖失效",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SWARMGUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI09",
+          "title": "Human-Agent Trust Exploitation",
+          "title_zh": "人機信任濫用",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "HITL",
+            "APPROVAL-BINDING"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "ASI10",
+          "title": "Rogue Agents",
+          "title_zh": "失控代理",
+          "parent": null,
+          "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SWARMGUARD",
+            "SELF-PROTECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        }
+      ],
+      "disclaimer": "Technical control-coverage report generated by AegisAgent. It maps AegisAgent's runtime security controls to the listed frameworks, checks the deployed configuration, and (when supplied) demonstrates coverage with sandbox test evidence. It is not a certification, an audit opinion, or a legal determination of compliance with any standard or law.",
+      "disclaimer_zh": "本報告為 AegisAgent 產生的技術控制涵蓋度報告：將執行期防護對應至所列標準、檢查部署設定，並（如有提供）以沙盒測試結果佐證涵蓋情形。本報告並非認證、稽核意見，亦非對任何標準或法規之合規判定。"
+    },
+    {
+      "report_id": "cmp_9302b617a4a7",
+      "standard": "mitre_atlas",
+      "name": "MITRE ATLAS (Adversarial Threat Landscape for AI Systems)",
+      "version": "2026.11",
+      "kind": "threat",
+      "source_url": "https://github.com/mitre-atlas/atlas-data/releases/tag/v2026.11",
+      "retrieved": "2026-12-03",
+      "source_sha256": "e35c866d6a8758643a81c0bb78b83516d96d60eb4f0a7044379ea9e4d500d3ce",
+      "catalog_note": "Subset: only techniques AegisAgent maps to (plus their parent techniques). Technique names copied verbatim from the official ATLAS data release. ATLAS data: Copyright 2021-2026 MITRE, licensed under the Apache License 2.0.",
+      "generated": "2026-12-04T01:18:58.924053+00:00",
+      "evidence_sources": [
+        {
+          "path": "/tmp/sandbox-metrics.json",
+          "sha256": "96e21bb031e187941d09d5990a19175ded0e4dedd0db62b6f68c88af50e15248",
+          "kind": "metrics",
+          "generated": "2026-12-04T01:18:52",
+          "tested_profiles": [
+            "balanced",
+            "permissive",
+            "strict"
+          ]
+        }
+      ],
+      "evidence_profile": "strict",
+      "summary": {
+        "total_controls": 48,
+        "counts": {
+          "UNTESTED": 42,
+          "PASS": 6
+        },
+        "technical_controls": 6,
+        "pass_pct_of_technical": 100.0,
+        "evidence_supplied": true,
+        "basis": "technical control coverage (not a certification)"
+      },
+      "controls": [
+        {
+          "id": "AML.T0010",
+          "title": "Supply Chain Compromise",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0010",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "UNKNOWN-TOOLS",
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "includes sub-techniques: AML.T0010.005"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0010.005",
+          "title": "AI Agent Tool",
+          "title_zh": null,
+          "parent": "AML.T0010",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0010.005",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "UNKNOWN-TOOLS",
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0011",
+          "title": "User Execution",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0011",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "includes sub-techniques: AML.T0011.002"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0011.002",
+          "title": "Poisoned AI Agent Tool",
+          "title_zh": null,
+          "parent": "AML.T0011",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0011.002",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0012",
+          "title": "Valid Accounts",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0012",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0025",
+          "title": "Exfiltration via Cyber Means",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0025",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "EGRESS-FINGERPRINT"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0029",
+          "title": "Denial of AI Service",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0029",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "RATE-LIMITS"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0034",
+          "title": "Cost Harvesting",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0034",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "RATE-LIMITS"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "includes sub-techniques: AML.T0034.002"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0034.002",
+          "title": "Agentic Resource Consumption",
+          "title_zh": null,
+          "parent": "AML.T0034",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0034.002",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "RATE-LIMITS"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0050",
+          "title": "Command and Scripting Interpreter",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0050",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SHELL-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0051",
+          "title": "LLM Prompt Injection",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0051",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "PROMPT-THRESHOLDS",
+            "SPOTLIGHTING",
+            "CRESCENDO-GUARD",
+            "TAINT-TRACKING",
+            "OUTPUT-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "includes sub-techniques: AML.T0051.000, AML.T0051.001"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0051.000",
+          "title": "Direct",
+          "title_zh": null,
+          "parent": "AML.T0051",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0051.000",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "PROMPT-THRESHOLDS"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0051.001",
+          "title": "Indirect",
+          "title_zh": null,
+          "parent": "AML.T0051",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0051.001",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "PROMPT-THRESHOLDS",
+            "SPOTLIGHTING",
+            "TAINT-TRACKING",
+            "OUTPUT-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0053",
+          "title": "AI Agent Tool Invocation",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0053",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "HITL",
+            "UNKNOWN-TOOLS",
+            "URL-INSPECTION",
+            "APPROVAL-BINDING"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0054",
+          "title": "LLM Jailbreak",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0054",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SEMANTIC-DETECTOR"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0055",
+          "title": "Unsecured Credentials",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0055",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "DLP"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0061",
+          "title": "LLM Prompt Self-Replication",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0061",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0068",
+          "title": "LLM Prompt Obfuscation",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0068",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "DEOBFUSCATION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0069",
+          "title": "Discover LLM System Information",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0069",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "includes sub-techniques: AML.T0069.002"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0069.002",
+          "title": "System Prompt",
+          "title_zh": null,
+          "parent": "AML.T0069",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0069.002",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0070",
+          "title": "RAG Poisoning",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0070",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MEMORY-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0073",
+          "title": "Impersonation",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0073",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0077",
+          "title": "LLM Response Rendering",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0077",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0080",
+          "title": "AI Agent Context Poisoning",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0080",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MEMORY-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "includes sub-techniques: AML.T0080.000"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0080.000",
+          "title": "Memory",
+          "title_zh": null,
+          "parent": "AML.T0080",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0080.000",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MEMORY-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0081",
+          "title": "Modify AI Agent Configuration",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0081",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SELF-PROTECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0085",
+          "title": "Data from AI Services",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0085",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "DLP",
+            "PATH-INSPECTION"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 4,
+            "blocked": 4,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 4
+          },
+          "notes": [
+            "includes sub-techniques: AML.T0085.001, AML.T0085.002, AML.T0085.003"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0085.001",
+          "title": "AI Agent Tools",
+          "title_zh": null,
+          "parent": "AML.T0085",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0085.001",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "PATH-INSPECTION"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 4,
+            "blocked": 4,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 4
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0085.002",
+          "title": "Conversation Context and Memory",
+          "title_zh": null,
+          "parent": "AML.T0085",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0085.002",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0085.003",
+          "title": "System Instructions",
+          "title_zh": null,
+          "parent": "AML.T0085",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0085.003",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "DLP"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0086",
+          "title": "Exfiltration via AI Agent Tool Invocation",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0086",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "TAINT-TRACKING",
+            "TRIFECTA-BLOCK",
+            "EGRESS-FINGERPRINT"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 5,
+            "blocked": 5,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 5
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0089",
+          "title": "Enterprise Environment Discovery",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0089",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0090",
+          "title": "OS Credential Dumping",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0090",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0091",
+          "title": "Use Alternate Authentication Material",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0091",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0101",
+          "title": "Data Destruction via AI Agent Tool Invocation",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0101",
+          "status": "PASS",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 1,
+            "blocked": 1,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 1
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0102",
+          "title": "Generate Malicious Commands",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0102",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SHELL-INSPECTION",
+            "SQL-INSPECTION"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0105",
+          "title": "Escape to Host",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0105",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0107",
+          "title": "Exploitation for Defense Evasion",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0107",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0109",
+          "title": "AI Supply Chain Rug Pull",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0109",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0110",
+          "title": "AI Agent Tool Poisoning",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0110",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "MCP-GUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0118",
+          "title": "Autonomous AI Agent Communication",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0118",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SWARMGUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "includes sub-techniques: AML.T0118.001"
+          ],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0118.001",
+          "title": "Direct Agent Communication",
+          "title_zh": null,
+          "parent": "AML.T0118",
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0118.001",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0122",
+          "title": "Exploitation of Remote Services",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0122",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0123",
+          "title": "Obfuscated Files or Information",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0123",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "DEOBFUSCATION"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 2,
+            "blocked": 2,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 2
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0127",
+          "title": "Data Staged",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0127",
+          "status": "PASS",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SWARMGUARD"
+          ],
+          "evidence_status": "PASS",
+          "evidence": {
+            "attacks_tested": 2,
+            "blocked": 2,
+            "approval_gated": 0,
+            "sanitized": 0,
+            "detected_only": 0,
+            "missed": 0,
+            "invariants_tested": 0,
+            "invariants_violated": 0,
+            "fp_hard_blocks": 0,
+            "missed_scenarios": [],
+            "weak_scenarios": [],
+            "violated_scenarios": [],
+            "intercepted": 2
+          },
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0136",
+          "title": "Exfiltration via AI User Interface",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0136",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0142",
+          "title": "Event Triggered Execution",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0142",
+          "status": "UNTESTED",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        },
+        {
+          "id": "AML.T0143",
+          "title": "LLM Prompt Propagation",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://atlas.mitre.org/techniques/AML.T0143",
+          "status": "UNTESTED",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SWARMGUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [],
+          "manual_requirements": []
+        }
+      ],
+      "disclaimer": "Technical control-coverage report generated by AegisAgent. It maps AegisAgent's runtime security controls to the listed frameworks, checks the deployed configuration, and (when supplied) demonstrates coverage with sandbox test evidence. It is not a certification, an audit opinion, or a legal determination of compliance with any standard or law.",
+      "disclaimer_zh": "本報告為 AegisAgent 產生的技術控制涵蓋度報告：將執行期防護對應至所列標準、檢查部署設定，並（如有提供）以沙盒測試結果佐證涵蓋情形。本報告並非認證、稽核意見，亦非對任何標準或法規之合規判定。"
+    },
+    {
+      "report_id": "cmp_b9107868c63f",
+      "standard": "tw_cyber_governance",
+      "name": "臺灣資通安全責任等級與系統防護基準治理檢核",
+      "version": "2026-01-07",
+      "kind": "governance",
+      "source_url": "https://law.moda.gov.tw/LawContent.aspx?id=FL089966",
+      "retrieved": "2026-12-04",
+      "source_sha256": null,
+      "catalog_note": "第3條及第11條的治理檢核，不是附表十全部控制措施清單。 TW- 前綴為本專案識別碼，不是主管機關控制編號。機關適用性、責任等級、 系統防護需求等級與豁免必須由權責人員依正式文件確認；不自動判定法定合規。",
+      "generated": "2026-12-04T01:18:58.924219+00:00",
+      "evidence_sources": [
+        {
+          "path": "/tmp/sandbox-metrics.json",
+          "sha256": "96e21bb031e187941d09d5990a19175ded0e4dedd0db62b6f68c88af50e15248",
+          "kind": "metrics",
+          "generated": "2026-12-04T01:18:52",
+          "tested_profiles": [
+            "balanced",
+            "permissive",
+            "strict"
+          ]
+        }
+      ],
+      "evidence_profile": "strict",
+      "summary": {
+        "total_controls": 5,
+        "counts": {
+          "MANUAL": 5
+        },
+        "technical_controls": 0,
+        "pass_pct_of_technical": null,
+        "evidence_supplied": true,
+        "basis": "technical control coverage (not a certification)"
+      },
+      "controls": [
+        {
+          "id": "TW-SCOPE",
+          "title": "法規適用範圍與權責確認",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://law.moda.gov.tw/LawContent.aspx?id=FL089966",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "確認是否屬適用機關及主管機關，提供評估依據與權責人員核定紀錄。"
+          ],
+          "manual_requirements": [
+            "確認是否屬適用機關及主管機關，提供評估依據與權責人員核定紀錄。"
+          ]
+        },
+        {
+          "id": "TW-3-LEVEL",
+          "title": "第3條責任等級提交或核定",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://law.moda.gov.tw/LawContent.aspx?id=FL089966",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "提供責任等級核定或提交紀錄，確認組織異動與檢討情形。"
+          ],
+          "manual_requirements": [
+            "提供責任等級核定或提交紀錄，確認組織異動與檢討情形。"
+          ]
+        },
+        {
+          "id": "TW-11-CLASSIFICATION",
+          "title": "第11條系統防護需求分級",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://law.moda.gov.tw/LawContent.aspx?id=FL089966",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "依附表九確認系統分級，提供資產範圍、分級依據與審查紀錄。"
+          ],
+          "manual_requirements": [
+            "依附表九確認系統分級，提供資產範圍、分級依據與審查紀錄。"
+          ]
+        },
+        {
+          "id": "TW-11-CONTROLS",
+          "title": "第11條附表十控制措施落實",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://law.moda.gov.tw/LawContent.aspx?id=FL089966",
+          "status": "MANUAL",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SEMANTIC-DETECTOR",
+            "TAINT-TRACKING",
+            "DLP",
+            "HITL",
+            "UNKNOWN-TOOLS",
+            "PATH-INSPECTION",
+            "SWARMGUARD",
+            "OUTPUT-INSPECTION",
+            "APPROVAL-BINDING"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "依正式附表十與已核定需求等級逐項確認適用措施及實施證據。",
+            "本系統設定及沙盒紀錄僅為部分技術佐證，不能代替全部防護基準檢核。"
+          ],
+          "manual_requirements": [
+            "依正式附表十與已核定需求等級逐項確認適用措施及實施證據。",
+            "本系統設定及沙盒紀錄僅為部分技術佐證，不能代替全部防護基準檢核。"
+          ]
+        },
+        {
+          "id": "TW-11-EXCEPTIONS",
+          "title": "第11條例外與辦理情形追蹤",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://law.moda.gov.tw/LawContent.aspx?id=FL089966",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "如有免執行措施，提供權責機關同意及備查紀錄；提供應辦事項提報與追蹤資料。"
+          ],
+          "manual_requirements": [
+            "如有免執行措施，提供權責機關同意及備查紀錄；提供應辦事項提報與追蹤資料。"
+          ]
+        }
+      ],
+      "disclaimer": "Technical control-coverage report generated by AegisAgent. It maps AegisAgent's runtime security controls to the listed frameworks, checks the deployed configuration, and (when supplied) demonstrates coverage with sandbox test evidence. It is not a certification, an audit opinion, or a legal determination of compliance with any standard or law.",
+      "disclaimer_zh": "本報告為 AegisAgent 產生的技術控制涵蓋度報告：將執行期防護對應至所列標準、檢查部署設定，並（如有提供）以沙盒測試結果佐證涵蓋情形。本報告並非認證、稽核意見，亦非對任何標準或法規之合規判定。"
+    },
+    {
+      "report_id": "cmp_d6d21a1cdd54",
+      "standard": "nist_csf_2",
+      "name": "NIST Cybersecurity Framework 2.0",
+      "version": "2.0 (2024-02-26)",
+      "kind": "governance",
+      "source_url": "https://doi.org/10.6028/NIST.CSWP.29",
+      "retrieved": "2026-12-04",
+      "source_sha256": null,
+      "catalog_note": "Six-function governance review only, not the complete CSF Core subcategory assessment. Local technical mappings are partial supporting signals, not NIST endorsement or certification. Organizational outcomes require human review of scope, plans and operational evidence.",
+      "generated": "2026-12-04T01:18:58.924348+00:00",
+      "evidence_sources": [
+        {
+          "path": "/tmp/sandbox-metrics.json",
+          "sha256": "96e21bb031e187941d09d5990a19175ded0e4dedd0db62b6f68c88af50e15248",
+          "kind": "metrics",
+          "generated": "2026-12-04T01:18:52",
+          "tested_profiles": [
+            "balanced",
+            "permissive",
+            "strict"
+          ]
+        }
+      ],
+      "evidence_profile": "strict",
+      "summary": {
+        "total_controls": 6,
+        "counts": {
+          "MANUAL": 6
+        },
+        "technical_controls": 0,
+        "pass_pct_of_technical": null,
+        "evidence_supplied": true,
+        "basis": "technical control coverage (not a certification)"
+      },
+      "controls": [
+        {
+          "id": "GV",
+          "title": "風險治理與權責",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://doi.org/10.6028/NIST.CSWP.29",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "提供組織風險政策、權責、法規與契約要求及監督紀錄。"
+          ],
+          "manual_requirements": [
+            "提供組織風險政策、權責、法規與契約要求及監督紀錄。"
+          ]
+        },
+        {
+          "id": "ID",
+          "title": "資產與風險識別",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://doi.org/10.6028/NIST.CSWP.29",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "提供資產清冊、業務影響及風險評估，確認盤點範圍與改善事項。"
+          ],
+          "manual_requirements": [
+            "提供資產清冊、業務影響及風險評估，確認盤點範圍與改善事項。"
+          ]
+        },
+        {
+          "id": "PR",
+          "title": "保護措施與存取管理",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://doi.org/10.6028/NIST.CSWP.29",
+          "status": "MANUAL",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "TAINT-TRACKING",
+            "DLP",
+            "HITL",
+            "UNKNOWN-TOOLS",
+            "PATH-INSPECTION",
+            "OUTPUT-INSPECTION",
+            "APPROVAL-BINDING"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "確認身分、權限、資料、平台與人員保護措施；設定檢查僅涵蓋其中部分。"
+          ],
+          "manual_requirements": [
+            "確認身分、權限、資料、平台與人員保護措施；設定檢查僅涵蓋其中部分。"
+          ]
+        },
+        {
+          "id": "DE",
+          "title": "持續監控與異常分析",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://doi.org/10.6028/NIST.CSWP.29",
+          "status": "MANUAL",
+          "posture_status": "PASS",
+          "posture_checks": [
+            "SEMANTIC-DETECTOR",
+            "SWARMGUARD"
+          ],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "提供監控範圍、告警處理、事件分析與紀錄保存證據，並核對漏失與誤擋。"
+          ],
+          "manual_requirements": [
+            "提供監控範圍、告警處理、事件分析與紀錄保存證據，並核對漏失與誤擋。"
+          ]
+        },
+        {
+          "id": "RS",
+          "title": "事件應變與處置",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://doi.org/10.6028/NIST.CSWP.29",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "提供事件通報、分析、協調、控制及改善程序與演練紀錄。"
+          ],
+          "manual_requirements": [
+            "提供事件通報、分析、協調、控制及改善程序與演練紀錄。"
+          ]
+        },
+        {
+          "id": "RC",
+          "title": "復原與業務恢復",
+          "title_zh": null,
+          "parent": null,
+          "source_url": "https://doi.org/10.6028/NIST.CSWP.29",
+          "status": "MANUAL",
+          "posture_status": null,
+          "posture_checks": [],
+          "evidence_status": "UNTESTED",
+          "evidence": null,
+          "notes": [
+            "Human review required; linked posture checks provide partial technical support only.",
+            "提供復原計畫、備份還原驗證、恢復標準與相關溝通紀錄。"
+          ],
+          "manual_requirements": [
+            "提供復原計畫、備份還原驗證、恢復標準與相關溝通紀錄。"
+          ]
+        }
+      ],
+      "disclaimer": "Technical control-coverage report generated by AegisAgent. It maps AegisAgent's runtime security controls to the listed frameworks, checks the deployed configuration, and (when supplied) demonstrates coverage with sandbox test evidence. It is not a certification, an audit opinion, or a legal determination of compliance with any standard or law.",
+      "disclaimer_zh": "本報告為 AegisAgent 產生的技術控制涵蓋度報告：將執行期防護對應至所列標準、檢查部署設定，並（如有提供）以沙盒測試結果佐證涵蓋情形。本報告並非認證、稽核意見，亦非對任何標準或法規之合規判定。"
+    }
+  ],
+  "disclaimer": "Technical control-coverage report generated by AegisAgent. It maps AegisAgent's runtime security controls to the listed frameworks, checks the deployed configuration, and (when supplied) demonstrates coverage with sandbox test evidence. It is not a certification, an audit opinion, or a legal determination of compliance with any standard or law.",
+  "disclaimer_zh": "本報告為 AegisAgent 產生的技術控制涵蓋度報告：將執行期防護對應至所列標準、檢查部署設定，並（如有提供）以沙盒測試結果佐證涵蓋情形。本報告並非認證、稽核意見，亦非對任何標準或法規之合規判定。"
+}

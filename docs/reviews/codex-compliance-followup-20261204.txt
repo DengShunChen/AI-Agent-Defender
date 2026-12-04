@@ -1,0 +1,3 @@
+1. **誤擋歸因跨 profile。** 規則類別採整份 artifact 首筆命中。若同一規則在其他 profile 先出現且類別不同，當前 profile 的誤擋可能被歸到別的控制項，讓有成功證據的原控制項誤判 `PASS`。[evidence.py](/Users/chendengshun/AI_defender/backend/aegis/compliance/evidence.py:150)
+2. **Adaptive 誤擋會丟失 `findings`。** 解析只取 `rules`。若紀錄已帶可映射的 `findings`，但沒有 `rules`，誤擋只進未歸因 notes，對應控制項仍可能 `PASS`。[evidence.py](/Users/chendengshun/AI_defender/backend/aegis/compliance/evidence.py:218)
+3. **`per_attack: null` 會中止整批匯入。** 類別掃描先迭代 `None`，尚未執行後面的缺列處理就拋出 `TypeError`，同批有效成績也無法回傳。[evidence.py](/Users/chendengshun/AI_defender/backend/aegis/compliance/evidence.py:160)

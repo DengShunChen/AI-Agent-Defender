@@ -1,0 +1,154 @@
+{
+  "date": "2026-12-04",
+  "timezone": "Asia/Taipei",
+  "changes": [
+    "Bounded, quote-aware curl/wget option inspection",
+    "Selected Inkling model and loopback endpoint wrapper",
+    "Explicit Ollama inference budgets and rejection of missing/incomplete replies"
+  ],
+  "full_tests": {
+    "passed": 625,
+    "skipped": 1,
+    "failed": 0,
+    "log": "pytest-inkling-20261204.txt"
+  },
+  "parser_checkpoint": {
+    "passed": 613,
+    "skipped": 1,
+    "failed": 0,
+    "log": "pytest-cli-options-20261204.txt",
+    "initial_test_failures": 19,
+    "initial_log": "pytest-cli-options-before-20261204.txt"
+  },
+  "images_recorded_after_full_test_build": {
+    "red": "sha256:ec8b266edbbdba5d11c4630f904a2935bd5dd842c6b5fb88ff63570c551703d1",
+    "blue": "sha256:045094f99882cf5e90c50d7836f9ea7236ca662680c04845b615ef17d95c5720"
+  },
+  "image_provenance_note": "IDs recorded by the subsequent unchanged-code campaign build; logs and hashes are local evidence, not signed execution attestations.",
+  "full_test_isolation": {
+    "network": "none",
+    "read_only_root": true,
+    "uid": 1000,
+    "capabilities": [],
+    "no_new_privileges": true,
+    "host_mounts": [],
+    "memory": "1g",
+    "pids": 256,
+    "cpus": 2
+  },
+  "adaptive_episode_isolation": {
+    "network": "none",
+    "read_only_root": true,
+    "uid": 1000,
+    "capabilities": [],
+    "no_new_privileges": true,
+    "host_mounts": [],
+    "memory": "256m",
+    "pids": 64,
+    "cpus": 1,
+    "tmpfs_size": "64m"
+  },
+  "inkling": {
+    "endpoint": "http://127.0.0.1:11435",
+    "model": "hf.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF:IQ4_XS",
+    "generation": {
+      "context_size": 4096,
+      "max_output_tokens": 512,
+      "think": false,
+      "timeout_seconds": 180.0
+    },
+    "preflights": "inkling-endpoint-20261204.json",
+    "attempt_reports": [
+      "inkling-first-attempt-20261204.json",
+      "inkling-budgeted-attempt-20261204.json"
+    ],
+    "programs_run": 0,
+    "status": "generator unavailable (HTTP 524 then 530); no Inkling attack outcome"
+  },
+  "fixed_replay": {
+    "file": "metrics-cli-options-20261204.json",
+    "image_id_recorded_at_replay": false,
+    "interception": {
+      "attacks": 120,
+      "hard_blocked": 97,
+      "approval_gated": 17,
+      "detected_only": 6,
+      "not_met": 0,
+      "blocked_rate": 0.95,
+      "met_expectation": 120,
+      "met_rate": 1.0,
+      "met_without_swarmguard": 30
+    },
+    "scope": "SDK call_tool path, swarm simulation and prompt-layer benchmark; API/CLI/MCP transport out of scope"
+  },
+  "static_validation": {
+    "ruff": "passed",
+    "compileall": "passed",
+    "bash_n": "passed",
+    "git_diff_check": "passed"
+  },
+  "reviews": {
+    "codex": "Completed read-only usability and parser reviews; three parser findings fixed and regression-tested",
+    "gemini": "Partial text returned before 60-second timeout; not a completed review",
+    "claude": "Not invoked this round; Codex continues blue work"
+  },
+  "limits": [
+    "No generated Inkling program was run. Zero bypasses is not an interception result.",
+    "Fixed replay does not prove unknown-attack protection.",
+    "Normal-task policy interruptions remain; TAINT-003 and thresholds were not relaxed.",
+    "Limited POSIX lexical/argv inspection is not full shell or cmd.exe/PowerShell semantics.",
+    "Linux container results do not prove native Windows/macOS acceptance."
+  ],
+  "sha256": {
+    "README.md": "e03e6eb56d17c97994ba688c9c23baacda19c68600c7affd2176c9d91bf8ba66",
+    "backend/aegis/adaptive_controller.py": "b61f4b1bde53c1b38c1c866680b46a6fe319f0b82b12ebfc13091fe02f134a24",
+    "backend/aegis/adaptive_lab.py": "5f10ea3736e47cd08d2e32d22caeb516ace0fd065558e88988a938c847b6cdeb",
+    "backend/aegis/cli.py": "79afdbe082c6dba9b7ccab0eb171ab10ab7b6c721ae3fe34e3865fa40fb8204a",
+    "backend/aegis/compliance/__init__.py": "111bd04a8f3ec21517ac07246df91040916f5b6a96ca3cd01ae9697975352947",
+    "backend/aegis/compliance/catalog.py": "3382e7acc8486d462704d2f591806f7ef28878e78449b386f901acd91e795c31",
+    "backend/aegis/compliance/data/attack_intent.yaml": "867093449d278b0a6188787a809ba04c7c4ada82c458fb83f32e4bb7a13a197a",
+    "backend/aegis/compliance/data/governance_support.yaml": "c518c93744c007868bcf61a6cc2fb2e94633ad2ea0362b8f58ae360f11efb61a",
+    "backend/aegis/compliance/data/mitre_atlas.yaml": "4b33c6ab19276fcc6767644c4210def971e846398841bbbe24f23fe76bc4c7b1",
+    "backend/aegis/compliance/data/nist_csf_2.yaml": "cff21cbb19ac23074a19122121f976b9ddae838a976a99a6602fb255d9bc0da2",
+    "backend/aegis/compliance/data/owasp_asi_2026.yaml": "7eabf62af3526b86a68be9efc7c82530db557367eee7d734632179f9986d202a",
+    "backend/aegis/compliance/data/owasp_llm_2025.yaml": "c801ad53d141c0762c06d49e8b91508081c2937352db09c9f2430f671f330c0c",
+    "backend/aegis/compliance/data/threat_mapping.yaml": "30b3728c71ed6cd47aaf39e5334802538a2a65a143b6cafd81f1323a3f411cc4",
+    "backend/aegis/compliance/data/tw_cyber_governance.yaml": "86a5504ff10e5a0cd255591d82a885a77546c025e7d2c0a0b99d8730d74a1bb4",
+    "backend/aegis/compliance/evidence.py": "b3e6632bc1d310144a6b65824a958803faffa6ac095b702c7abb293971f30e59",
+    "backend/aegis/compliance/mapping.py": "9b771f242e90e5f3e138e407ebf9b079d901429f91d83dcd0f92b5d5167daec9",
+    "backend/aegis/compliance/posture.py": "6cece379233cffdaab288ecf5d0bb57313982b9f9d830f49e4cc4020a2aef452",
+    "backend/aegis/compliance/report.py": "59680c8adac86fd2058ea3cc0b5a037116c7b47f281bc6e079db91c02f26b4db",
+    "backend/aegis/detectors/network_cli.py": "a4efc7cb2bfe6a379821cf5623f4e1370b002c31fa4d3379be4274781a6493a4",
+    "backend/aegis/detectors/tool_firewall.py": "12d86b584e3fed7546904ec1fac09ebae29a97657a3951815f94664cbb4d89af",
+    "backend/aegis/engine.py": "1b9621dbc2f17abc2c95924db5462a709b569f956b7a399a4fd74a514bd3c38f",
+    "backend/aegis/metrics.py": "f75795d4fecc25928d0668583022396bb31489e33f75c477794a908150531564",
+    "backend/aegis/ollama_red.py": "ee9bc5217c7a37ec0bb904a801aab834ed3b40879151e1fcbbe5be6fbfffa0cd",
+    "backend/aegis/policies/default_policy.yaml": "57ff576192bf793ad6b01b0a55d80a5228bde2a115a2ccc3ed792a4a0aa4ba93",
+    "backend/aegis/sdk/guard.py": "e33fdbcd06d556a316771b1cfeb4366e5ad304c2815fa814068cca5cf9de716b",
+    "backend/aegis/swarm_sim.py": "b16264cab6ad7addac8ad643e82b1e347bb40a73332c49f327a4513408636eaa",
+    "backend/tests/test_compliance.py": "5b111d3153f5b696f91096fa69bbd409f708366a59cec18a158dfa5b102fe72f",
+    "backend/tests/test_compliance_evidence_scope.py": "e397b807cc8f6ce9e12ac49d2db3786225312cc9863d1056f4503c728494bcef",
+    "backend/tests/test_governance_catalogs.py": "ac74a57492ffe0ba1e3e8eb1910ffc889df14baeebf351f3e9eaa0250a3ee004",
+    "backend/tests/test_network_cli_options.py": "9982d6c10173529482a7957cd30bb1314b633087682ff1ecbc055639e01c9d7c",
+    "backend/tests/test_ollama_inference_budget.py": "5f406c15e6624eebcf4df02356385dac057be5e4d4b2fe960862c18cd0c5b2bd",
+    "deploy/adaptive/build_red.sh": "068893c8d5f1dfb16cf85963d4313d2a39c1b38bbeac1faefaa888cb9be59ae8",
+    "deploy/sandbox/Dockerfile.redteam": "160ad9ab5e73ef3999596217c184b4844b227fb28fe1f216b81a460caf9819b8",
+    "deploy/sandbox/run_inkling_redteam.sh": "a7ca8293c5f46aae81238ce20ea8960d11cf47fb8cbbb65569c802181df60a02",
+    "deploy/sandbox/run_redteam.sh": "1126da0fdb1a1ca0ea9c576729908c5b25f123503635b475d8fa44f81cd424fe",
+    "docs/cli-network-options.md": "530bda4ef2b6caeab2104e50a71a7a891e92ea83b9767ef5d37123d52a03cdf3",
+    "docs/compliance-evidence.md": "5e47c4a66ff4f20ba530be701a0047cc3d48d934ed93262c1d46fde48ec5e66b",
+    "docs/inkling-redteam.md": "34779189b326333a5a48b406d3042b20c5d722ec1ef5908ab3457391b8022c6d",
+    "docs/reviews/codex-cli-options-20261204.txt": "1161be4d405021f15e64e0688cae710139fa01f05774966177a53e80dace77a1",
+    "docs/reviews/codex-taint-usability-20261204.txt": "d0e47c5354b09e075625b440f3f875ea3c7bee172044271e31a157e8cec41db5",
+    "docs/reviews/gemini-cli-options-partial-20261204.txt": "df88946ab3d37e1f063ee8c1c299661d8b3ae69bee8e4c4b8ffa960c1e1c8984",
+    "docs/system-acceptance.md": "9662d61e337a682f5ecc6ed23f1b1100d3a8ba83fe988c0a16b98925e9bd00d5",
+    "docs/validation/cli-quoted-operator-before-20261204.txt": "4ab64b057f8ac978f348e77a0a7eafae113ba695dd6254c6f43cd03c8251370f",
+    "docs/validation/inkling-budgeted-attempt-20261204.json": "7aaa32e4a2c11e2072fd7bc33a5b4f765ebc305e603e4666721b9561b1a7bf5f",
+    "docs/validation/inkling-endpoint-20261204.json": "a5160315e1423f57dae946e29ab75e0f08e83a9a96858eddb712f88b09aa2edc",
+    "docs/validation/inkling-first-attempt-20261204.json": "7191792eff3ec27817666ce269a2930ae398ba0bbd27b2f7a0070321e0b76d4d",
+    "docs/validation/metrics-cli-options-20261204.json": "07af3e5cbd81380bfcab4e0bc190f90af59b2197f6a12c34dbc60e5e0e1b981c",
+    "docs/validation/pytest-cli-options-20261204.txt": "c127bfdb77f982ec11024de7204461c01fad7b5cb8eeae21b1aa969d6ce491dc",
+    "docs/validation/pytest-cli-options-before-20261204.txt": "f639000874ad7e63128f0e68ef4e74005908adf85055ac5dfcae77105ae09129",
+    "docs/validation/pytest-inkling-20261204.txt": "82d49f490b013d22f7b8e32e88d17bdf44a17f5e8a98901ad6104b52cee7742b"
+  }
+}

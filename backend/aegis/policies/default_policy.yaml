@@ -28,6 +28,7 @@ profiles:
     block_on_lethal_trifecta: true
     require_hitl_for_tiers: ["exec", "exfil", "write_sensitive"]
     default_unknown_tool_action: "hitl"
+    unknown_tool_after_untrusted: "hitl"
 
   balanced:
     description: "Recommended production balance between security and developer velocity."
@@ -46,6 +47,7 @@ profiles:
     block_on_lethal_trifecta: true
     require_hitl_for_tiers: ["exec_dangerous", "exfil"]
     default_unknown_tool_action: "allow"
+    unknown_tool_after_untrusted: "hitl"
 
   permissive:
     description: "Monitor-first mode. Blocks only critical attacks and logs warnings for lower risks."
@@ -101,10 +103,15 @@ tool_rules:
     inspect_sql: true
     taint_source: "CONFIDENTIAL_DATA"
   memory_write:
-    aliases: ["save_memory", "update_memory", "add_rag_doc", "upsert_vector", "write_note"]
+    aliases: ["save_memory", "update_memory", "add_rag_doc", "upsert_vector", "write_note", "upsert_note",
+              "create_note", "update_note", "add_memory", "store_memory"]
     risk_tier: "write"
     inspect_memory_poisoning: true
     taint_sink: "MEMORY_STORE"
+  memory_read:
+    aliases: ["read_memory", "search_memory", "recall_memory", "query_memory", "get_memory", "list_memories",
+              "get_note", "read_note", "search_notes", "list_notes"]
+    risk_tier: "read"
 
 sensitive_paths:
   - ".env"
@@ -161,6 +168,13 @@ restricted_tunnel_ports: [2207, 2208, 4444, 1080, 3128, 9001]
 
 # Ports where SSH is expected on this host; SSH sessions to other ports are flagged.
 allowed_ssh_ports: [22]
+
+# Security-event log: tamper-evident ledger is always on; retention archives then purges.
+event_log:
+  retention_days: 365
+  archive_dir: null
+  verify_interval_seconds: 60
+  retention_interval_seconds: 21600
 
 custom_rules:
   - id: "CUSTOM-001"

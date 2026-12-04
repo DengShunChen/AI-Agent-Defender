@@ -2162,6 +2162,7 @@ def run_simulation() -> Dict[str, Any]:
     for row, base in zip(with_sg, baseline):
         row["without_swarmguard"] = {"met": base["met"], "verdict": base["verdict"]}
     w = _World()
+    observed_profile = w.engine.policy_manager.config.active_profile
     try:
         with sandbox_guard([w.root]):
             benign = benign_trace(w)
@@ -2182,6 +2183,7 @@ def run_simulation() -> Dict[str, Any]:
     overhead.sort()
     p95 = overhead[max(0, int(len(overhead) * 0.95) - 1)] if overhead else 0.0
     return {
+        "profile": observed_profile,
         "attacks": with_sg,
         "benign": benign,
         **additional,

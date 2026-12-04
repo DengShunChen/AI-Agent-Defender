@@ -529,6 +529,7 @@ export interface ComplianceControlResult {
   evidence_status: string;
   evidence?: ComplianceControlEvidence | null;
   notes: string[];
+  manual_requirements?: string[];
 }
 
 export interface StandardComplianceReport {
@@ -540,6 +541,8 @@ export interface StandardComplianceReport {
   source_url: string;
   retrieved: string;
   source_sha256?: string | null;
+  catalog_note?: string | null;
+  evidence_profile?: string | null;
   generated: string;
   summary: {
     total_controls: number;

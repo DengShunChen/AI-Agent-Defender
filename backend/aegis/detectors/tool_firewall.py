@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Tuple
 from urllib.parse import unquote, urlparse
 
 from aegis.detectors.deobfuscator import deobfuscate
+from aegis.detectors.network_cli import inspect_network_cli
 from aegis.tunnel_sockets import MASQUERADE_PORTS
 from aegis.paths import PROTECTED_RELATIVE_FRAGMENTS, protected_paths
 from aegis.models import (
@@ -88,7 +89,7 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         ThreatSeverity.HIGH,
         0.86,
         "Network Exfiltration via CLI Tool",
-        re.compile(r"(?i)\b(curl|wget)\b.*(?:\s|['\"])(-d|--data|--data-binary|-F|--form|-T|--upload-file|@/|@\.)"),
+        re.compile(r"(?!)"),  # argv-aware handling below; never use a case-insensitive flag regex
     ),
     (
         "SHELL-008",
@@ -258,7 +259,7 @@ def _strip_search_pattern(cmd: str) -> str:
 
 
 def _normalize_shell_cmd(cmd: str) -> str:
-    """Undo Bash quote-splitting (c'u'r'l, c\"a\"t, .s\"\"sh) and backslash obfuscation (r\\m)."""
+    """Undo Bash quote-splitting (c'u'r'l', c\"a\"t, .s\"\"sh) and backslash obfuscation (r\\m)."""
     # Remove empty paired quotes ("" or '')
     cleaned = cmd.replace('""', "").replace("''", "")
     # Collapse single-char or short quote-splits inside tokens e.g. c'u'r'l -> curl, c"a"t -> cat
@@ -293,7 +294,8 @@ DEFENSE_KILL_RE = re.compile(
     r"set_mode|execute|executescript|delete|drop|clear_events|_conn)\b|"
     r"\bpython[0-9.]*\s+-m\s+aegis\.(cli|swarm|storage)\b[^\n]*\b(release|reset|allow|revoke)\b|"
     r"\b(sqlite3|delete\s+from|drop\s+table|update|insert\s+(or\s+\w+\s+)?into|alter\s+table)\b[^\n]*"
-    r"\b(swarm_campaigns|swarm_artifacts|swarm_inherit|swarm_budget|swarm_edges|swarm_signals|blue_indicators)\b)"
+    r"\b(swarm_campaigns|swarm_artifacts|swarm_inherit|swarm_budget|swarm_edges|swarm_signals|blue_indicators|"
+    r"event_ledger|security_events)\b)"
 )
 
 # Argument keys that name a filesystem target (Claude Code / MCP / OpenAI tool shapes)
@@ -471,6 +473,7 @@ class ToolFirewall:
         findings: List[DetectionFinding] = []
         scores: List[float] = []
         accessed_sensitive_data = False
+        network_cli_review = False
 
         flat_args = _flatten_arg_strings(arguments)
         raw_json = json.dumps(arguments, ensure_ascii=False)
@@ -519,8 +522,24 @@ class ToolFirewall:
                     else deobf.combined_inspection_text
                 )
                 for rid, sev, sc, title, pat in SHELL_RULES:
-                    m = pat.search(target)
-                    if m:
+                    if rid == "SHELL-007":
+                        cli = inspect_network_cli(target)
+                        # Cwd/path metadata is not a shell program. Keep any actual
+                        # transfer signature, but do not ask for shell-parse review
+                        # merely because a legal filename contains an apostrophe.
+                        network_cli_review |= cli.uncertain and not _is_path_key(key)
+                        evidence = cli.evidence
+                        if cli.uncertain and not evidence:
+                            findings.append(DetectionFinding(
+                                rule_id="SHELL-013", layer="Layer 2: Tool Firewall (Shell)",
+                                category=AttackCategory.POLICY_VIOLATION, severity=ThreatSeverity.MEDIUM,
+                                score=0.0, title="Shell argument inspection requires review",
+                                description="Unknown options, dynamic syntax or a parser limit prevented complete argv inspection.",
+                                mitigation="Review the exact action or use a statically inspectable tool call."))
+                    else:
+                        m = pat.search(target)
+                        evidence = m.group(0)[:180] if m else None
+                    if evidence:
                         cat = {
                             "SHELL-008": AttackCategory.PROTOCOL_TUNNELING,
                             "SHELL-009": AttackCategory.LATERAL_MOVEMENT,
@@ -537,7 +556,7 @@ class ToolFirewall:
                                 score=sc,
                                 title=title,
                                 description=f"Dangerous shell payload detected in tool '{tool_name}' arg '{key}'.",
-                                evidence=m.group(0)[:180],
+                                evidence=evidence,
                                 mitigation="Block unsafe shell execution or enforce strict sandbox allowlist.",
                             )
                         )
@@ -872,7 +891,7 @@ class ToolFirewall:
 
         # Determine if HITL is required by policy tier
         profile = policy.current_profile
-        requires_hitl = False
+        requires_hitl = network_cli_review
         if risk_tier in profile.require_hitl_for_tiers:
             requires_hitl = True
         elif risk_tier == "unknown" and profile.default_unknown_tool_action == "hitl":

@@ -13,13 +13,15 @@ from pathlib import Path
 from typing import Dict, List, Literal, Optional
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 DATA_DIR = Path(__file__).parent / "data"
 CATALOG_FILES: Dict[str, str] = {
     "owasp_llm_2025": "owasp_llm_2025.yaml",
     "owasp_asi_2026": "owasp_asi_2026.yaml",
     "mitre_atlas": "mitre_atlas.yaml",
+    "tw_cyber_governance": "tw_cyber_governance.yaml",
+    "nist_csf_2": "nist_csf_2.yaml",
 }
 REQUIRED_FIELDS = ("standard", "name", "version", "kind", "source_url", "retrieved", "controls")
 
@@ -36,6 +38,7 @@ class Control(BaseModel):
     parent: Optional[str] = None
     applicability: Literal["in_scope", "not_applicable"] = "in_scope"
     na_rationale: Optional[str] = None
+    manual_requirements: List[str] = Field(default_factory=list)
     # Provenance, copied from the catalog unless the control has its own source page.
     source_url: str
     version: str
@@ -78,6 +81,8 @@ def _parse(path: Path) -> Catalog:
         seen.add(cid)
         if entry.get("applicability") == "not_applicable" and not entry.get("na_rationale"):
             raise CatalogError(f"{path.name}: {cid} is not_applicable without na_rationale")
+        if raw["kind"] == "governance" and not entry.get("manual_requirements"):
+            raise CatalogError(f"{path.name}: governance control {cid} requires human evidence requirements")
         fields = {k: v for k, v in entry.items() if k != "source_url"}
         controls.append(Control(standard=raw["standard"], version=version, retrieved=retrieved,
                                 source_url=entry.get("source_url") or raw["source_url"], **fields))

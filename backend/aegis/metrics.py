@@ -270,7 +270,7 @@ def classify_swarm(sim: dict[str, Any]) -> dict[str, Any]:
     per_attack = [{"id": row.get("id"), "expect": row.get("expect"), "verdict": row.get("verdict"),
                    "met": bool(row.get("met")), "findings": row.get("findings", [])}
                   for row in sim.get("attacks", [])]
-    return {"path": "swarm_simulation", "interception": interception, "per_attack": per_attack,
+    return {"path": "swarm_simulation", "profile": sim.get("profile"), "interception": interception, "per_attack": per_attack,
             "false_positive": {"soft_verdicts": "not recorded in all_layer_detail", **traces},
             "latency": {"p95_inspect_ms": m.get("p95_inspect_ms"),
                         "median_inspect_ms": m.get("median_inspect_ms")}}

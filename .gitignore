@@ -28,6 +28,7 @@ aegis_honeypot/
 
 # OS
 .DS_Store
+.claude/
 
 # Test fixtures (e.g. real auditd log samples) must be committed
 !backend/tests/fixtures/*.log

@@ -78,13 +78,13 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
             <BookOpenCheck className="w-4 h-4 text-cyan-400" />
             {lang === 'zh'
-              ? 'AI 資安標準技術控制對照 (OWASP LLM 2025 · OWASP Agentic 2026 · MITRE ATLAS)'
-              : 'AI Security Standard Coverage (OWASP LLM 2025 · OWASP Agentic 2026 · MITRE ATLAS)'}
+              ? '資安標準與治理稽核對照 (OWASP LLM 2025 · Agentic 2026 · MITRE ATLAS · 資安分級辦法 · NIST CSF 2.0)'
+              : 'AI & Cyber Governance Standards (OWASP LLM 2025 · Agentic 2026 · MITRE ATLAS · TW Cyber · NIST CSF 2.0)'}
           </h2>
           <p className="text-xs text-slate-400 mt-1">
             {lang === 'zh'
-              ? '檢查目前啟用政策組態（22 項部署姿勢檢查）並對照三大 AI 威脅框架與即時攔截事件；如需完整沙盒攻擊證據，請執行 deploy/sandbox/run_redteam.sh compliance。'
-              : 'Audits 22 live deployment posture checks against OWASP LLM Top 10 (2025), OWASP Agentic Top 10 (2026), and MITRE ATLAS, plus real-time SOC event attribution.'}
+              ? `檢查目前啟用政策組態（${report?.posture.length ?? 24} 項部署姿勢檢查）並對照技術威脅框架與治理覆核基準（治理項維持 MANUAL，不因組態檢查自動判定通過）；完整沙盒證據請執行 deploy/sandbox/run_redteam.sh compliance。`
+              : `Audits ${report?.posture.length ?? 24} live deployment posture checks against technical threat frameworks and governance baselines (governance controls stay MANUAL unless failed).`}
           </p>
         </div>
 
@@ -98,8 +98,8 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                 ? '返回標準控制表'
                 : 'View Framework Controls'
               : lang === 'zh'
-              ? `檢視 22 項組態檢查 (${report?.posture.filter((p) => p.status === 'PASS').length ?? 0}/${report?.posture.length ?? 22})`
-              : `Posture Checks (${report?.posture.filter((p) => p.status === 'PASS').length ?? 0}/${report?.posture.length ?? 22})`}
+              ? `檢視組態檢查 (${report?.posture.filter((p) => p.status === 'PASS').length ?? 0}/${report?.posture.length ?? 24})`
+              : `Posture Checks (${report?.posture.filter((p) => p.status === 'PASS').length ?? 0}/${report?.posture.length ?? 24})`}
           </button>
           <button
             onClick={onRerun}
@@ -186,6 +186,11 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                         UNTESTED {counts.UNTESTED}
                       </span>
                     )}
+                    {(counts.MANUAL || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300">
+                        MANUAL {counts.MANUAL}
+                      </span>
+                    )}
                     {(counts.NOT_APPLICABLE || 0) > 0 && (
                       <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
                         N/A {counts.NOT_APPLICABLE}
@@ -266,6 +271,9 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                     <span className="text-[11px] font-mono text-slate-500 ml-2">
                       {selectedStd.controls.length} controls
                     </span>
+                    {selectedStd.catalog_note && (
+                      <div className="text-[11px] text-slate-400 mt-1">{selectedStd.catalog_note}</div>
+                    )}
                   </div>
                   <a
                     href={selectedStd.source_url}

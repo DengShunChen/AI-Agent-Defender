@@ -1,0 +1,32 @@
+standard: tw_cyber_governance
+name: 臺灣資通安全責任等級與系統防護基準治理檢核
+version: "2026-01-07"
+kind: governance
+source_url: https://law.moda.gov.tw/LawContent.aspx?id=FL089966
+retrieved: "2026-12-04"
+note: >-
+  第3條及第11條的治理檢核，不是附表十全部控制措施清單。
+  TW- 前綴為本專案識別碼，不是主管機關控制編號。機關適用性、責任等級、
+  系統防護需求等級與豁免必須由權責人員依正式文件確認；不自動判定法定合規。
+controls:
+  - id: TW-SCOPE
+    title: 法規適用範圍與權責確認
+    manual_requirements:
+      - 確認是否屬適用機關及主管機關，提供評估依據與權責人員核定紀錄。
+  - id: TW-3-LEVEL
+    title: 第3條責任等級提交或核定
+    manual_requirements:
+      - 提供責任等級核定或提交紀錄，確認組織異動與檢討情形。
+  - id: TW-11-CLASSIFICATION
+    title: 第11條系統防護需求分級
+    manual_requirements:
+      - 依附表九確認系統分級，提供資產範圍、分級依據與審查紀錄。
+  - id: TW-11-CONTROLS
+    title: 第11條附表十控制措施落實
+    manual_requirements:
+      - 依正式附表十與已核定需求等級逐項確認適用措施及實施證據。
+      - 本系統設定及沙盒紀錄僅為部分技術佐證，不能代替全部防護基準檢核。
+  - id: TW-11-EXCEPTIONS
+    title: 第11條例外與辦理情形追蹤
+    manual_requirements:
+      - 如有免執行措施，提供權責機關同意及備查紀錄；提供應辦事項提報與追蹤資料。

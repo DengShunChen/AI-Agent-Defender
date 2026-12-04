@@ -1,0 +1,3 @@
+- **上傳漏檢。** `shlex` 去除引號後，`_argv` 把字面參數 `>` 當成重導向，跳過下一個 token。若下一個是 curl 的附值 `-T` 選項，SHELL-007 漏報，且 `uncertain=False`。[network_cli.py](/Users/chendengshun/AI_defender/backend/aegis/detectors/network_cli.py:80)
+- **Windows 下載誤擋。** 原生路徑 fallback 共用 curl 短選項簽名，將 wget 的 `-T` 逾時選項判成上傳。測試只涵蓋非原生路徑的 wget 下載。[network_cli.py](/Users/chendengshun/AI_defender/backend/aegis/detectors/network_cli.py:23)
+- **掃描成本未受上限約束。** Windows 路徑搜尋早於 65,536 字元檢查。單行若有大量路徑前綴且無匹配結尾，正規式會反覆掃描後綴，最壞為平方成本。[network_cli.py](/Users/chendengshun/AI_defender/backend/aegis/detectors/network_cli.py:130)

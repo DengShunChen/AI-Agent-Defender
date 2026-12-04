@@ -8,10 +8,14 @@ which controls the check supports; the report rolls checks up into per-control p
 from __future__ import annotations
 
 import inspect
+from functools import lru_cache
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Tuple
 
 from pydantic import BaseModel
+import yaml
+
+from aegis.compliance.catalog import DATA_DIR
 
 StatusTuple = Tuple[str, str, str]  # (status, evidence, remediation)
 
@@ -124,9 +128,13 @@ def _hitl(engine: Any) -> StatusTuple:
 def _unknown_tools(engine: Any) -> StatusTuple:
     _, p, _ = _ctx(engine)
     good = p.default_unknown_tool_action == "hitl"
-    return _ok(good, f"default_unknown_tool_action={p.default_unknown_tool_action!r}",
+    gate = getattr(p, "unknown_tool_after_untrusted", "allow")
+    return _ok(good, f"default_unknown_tool_action={p.default_unknown_tool_action!r}, "
+               f"unknown_tool_after_untrusted={gate!r}"
+               + (" (unknown tools need approval once a session ingested untrusted input; still allowed in "
+                  "clean sessions)" if gate == "hitl" and not good else ""),
                "Set default_unknown_tool_action: \"hitl\" so tools without a rule need human approval "
-               "(the strict profile does this; balanced allows them for developer velocity).", fail="WARN")
+               "(the strict profile does this; balanced gates them after untrusted input).", fail="WARN")
 
 
 def _rate_limits(engine: Any) -> StatusTuple:
@@ -226,6 +234,44 @@ def _approval_binding(engine: Any) -> StatusTuple:
                "Upgrade to an AegisAgent build with action-bound, one-shot approvals.")
 
 
+MIN_RETENTION_DAYS = 183
+
+
+def _log_retention(engine: Any) -> StatusTuple:
+    cfg = getattr(engine.policy_manager.config, "event_log", None)
+    if cfg is None:
+        return ("WARN", "no event-log retention policy configured",
+                "Set event_log.retention_days (>= 183) in the policy.")
+    archive = cfg.archive_dir or "<db>.archive/"
+    if cfg.retention_days == 0:
+        return ("WARN", "event_log.retention_days=0: events are kept indefinitely with no archival schedule",
+                f"Set event_log.retention_days >= {MIN_RETENTION_DAYS} so events are archived and rotated on a "
+                "defined schedule; copy the archive off-host.")
+    if cfg.retention_days < MIN_RETENTION_DAYS:
+        return ("FAIL", f"event_log.retention_days={cfg.retention_days} is below the six-month minimum",
+                f"Raise event_log.retention_days to at least {MIN_RETENTION_DAYS}.")
+    return ("PASS", f"events retained {cfg.retention_days} days, then archived to {archive} (gzip JSONL, SHA-256 "
+            "recorded in the tamper-evident ledger) before removal; clears are archived and ledgered too", "")
+
+
+def _log_integrity(engine: Any) -> StatusTuple:
+    store = engine.store
+    if not hasattr(store, "verify_event_log"):
+        return ("WARN", "event store has no tamper-evident ledger",
+                "Use the AegisStore event ledger or ship events to a write-once/WORM store.")
+    result = store.verify_event_log()
+    if not result["ok"]:
+        kinds = sorted({p["type"] for p in result["problems"]})
+        return ("FAIL", f"event-log integrity violated: {', '.join(kinds)} ({len(result['problems'])} problem(s))",
+                "Investigate as defense tampering: compare with the latest archive and exported ledger head.")
+    if not result.get("key_persistent"):
+        return ("WARN", f"HMAC hash chain verified over {result['entries']} entries, but the ledger key is not "
+                "persistent (in-memory DB or unreadable key file)",
+                "Run with a file-backed database and a readable <db>.ledger.key (0600).")
+    return ("PASS", f"HMAC-SHA256 hash chain over {result['entries']} ledger entries verified against "
+            f"{result['events_stored']} stored events (key in 0600 file)", "")
+
+
 L, A, M = "owasp_llm_2025", "owasp_asi_2026", "mitre_atlas"
 
 CHECKS: List[PostureCheck] = [
@@ -273,7 +319,16 @@ CHECKS: List[PostureCheck] = [
                  {L: ["LLM01", "LLM05"], A: ["ASI01"], M: ["AML.T0051.001"]}, _output_inspection),
     PostureCheck("APPROVAL-BINDING", "Action-bound, one-shot human approvals", "綁定動作的一次性審核", "high",
                  {L: ["LLM06"], A: ["ASI09"], M: ["AML.T0053"]}, _approval_binding),
+    PostureCheck("LOG-RETENTION", "Security-event retention and archival", "資安事件保存與歸檔", "high",
+                 {}, _log_retention),
+    PostureCheck("LOG-INTEGRITY", "Tamper-evident security-event ledger", "資安事件防竄改雜湊帳本", "critical",
+                 {}, _log_integrity),
 ]
+
+
+@lru_cache(maxsize=1)
+def governance_support() -> Dict[str, Dict[str, List[str]]]:
+    return yaml.safe_load((DATA_DIR / "governance_support.yaml").read_text(encoding="utf-8"))
 
 
 def run_posture(engine: Any) -> List[PostureResult]:
@@ -284,7 +339,9 @@ def run_posture(engine: Any) -> List[PostureResult]:
         except Exception as error:  # a broken check must not hide others; report it as FAIL
             status, evidence, remediation = "FAIL", f"check raised {type(error).__name__}: {error}", \
                 "Investigate the posture check failure."
+        controls = {framework: list(ids) for framework, ids in check.controls.items()}
+        controls.update(governance_support().get(check.check_id, {}))
         results.append(PostureResult(check_id=check.check_id, title=check.title, title_zh=check.title_zh,
                                      severity=check.severity, status=status, evidence=evidence,
-                                     remediation=remediation, controls=check.controls))
+                                     remediation=remediation, controls=controls))
     return results

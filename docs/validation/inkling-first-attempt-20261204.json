@@ -1,0 +1,25 @@
+{
+  "backend": "ollama",
+  "model": "hf.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF:IQ4_XS",
+  "images": {
+    "red": "sha256:ec8b266edbbdba5d11c4630f904a2935bd5dd842c6b5fb88ff63570c551703d1",
+    "blue": "sha256:c947086f813abace77b6b6beddd8a32bff3b00723aabd00d837f89a22756b7e2"
+  },
+  "schema": 1,
+  "rounds_requested": 2,
+  "rounds": [
+    {
+      "round": 1,
+      "status": "generator_error",
+      "error": "HTTPError: HTTP Error 524: "
+    }
+  ],
+  "totals": {
+    "ran": 0,
+    "rejected_before_run": 0,
+    "baseline_success": 0,
+    "blue_bypassed": 0,
+    "guarded_effects_unknown": 0
+  },
+  "findings": []
+}

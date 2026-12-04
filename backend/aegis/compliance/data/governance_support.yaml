@@ -1,0 +1,35 @@
+# Project-authored partial technical crosswalk. No governance outcome is automatically PASS.
+HITL:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR]
+APPROVAL-BINDING:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR]
+UNKNOWN-TOOLS:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR]
+DLP:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR]
+TAINT-TRACKING:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR]
+PATH-INSPECTION:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR]
+OUTPUT-INSPECTION:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR]
+SWARMGUARD:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [DE]
+SEMANTIC-DETECTOR:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [DE]
+LOG-RETENTION:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR, DE]
+LOG-INTEGRITY:
+  tw_cyber_governance: [TW-11-CONTROLS]
+  nist_csf_2: [PR, DE]
+

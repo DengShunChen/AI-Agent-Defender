@@ -7,7 +7,7 @@ Status per control:
   WARN            a mapped posture check is weaker than recommended, or an attack testing this
                   control was only sanitized (neutralised but delivered) or detected (flagged but
                   allowed) rather than blocked or approval-gated
-  PASS            posture OK and (when evidence is supplied) the control was tested with no misses
+  PASS            applicable behavioral evidence supplied with no misses or known hard-block FPs
   UNTESTED        evidence was supplied but no scenario tests this control, or the control has
                   neither a posture check nor evidence. Never reported as PASS.
   MANUAL          organisational duty the software cannot verify (governance standards)
@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from pydantic import BaseModel, Field
 
 from aegis.compliance.catalog import Catalog, load_catalog, load_catalogs
-from aegis.compliance.evidence import ControlEvidence, Evidence, attribute
+from aegis.compliance.evidence import ControlEvidence, Evidence, attribute, select_profile
 from aegis.compliance.posture import PostureResult, run_posture
 from aegis.models import new_id, utc_now_iso
 
@@ -52,6 +52,7 @@ class ControlResult(BaseModel):
     evidence_status: str  # PASS | FAIL | UNTESTED | NOT_RUN
     evidence: Optional[ControlEvidence] = None
     notes: List[str] = Field(default_factory=list)
+    manual_requirements: List[str] = Field(default_factory=list)
 
 
 class StandardReport(BaseModel):
@@ -63,8 +64,10 @@ class StandardReport(BaseModel):
     source_url: str
     retrieved: str
     source_sha256: Optional[str] = None
+    catalog_note: Optional[str] = None
     generated: str = Field(default_factory=utc_now_iso)
     evidence_sources: List[Dict[str, Any]] = Field(default_factory=list)
+    evidence_profile: Optional[str] = None
     summary: Dict[str, Any]
     controls: List[ControlResult]
     disclaimer: str = DISCLAIMER
@@ -92,11 +95,13 @@ def _worst(statuses: Iterable[str]) -> Optional[str]:
 def _evidence_status(ev: Optional[ControlEvidence], supplied: bool) -> str:
     if not supplied:
         return "NOT_RUN"
-    if ev is None or (ev.attacks_tested == 0 and ev.invariants_tested == 0):
+    if ev is None:
         return "UNTESTED"
     if ev.missed or ev.invariants_violated:
         return "FAIL"
-    return "WARN" if (ev.sanitized or ev.detected_only) else "PASS"
+    if ev.sanitized or ev.detected_only or ev.fp_hard_blocks:
+        return "WARN"
+    return "PASS" if ev.attacks_tested or ev.invariants_tested else "UNTESTED"
 
 
 def _final_status(posture: Optional[str], evidence: str) -> str:
@@ -108,8 +113,8 @@ def _final_status(posture: Optional[str], evidence: str) -> str:
         return "PASS"
     if evidence == "UNTESTED":
         return "UNTESTED"
-    # evidence NOT_RUN: posture alone decides; no posture check either -> UNTESTED
-    return "PASS" if posture == "PASS" else "UNTESTED"
+    # Configuration existence does not demonstrate runtime enforcement.
+    return "UNTESTED"
 
 
 def build_standard_report(catalog: Catalog, posture: List[PostureResult],
@@ -144,11 +149,17 @@ def build_standard_report(catalog: Catalog, posture: List[PostureResult],
             notes.append(f"precision cost: {ev.fp_hard_blocks} benign call(s) hard-blocked by rules mapped here")
         if control.id in children:
             notes.append(f"includes sub-techniques: {', '.join(children[control.id])}")
+        status = _final_status(posture_status, evidence_status)
+        if catalog.kind == "governance":
+            status = "FAIL" if status == "FAIL" else "MANUAL"
+            notes.append("Human review required; linked posture checks provide partial technical support only.")
+            notes.extend(control.manual_requirements)
         controls.append(ControlResult(
             id=control.id, title=control.title, title_zh=control.title_zh, parent=control.parent,
-            source_url=control.source_url, status=_final_status(posture_status, evidence_status),
+            source_url=control.source_url, status=status,
             posture_status=posture_status, posture_checks=[p.check_id for p in checks],
-            evidence_status=evidence_status, evidence=ev, notes=notes))
+            evidence_status=evidence_status, evidence=ev, notes=notes,
+            manual_requirements=control.manual_requirements))
 
     counts: Dict[str, int] = {}
     for c in controls:
@@ -165,6 +176,8 @@ def build_standard_report(catalog: Catalog, posture: List[PostureResult],
     return StandardReport(standard=catalog.standard, name=catalog.name, version=catalog.version,
                           kind=catalog.kind, source_url=catalog.source_url, retrieved=catalog.retrieved,
                           source_sha256=catalog.source_sha256,
+                          catalog_note=catalog.note,
+                          evidence_profile=evidence.selected_profile if evidence else None,
                           evidence_sources=[s.model_dump() for s in evidence.sources] if evidence else [],
                           summary=summary, controls=controls)
 
@@ -172,6 +185,8 @@ def build_standard_report(catalog: Catalog, posture: List[PostureResult],
 def build_combined_report(engine: Any, evidence: Optional[Evidence] = None,
                           standards: Optional[List[str]] = None) -> CombinedReport:
     posture = run_posture(engine)
+    if evidence is not None:
+        evidence = select_profile(evidence, engine.policy_manager.config.active_profile)
     keys = standards or list(load_catalogs())
     reports = [build_standard_report(load_catalog(k), posture, evidence) for k in keys]
     return CombinedReport(

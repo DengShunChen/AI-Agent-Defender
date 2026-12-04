@@ -20,6 +20,7 @@ from aegis.models import (
     Verdict,
     utc_now_iso,
 )
+from aegis.storage import ledger as _ledger
 
 
 class EventBus:
@@ -64,6 +65,14 @@ class AegisStore:
                 self._conn.execute("PRAGMA busy_timeout=10000")
             except sqlite3.DatabaseError:
                 pass
+        try:
+            self._ledger_key, self._ledger_key_created = _ledger.load_or_create_key(self._db_path)
+            self._ledger_key_persistent = self._db_path != ":memory:"
+        except (OSError, ValueError):
+            import secrets as _secrets
+            self._ledger_key = _secrets.token_bytes(32)
+            self._ledger_key_persistent = False
+            self._ledger_key_created = False
         self._init_schema()
 
     @contextmanager
@@ -164,6 +173,33 @@ class AegisStore:
                 );
                 """
             )
+            cur.executescript(_ledger.LEDGER_SCHEMA)
+            self._conn.commit()
+            self._seal_unledgered()
+
+    def _seal_unledgered(self) -> None:
+        if not self._ledger_key_created:
+            return
+        with self._lock, self._write_txn():
+            if self._conn.execute("SELECT COUNT(*) FROM event_ledger").fetchone()[0]:
+                return
+            cols = ", ".join(_ledger.EVENT_COLUMNS)
+            rows = self._conn.execute(f"SELECT {cols} FROM security_events ORDER BY timestamp").fetchall()
+            for row in rows:
+                _ledger.append(self._conn, self._ledger_key, "event", row[0], _ledger.content_hash(tuple(row)),
+                               utc_now_iso(), {"sealed_at_upgrade": True})
+
+    @contextmanager
+    def _write_txn(self):
+        if self._conn.in_transaction:
+            self._conn.commit()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._conn.rollback()
+            raise
+        else:
             self._conn.commit()
 
     def close(self) -> None:
@@ -172,7 +208,21 @@ class AegisStore:
 
     # --- Security Events ---
     def save_event(self, event: SecurityEventRecord) -> None:
-        with self._lock:
+        values = (
+            event.event_id,
+            event.session_id,
+            event.agent_id,
+            event.event_type,
+            event.verdict.value,
+            event.risk_score,
+            event.primary_category,
+            event.summary,
+            json.dumps(event.payload, ensure_ascii=False),
+            json.dumps([f.model_dump(mode="json") for f in event.findings], ensure_ascii=False),
+            event.latency_ms,
+            event.timestamp,
+        )
+        with self._lock, self._write_txn():
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO security_events
@@ -180,22 +230,13 @@ class AegisStore:
                  primary_category, summary, payload_json, findings_json, latency_ms, timestamp)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    event.event_id,
-                    event.session_id,
-                    event.agent_id,
-                    event.event_type,
-                    event.verdict.value,
-                    event.risk_score,
-                    event.primary_category,
-                    event.summary,
-                    json.dumps(event.payload, ensure_ascii=False),
-                    json.dumps([f.model_dump(mode="json") for f in event.findings], ensure_ascii=False),
-                    event.latency_ms,
-                    event.timestamp,
-                ),
+                values,
             )
-            self._conn.commit()
+            cols = ", ".join(_ledger.EVENT_COLUMNS)
+            stored = self._conn.execute(f"SELECT {cols} FROM security_events WHERE event_id = ?",
+                                        (event.event_id,)).fetchone()
+            _ledger.append(self._conn, self._ledger_key, "event", event.event_id,
+                           _ledger.content_hash(tuple(stored)), utc_now_iso())
 
     def list_events(
         self,
@@ -243,12 +284,93 @@ class AegisStore:
             )
         return results
 
-    def clear_events(self) -> None:
-        with self._lock:
-            self._conn.execute("DELETE FROM security_events")
+    def clear_events(self, archive_dir: Optional[str | Path] = None, reason: str = "operator_clear") -> Dict[str, Any]:
+        with self._lock, self._write_txn():
+            upto = _ledger.ledger_head(self._conn)["seq"]
+            result = self._purge_locked(upto, archive_dir, reason)
             self._conn.execute("DELETE FROM sessions")
             self._conn.execute("DELETE FROM approvals")
-            self._conn.commit()
+        return result
+
+    def purge_events_older_than(self, days: int, archive_dir: Optional[str | Path] = None) -> Dict[str, Any]:
+        from datetime import datetime, timedelta, timezone
+
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat().replace("+00:00", "Z")
+        with self._lock, self._write_txn():
+            row = self._conn.execute(
+                "SELECT MAX(seq) FROM event_ledger WHERE kind = 'event' AND created_at < ?", (cutoff,)).fetchone()
+            upto = int(row[0] or 0)
+            if not upto:
+                return {"removed": 0, "upto_seq": 0, "archive": None, "cutoff": cutoff}
+            result = self._purge_locked(upto, archive_dir, f"retention_{days}d")
+        result["cutoff"] = cutoff
+        return result
+
+    def _purge_locked(self, upto: int, archive_dir: Optional[str | Path], reason: str) -> Dict[str, Any]:
+        cols = ", ".join(_ledger.EVENT_COLUMNS)
+        doomed = self._conn.execute(
+            f"SELECT {cols} FROM security_events WHERE event_id IN ("
+            "  SELECT event_id FROM event_ledger WHERE kind = 'event'"
+            "  GROUP BY event_id HAVING MAX(seq) <= ?)", (upto,)).fetchall()
+        archive_path, archive_sha = None, None
+        if doomed and archive_dir is None and self._db_path != ":memory:":
+            archive_dir = self._db_path + ".archive"
+        if doomed and archive_dir is not None:
+            archive_path, archive_sha = self._write_archive(Path(archive_dir), doomed, reason)
+        ids = [r[0] for r in doomed]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            self._conn.execute(f"DELETE FROM security_events WHERE event_id IN ({','.join('?' * len(chunk))})",
+                               chunk)
+        detail = {"upto_seq": upto, "removed": len(ids), "reason": reason,
+                  "archive": archive_path, "archive_sha256": archive_sha}
+        _ledger.append(self._conn, self._ledger_key, "purge", None,
+                       _ledger.content_hash([upto, len(ids), archive_sha]), utc_now_iso(), detail)
+        return detail
+
+    @staticmethod
+    def _write_archive(directory: Path, rows: List[Any], reason: str) -> tuple:
+        import gzip
+        import hashlib
+        import os
+
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(directory, 0o700)
+        except OSError:
+            pass
+        stamp = utc_now_iso().replace(":", "").replace("-", "")
+        path = directory / f"events-{stamp}-{reason}.jsonl.gz"
+        n = 1
+        while path.exists():
+            path = directory / f"events-{stamp}-{reason}-{n}.jsonl.gz"
+            n += 1
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as gz:
+            for r in rows:
+                gz.write((json.dumps(dict(zip(_ledger.EVENT_COLUMNS, tuple(r))), ensure_ascii=False) + "\n")
+                         .encode("utf-8"))
+        return str(path), hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def verify_event_log(self) -> Dict[str, Any]:
+        if self._db_path == ":memory:":
+            with self._lock:
+                result = _ledger.verify(self._conn, self._ledger_key)
+        else:
+            conn = sqlite3.connect(self._db_path, timeout=10.0)
+            try:
+                conn.execute("PRAGMA busy_timeout=10000")
+                conn.execute("BEGIN")
+                result = _ledger.verify(conn, self._ledger_key)
+            finally:
+                conn.rollback()
+                conn.close()
+        result["key_persistent"] = self._ledger_key_persistent
+        return result
+
+    def event_log_head(self) -> Dict[str, Any]:
+        with self._lock:
+            return _ledger.ledger_head(self._conn)
 
     def get_metrics(self) -> Dict[str, Any]:
         with self._lock:

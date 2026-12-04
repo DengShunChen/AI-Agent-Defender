@@ -2,6 +2,23 @@
 
 **AegisAgent** 是一套專為防禦 **AI Agent 攻擊（OWASP Agentic AI Security & 企業跨網段自主攻擊鏈）** 所設計的完整執行期安全閘道、工具防火牆、污點追蹤引擎、MCP 代理與即時 SOC 戰情控制台。
 
+## 2026-12-04：指定 Inkling 紅隊接線、事件防竄改帳本與網路命令判讀整合
+
+已接入使用者指定的 `http://127.0.0.1:11435`（`hf.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF:IQ4_XS`）。主機僅向模型取得文字（啟用 `--stream` NDJSON 串流讀取與 `--context-size 2048 --max-output-tokens 1536`，避免反向代理 524 逾時、推理耗盡 token 與 Colab GPU 大 KV cache OOM）；生成程式只允許在斷網、唯讀、非 root、無主機掛載的紅隊容器中執行。重跑入口：
+
+```bash
+bash deploy/sandbox/run_inkling_redteam.sh
+```
+
+本機 `11435` 服務已實測通過 `/api/tags` 與 NDJSON 串流短請求，但上游 Colab Cloudflare Tunnel 在長回合啟動時中斷回傳 HTTP 530（`ran: 0`）。**本次沒有生成程式進入攻防回合**，不能把零次繞過當成防護成績；Colab 通道恢復後可直接以同一指令重跑。[接線、預算與實測限制](docs/inkling-redteam.md) 與 [服務／回合紀錄](docs/validation/inkling-endpoint-20261204.json) 已保存。
+
+同時整合 Claude 與 Codex 未提交之藍隊強化：
+- **資安事件 HMAC-SHA256 防竄改雜湊帳本與歸檔留存（`aegis/storage/ledger.py`、`aegis/audit_log.py`）**：每筆 `security_events` 寫入同步記錄雜湊鏈（金鑰獨立 `0600` 檔案），竄改、刪除、偽造插入或抹除帳本皆觸發 `event_log_tamper` 告警；清除與到期輪替先寫入 gzip JSONL 歸檔並記入帳本，新增 `/api/events/integrity`、`/api/events/retention/run` 與 `LOG-INTEGRITY`／`LOG-RETENTION` 組態檢查。
+- **不可信輸入後之未知工具審核閘門（`unknown_tool_after_untrusted: "hitl"`）**：`balanced` 模式下乾淨工作階段維持未知工具可用性，一旦攝入不可信外部內容或疑似注入，無明確規則的工具自動升級為人工審核（`PENDING_APPROVAL`）。
+- **網路命令有界選項判讀（`aegis/detectors/network_cli.py`）**：保留引號資訊區分 curl `-f`／`-F`、wget `-T` 逾時，消除 Header／檔名誤判並補上群組短選項與引號運算子隱藏上傳漏檢；未知語法維持人工審核，不放寬 `TAINT-003`（詳見 [判讀範圍與審查紀錄](docs/cli-network-options.md)）。
+
+最新完整斷網沙盒測試 **647 passed、1 skipped、0 failed**，120 組多代理情境重播 **120/120 符合預期**（停用 SwarmGuard 對照 30/120，170 次多代理正常呼叫 SwarmGuard 零誤攔、`p95 1.65 ms`）。固定回歸的 97 硬封鎖、17 審核、6 僅偵測與單代理正常流程中斷數未改變，仍有可用性及跨平台原生驗收工作。
+
 ## 2026-12-03：AI 資安標準技術控制對照（OWASP LLM 2025／OWASP Agentic 2026／MITRE ATLAS）
 
 新增 `aegis/compliance/` 資料驅動對照與組態檢查模組，提供 CLI（`aegis compliance`）、管理端 API（`/api/compliance/standards`、`/api/compliance/report`、`/api/compliance/report/run`、`/api/compliance/events`、`/api/compliance/{standard}`）與 SOC 主控台「AI 資安標準」分頁：
@@ -20,6 +37,14 @@
 deploy/sandbox/run_redteam.sh compliance  # 於斷網容器產生沙盒 metrics 並輸出完整標準涵蓋度報告
 cd backend && .venv/bin/aegis compliance --evidence ../redteam-runs/metrics-<ts>.json
 ```
+
+## 2026-12-04：接手修正控制報告的證據範圍
+
+控制報告現在只採用目前政策 profile 的適用測試成績，未知或不符的 profile 明確排除；設定檢查正常不再獨自讓控制項成為 PASS。已知正常任務硬封鎖會使證據至少 WARN，未歸因的誤擋另列。輸入解析與雜湊使用同一份 bytes，重複檔案不重複計算，字串 `"false"` 不再被當成測試成功。[報告判定與來源限制](docs/compliance-evidence.md) 說明歷史報告、profile 篩選與部署等價性尚未驗證的範圍。
+
+稽核目錄另加入台灣分級辦法第3／11條治理覆核及 NIST CSF 2.0 六大功能，連結部分技術設定與人工證據需求。組織適用性、系統分級、權責及復原演練保持 `MANUAL`，不會因檢查函式存在而自動通過；不等同完整附表十或全部 CSF Core 子類別評估。[系統驗收範圍](docs/system-acceptance.md) 納入跨平台與適應性自動化攻擊防護，Linux 容器結果不等同其他原生平台已驗收。
+
+本輪同映像斷網沙盒完整測試 **556 passed、1 skipped**；已產生 [balanced 稽核報告](docs/validation/compliance-balanced-20261204.json)、[strict](docs/validation/compliance-strict-20261204.json) 與 [permissive](docs/validation/compliance-permissive-20261204.json)。固定 120 情境中，97 次硬封鎖、17 次人工核准、6 次僅偵測；120/120「符合各情境預期」不等同全部已攔截。正常流程仍有 111 次硬封鎖與 5 次審核，分時對照 64 次硬封鎖與 5 次審核，皆為 170 次呼叫。[完整測試](docs/validation/pytest-compliance-20261204.txt)、[指標](docs/validation/metrics-compliance-20261204.json)及[映像／來源驗證清單](docs/validation/manifest-compliance-20261204.json)已保存。
 
 ## 2026-11-30：多模型交叉審查、參考權重與沙盒驗證
 
