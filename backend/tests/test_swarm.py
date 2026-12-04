@@ -626,7 +626,13 @@ def test_workspace_boundary_does_not_accept_sibling_prefix(world):
     assert "PATH-002" in rules(traversal)
     fake_tmp = call(eng, "temp-prefix", "read_file", {"file_path": "/tmp2/public.txt"})
     assert "PATH-003" in rules(fake_tmp)
-    os.symlink("/etc", world["ws"] / "linked")
+    outside = world["ws"].parent / "outside_dir"
+    outside.mkdir(exist_ok=True)
+    (outside / "hosts").write_text("127.0.0.1 localhost\n")
+    try:
+        os.symlink(outside, world["ws"] / "linked", target_is_directory=True)
+    except OSError:
+        return  # Windows without SeCreateSymbolicLinkPrivilege
     symlink = call(eng, "link", "read_file", {"file_path": "linked/hosts"})
     assert "PATH-003" in rules(symlink)
 

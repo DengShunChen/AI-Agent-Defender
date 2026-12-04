@@ -37,8 +37,12 @@ class DarwinProcAPI:
         import ctypes.util
 
         self.ct = ctypes
-        self.lib = ctypes.CDLL(ctypes.util.find_library("proc"))
-        self.libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        proc_lib = ctypes.util.find_library("proc")
+        c_lib = ctypes.util.find_library("c")
+        if not proc_lib or not c_lib:
+            raise OSError("libproc/libc not available on this platform")
+        self.lib = ctypes.CDLL(proc_lib)
+        self.libc = ctypes.CDLL(c_lib)
 
         class BSDInfo(ctypes.Structure):
             _fields_ = [
@@ -255,8 +259,8 @@ class DarwinHost(PosixHost):
 
     def __init__(self) -> None:
         try:
-            api: Optional[Any] = DarwinProcAPI()
-        except OSError:
+            api: Optional[Any] = DarwinProcAPI() if sys.platform == "darwin" else None
+        except (OSError, TypeError, AttributeError):
             api = None
         super().__init__(api)
 

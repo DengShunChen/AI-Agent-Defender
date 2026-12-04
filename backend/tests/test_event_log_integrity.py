@@ -1,7 +1,9 @@
 """Tamper-evident security-event log (HMAC hash chain), retention and the EventLogGuard."""
 
+from contextlib import closing
 import gzip
 import json
+import os
 import sqlite3
 import stat
 from pathlib import Path
@@ -26,7 +28,8 @@ def store(tmp_path):
     s = AegisStore(tmp_path / "ev.db")
     for i in range(5):
         s.save_event(_ev(i))
-    return s
+    yield s
+    s.close()
 
 
 def _raw(store: AegisStore) -> sqlite3.Connection:
@@ -41,7 +44,9 @@ def test_clean_log_verifies_and_key_is_private(store, tmp_path):
     result = store.verify_event_log()
     assert result["ok"] and result["entries"] == 5 and result["events_stored"] == 5 and result["key_persistent"]
     key = Path(str(tmp_path / "ev.db") + ".ledger.key")
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert key.is_file()
+    if os.name != "nt":
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
 
 
 def test_replacing_an_event_through_the_store_stays_valid(store):
@@ -59,24 +64,24 @@ def test_replacing_an_event_through_the_store_stays_valid(store):
     ("DELETE FROM event_ledger WHERE seq=3", "chain_broken"),
 ])
 def test_out_of_band_tampering_is_detected(store, sql, expected):
-    raw = _raw(store)
-    raw.execute(sql)
-    raw.commit()
+    with closing(_raw(store)) as raw:
+        raw.execute(sql)
+        raw.commit()
     assert expected in _kinds(store)
 
 
 def test_rewriting_the_chain_without_the_key_is_detected(store):
     """An attacker who edits an event AND recomputes a plain SHA-256 chain still fails the HMAC."""
     import hashlib
-    raw = _raw(store)
-    raw.execute("UPDATE security_events SET verdict='ALLOW' WHERE event_id='e1'")
-    rows = raw.execute("SELECT seq, content_hash FROM event_ledger ORDER BY seq").fetchall()
-    prev = "0" * 64
-    for seq, chash in rows:
-        mac = hashlib.sha256((prev + chash).encode()).hexdigest()
-        raw.execute("UPDATE event_ledger SET prev_mac=?, mac=? WHERE seq=?", (prev, mac, seq))
-        prev = mac
-    raw.commit()
+    with closing(_raw(store)) as raw:
+        raw.execute("UPDATE security_events SET verdict='ALLOW' WHERE event_id='e1'")
+        rows = raw.execute("SELECT seq, content_hash FROM event_ledger ORDER BY seq").fetchall()
+        prev = "0" * 64
+        for seq, chash in rows:
+            mac = hashlib.sha256((prev + chash).encode()).hexdigest()
+            raw.execute("UPDATE event_ledger SET prev_mac=?, mac=? WHERE seq=?", (prev, mac, seq))
+            prev = mac
+        raw.commit()
     assert "chain_broken" in _kinds(store)
 
 
@@ -121,9 +126,9 @@ def test_guard_raises_one_alert_per_tamper_signature(tmp_path):
     alerts = []
     guard = EventLogGuard(engine, on_alert=alerts.append)
     assert guard.check()["ok"] and not alerts
-    raw = _raw(engine.store)
-    raw.execute("UPDATE security_events SET summary='nothing to see' WHERE event_id='e1'")
-    raw.commit()
+    with closing(_raw(engine.store)) as raw:
+        raw.execute("UPDATE security_events SET summary='nothing to see' WHERE event_id='e1'")
+        raw.commit()
     guard.check()
     guard.check()  # same problem -> no duplicate alert
     assert len(alerts) == 1 and alerts[0]["kinds"] == ["modified"]
@@ -137,9 +142,9 @@ def test_posture_reflects_integrity_and_retention(tmp_path):
     by_id = {p.check_id: p for p in run_posture(engine)}
     assert by_id["LOG-INTEGRITY"].status == "PASS" and by_id["LOG-RETENTION"].status == "PASS"
     engine.policy_manager.config.event_log.retention_days = 30
-    raw = _raw(engine.store)
-    raw.execute("DELETE FROM security_events WHERE event_id='e1'")
-    raw.commit()
+    with closing(_raw(engine.store)) as raw:
+        raw.execute("DELETE FROM security_events WHERE event_id='e1'")
+        raw.commit()
     by_id = {p.check_id: p for p in run_posture(engine)}
     assert by_id["LOG-RETENTION"].status == "FAIL" and by_id["LOG-INTEGRITY"].status == "FAIL"
 
@@ -162,13 +167,16 @@ def test_integrity_api_requires_token_and_reports(tmp_path):
 
 
 def test_wiping_the_ledger_does_not_reseal_edited_events(store):
-    raw = _raw(store)
-    raw.execute("UPDATE security_events SET verdict='ALLOW' WHERE event_id='e1'")
-    raw.execute("DELETE FROM event_ledger")
-    raw.commit()
+    with closing(_raw(store)) as raw:
+        raw.execute("UPDATE security_events SET verdict='ALLOW' WHERE event_id='e1'")
+        raw.execute("DELETE FROM event_ledger")
+        raw.commit()
     reopened = AegisStore(store._db_path)  # every hook process constructs a store
-    result = reopened.verify_event_log()
-    assert not result["ok"] and {p["type"] for p in result["problems"]} == {"unledgered"}
+    try:
+        result = reopened.verify_event_log()
+        assert not result["ok"] and {p["type"] for p in result["problems"]} == {"unledgered"}
+    finally:
+        reopened.close()
 
 
 def test_concurrent_writer_never_causes_false_tamper(store):

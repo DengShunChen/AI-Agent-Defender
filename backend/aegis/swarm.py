@@ -1516,18 +1516,27 @@ class SwarmGuard:
                     return True
         return False
 
+    _WIN_DRIVE_RE = re.compile(
+        r'(?<![\w/])([A-Za-z]:\\(?:[^\\/:*?"<>|\r\n\t \'\"]+\\)*[^\\/:*?"<>|\r\n\t \'\"]*)'
+    )
+
+    @classmethod
+    def _norm_win_drives(cls, text: str) -> str:
+        return cls._WIN_DRIVE_RE.sub(lambda m: m.group(1).replace("\\", "/"), text)
+
     def _config_indirection(self, session: SessionState, cmd: str, policy: PolicyConfig) -> SwarmVerdict:
         """Round 9 (Codex): dangerous options moved into a config file and referenced by flag
         (ssh -F, curl -K/--config, lftp -f) hide from inline command rules. Read the referenced
         file and apply the same egress / password-auth / Docker-API / credential checks to it."""
         v = SwarmVerdict()
         refs = []
+        norm_cmd = self._norm_win_drives(cmd)
         try:
-            lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|\n")
+            lexer = shlex.shlex(norm_cmd, posix=True, punctuation_chars=";&|\n")
             lexer.whitespace = " \t\r"
             tokens = list(lexer)
         except ValueError:
-            if re.search(r"\b(?:ssh|scp|sftp|curl|lftp)\b", cmd):
+            if re.search(r"\b(?:ssh|scp|sftp|curl|lftp)(?:\.exe)?\b", cmd, re.I):
                 v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
                                ThreatSeverity.HIGH, 0.66, "Unparseable config command",
                                "Config invocation requires review."), hitl=True)
@@ -1539,7 +1548,7 @@ class SwarmGuard:
             if token and all(c in ";&|\n" for c in token):
                 current = None
                 continue
-            executable = os.path.basename(token)
+            executable = re.split(r"[/\\]", token)[-1].lower().removesuffix(".exe")
             if executable in config_flags:
                 current = executable
                 continue
@@ -1590,9 +1599,10 @@ class SwarmGuard:
                                        "Non-regular or oversized config requires review."), hitl=True)
                         continue
                     identity = (info.st_dev, info.st_ino)
-                    if identity in seen_inodes:
+                    if info.st_ino and identity in seen_inodes:
                         continue
-                    seen_inodes.add(identity)
+                    if info.st_ino:
+                        seen_inodes.add(identity)
                     body = fh.read(256_001)
                     if len(body) > 256_000:
                         v.add(_finding("SWARM-017", AttackCategory.AI_AGENT_INTRUSION,
@@ -1608,7 +1618,7 @@ class SwarmGuard:
             # Inspect literal paths; unresolved expansions require approval, never execution.
             for include in re.findall(r"(?im)^\s*Include(?:\s*=\s*|\s+)(.*)$", body):
                 try:
-                    includes = shlex.split(include, comments=True)
+                    includes = shlex.split(self._norm_win_drives(include), comments=True)
                 except ValueError:
                     includes = []
                 if not includes:

@@ -312,11 +312,12 @@ def _is_path_key(key: str) -> bool:
 
 def _expand_home_refs(text: str) -> str:
     home = os.path.expanduser("~")
-    out = re.sub(r"\$\{?HOME\}?", home, text)
-    return re.sub(r"(?<![\w/.])~(?=/)", home, out)
+    out = re.sub(r"\$\{?HOME\}?", lambda _: home, text)
+    out = re.sub(r"%USERPROFILE%", lambda _: home, out, flags=re.IGNORECASE)
+    return re.sub(r"(?<![\w/.])~(?=[/\\])", lambda _: home, out)
 
 
-_AEGIS_DIR_RE = re.compile(r"(?m)/\.aegis(?=$|[\s'\"/;|&)])")
+_AEGIS_DIR_RE = re.compile(r"(?m)[/\\]\.aegis(?=$|[\s'\"/\\;|&)])")
 
 
 def check_defense_tampering(
@@ -329,7 +330,7 @@ def check_defense_tampering(
     Plain reads of agent settings files are allowed; reading the AegisAgent state dir is not
     (it holds the deception registry).
     """
-    targets = [p.lower() for p in protected_paths()]
+    targets = [p.lower().replace("\\", "/") for p in protected_paths()]
     claude_settings = (".claude/settings.json", ".claude/settings.local.json")
     is_exec = risk_tier == "exec"
     findings: List[DetectionFinding] = []
@@ -342,7 +343,7 @@ def check_defense_tampering(
             continue
         deobf = deobfuscate(val).combined_inspection_text
         text = _expand_home_refs(f"{val}\n{deobf}\n{_normalize_shell_cmd(deobf)}")
-        low = text.lower()
+        low = text.lower().replace("\\", "/")
         hit = None
         for t in targets:
             if t and t in low:
@@ -609,13 +610,15 @@ class ToolFirewall:
                         not lower_key
                         or any(tok in lower_key for tok in ("path", "file", "dir", "src", "dst", "target"))
                     )
-                ) or decoded_val.startswith(("/", "~/", "../")) or "/../" in decoded_val
+                ) or decoded_val.startswith(("/", "~/", "../")) or "/../" in decoded_val or bool(
+                    re.match(r"^[A-Za-z]:/", decoded_val)
+                )
                 if not looks_like_path:
                     continue
 
                 expanded = os.path.expanduser(decoded_val)
                 normalized = os.path.realpath(os.path.join(ws_root, expanded))
-                lower_norm = normalized.lower()
+                lower_norm = normalized.lower().replace("\\", "/")
 
                 # Check sensitive paths
                 for sp in policy.sensitive_paths:

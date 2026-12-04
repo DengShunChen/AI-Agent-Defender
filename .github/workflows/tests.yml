@@ -12,9 +12,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # The Windows host backend (aegis.hostos.psutil_host) has not been verified on a real
-    # Windows host yet: keep its job informative until it is green.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     defaults:
       run:
         working-directory: backend
