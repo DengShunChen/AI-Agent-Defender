@@ -339,3 +339,18 @@ def test_parse_lsof_tcp():
         (77, "ssh", ("::1", 5555), ("::1", 22), "ESTABLISHED"),
         (77, "ssh", ("*", 2222), None, "LISTEN"),
     ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS DarwinProcAPI zombie handling only")
+def test_darwin_proc_api_reports_zombie_process():
+    from aegis.hostos.posix import DarwinProcAPI
+
+    api = DarwinProcAPI()
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        assert _wait(lambda: (info := api.info(proc.pid)) is not None and info.get("zombie") is True, timeout=3.0)
+        info = api.info(proc.pid)
+        assert info is not None and info["zombie"] is True and info["stopped"] is False
+    finally:
+        proc.wait(timeout=5)
+

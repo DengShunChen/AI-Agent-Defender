@@ -66,12 +66,24 @@ class DarwinProcAPI:
     def info(self, pid: int) -> Optional[Dict[str, Any]]:
         bi = self.BSDInfo()
         n = self.lib.proc_pidinfo(pid, self.PROC_PIDTBSDINFO, self.ct.c_uint64(0), self.ct.byref(bi), self.ct.sizeof(bi))
-        if n != self.ct.sizeof(bi):
+        if n == self.ct.sizeof(bi):
+            # pbi_status: 1 SIDL, 2 SRUN, 3 SSLEEP, 4 SSTOP, 5 SZOMB
+            return {"ppid": int(bi.pbi_ppid), "uid": int(bi.pbi_uid), "tty": "??" if bi.e_tdev == self.NODEV else "tty",
+                    "stopped": int(bi.pbi_status) == 4, "zombie": int(bi.pbi_status) == 5,
+                    "start": f"{int(bi.pbi_start_tvsec)}.{int(bi.pbi_start_tvusec):06d}"}
+        # XNU proc_pidinfo returns 0 for zombie processes; check os.kill(pid, 0) first so
+        # non-existent or inaccessible processes return None without forking `ps`.
+        try:
+            os.kill(pid, 0)
+        except OSError:
             return None
-        # pbi_status: 1 SIDL, 2 SRUN, 3 SSLEEP, 4 SSTOP, 5 SZOMB
-        return {"ppid": int(bi.pbi_ppid), "uid": int(bi.pbi_uid), "tty": "??" if bi.e_tdev == self.NODEV else "tty",
-                "stopped": int(bi.pbi_status) == 4, "zombie": int(bi.pbi_status) == 5,
-                "start": f"{int(bi.pbi_start_tvsec)}.{int(bi.pbi_start_tvusec):06d}"}
+        out = _run(["ps", "-o", "ppid=,uid=,tty=,stat=", "-p", str(pid)])
+        parts = out.split()
+        if len(parts) >= 4 and parts[0].isdigit() and parts[1].isdigit() and parts[3].startswith("Z"):
+            return {"ppid": int(parts[0]), "uid": int(parts[1]),
+                    "tty": "??" if parts[2] == "??" else "tty",
+                    "stopped": False, "zombie": True, "start": ""}
+        return None
 
     def command(self, pid: int) -> str:
         import struct

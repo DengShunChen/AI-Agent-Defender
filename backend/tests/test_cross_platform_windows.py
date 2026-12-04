@@ -39,3 +39,33 @@ def test_swarm_win_drive_normalization_preserves_windows_config_paths():
     assert '"C:/Users/runneradmin/config dir/dangerous options"' in norm
     assert "C:/ProgramData/OpenSSH/ssh.exe" in norm
 
+
+def test_swarm_config_indirection_keeps_windows_drive_colon_intact(tmp_path, monkeypatch):
+    """Regression: shlex without whitespace_split previously split `C:/Users/...` at `:`."""
+    from aegis.engine import AegisEngine
+
+    eng = AegisEngine(db_path=tmp_path / "win_cfg.db")
+    eng.policy_manager.config.workspace_root = str(tmp_path)
+    curl_cfg = tmp_path / "request.conf"
+    curl_cfg.write_text('url "http://169.254.169.254/latest/meta-data/"\n')
+    seen_refs: list[str] = []
+
+    def fake_canon(ref: str, policy):
+        seen_refs.append(ref)
+        low = ref.lower().replace("\\", "/")
+        if low.endswith("/request.conf"):
+            return str(curl_cfg)
+        return ref
+
+    monkeypatch.setattr(eng.swarm, "_canon", fake_canon)
+    session = eng.store.get_or_create_session("win-cfg")
+    verdict = eng.swarm._config_indirection(
+        session,
+        r"curl --config C:\Users\runneradmin\request.conf",
+        eng.policy_manager.config,
+    )
+    assert any(r.endswith("request.conf") and ":" in r for r in seen_refs)
+    assert verdict.force_block
+    assert any(f.rule_id.startswith("SSRF-") for f in verdict.findings)
+
+

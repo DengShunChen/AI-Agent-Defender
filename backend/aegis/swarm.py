@@ -1546,6 +1546,7 @@ class SwarmGuard:
         try:
             lexer = shlex.shlex(norm_cmd, posix=True, punctuation_chars=";&|\n")
             lexer.whitespace = " \t\r"
+            lexer.whitespace_split = True
             tokens = list(lexer)
         except ValueError:
             if re.search(r"\b(?:ssh|scp|sftp|curl|lftp)(?:\.exe)?\b", cmd, re.I):
