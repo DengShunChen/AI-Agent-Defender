@@ -66,25 +66,56 @@ class MCPStdioProxy:
                 self._pending_methods[req_id] = method
 
         if method == "tools/call":
+            from aegis.approvals import claim_approved_local_permit, stash_local_permit
+
             params = msg.get("params") or {}
             tool_name = str(params.get("name", "unknown"))
             arguments = params.get("arguments") or {}
-            res = self.engine.inspect_tool_call(
-                ToolCallRequest(
-                    session_id=self.session_id,
-                    agent_id=f"mcp-client:{self.server_name}",
-                    tool_name=tool_name,
-                    arguments=arguments if isinstance(arguments, dict) else {"value": arguments},
-                )
+            forward_line = raw_line
+            explicit_id: Optional[str] = None
+            explicit_secret: Optional[str] = None
+            meta = params.get("_meta")
+            if isinstance(meta, dict) and "aegis_approval" in meta:
+                claim_obj = meta.pop("aegis_approval")
+                if not meta:
+                    params.pop("_meta", None)
+                # Strip approval credentials before forwarding to any upstream MCP server.
+                forward_line = json.dumps(msg, ensure_ascii=False) + ("\n" if raw_line.endswith("\n") else "")
+                if isinstance(claim_obj, dict):
+                    explicit_id = claim_obj.get("approval_id")
+                    explicit_secret = claim_obj.get("approval_secret")
+            req = ToolCallRequest(
+                session_id=self.session_id,
+                agent_id=f"mcp-client:{self.server_name}",
+                tool_name=tool_name,
+                arguments=arguments if isinstance(arguments, dict) else {"value": arguments},
+                metadata={"mcp_server": self.server_name},
+                approval_id=explicit_id,
+                approval_secret=explicit_secret,
             )
+            if req.approval_id is None and req.approval_secret is None:
+                claimed = claim_approved_local_permit(self.engine.store, req, self.engine.policy_manager.config)
+                if claimed is not None:
+                    req.approval_id, req.approval_secret = claimed
+            res = self.engine.inspect_tool_call(req)
+            if res.verdict == Verdict.PENDING_APPROVAL and res.approval_id and res.approval_secret:
+                stash_local_permit(res.approval_id, res.approval_secret)
             if res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}:
+                err_data: Dict[str, Any] = {
+                    "event_id": res.event_id,
+                    "verdict": res.verdict.value,
+                    "risk_score": res.risk_score,
+                }
+                if res.approval_id:
+                    err_data["approval_id"] = res.approval_id
                 err = _jsonrpc_error(
                     req_id,
                     -32001,
                     f"[AegisAgent {res.verdict.value}] MCP tool call '{tool_name}' intercepted: {res.reason}",
-                    data={"event_id": res.event_id, "verdict": res.verdict.value, "risk_score": res.risk_score},
+                    data=err_data,
                 )
                 return False, "", err
+            return True, forward_line, None
 
         return True, raw_line, None
 

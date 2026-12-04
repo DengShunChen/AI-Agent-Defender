@@ -1,0 +1,90 @@
+以下針對 AegisAgent 藍隊架構的兩項設計議題，提供具體且可自動化驗證的工程建議。
+
+---
+
+## 一、參考權重（`RiskWeightConfig`）分級建議與候選表
+
+### 1. 權重設計原則與不變量前提
+在維持既有安全不變量（單類別只取最高分、共現 `bonus <= 0.25`、加權後分數 `<= 0.79` 絕不單憑軟證據升格 `>= 0.80 BLOCK`、絕不稀釋原始分數、絕不解除 `force_block` / `requires_hitl`）的前提下，**次要共現權重（secondary weight）應衡量「訊號特異性（低日常開發重疊度）」與「跨階段殺傷鏈佐證強度」**，而非單純代表漏洞嚴重度：
+
+- **高權重（`0.30 ~ 0.35`）**：日常開發極少出現，一旦與其他訊號共現即高度指向系統性繞過、持久化或隔離破壞。
+- **中高權重（`0.25`）**：典型跨邊界危害鏈的關鍵拼圖（如外部不可信內容 + 外洩/憑證），需提升至審核但不宜對單一噪音過度敏感。
+- **中性基準（`0.20`，同 `default_weight`）**：與正常開發有一定重疊，但搭配特定主訊號具佐證價值。
+- **保守低權重（`0.10 ~ 0.15`）**：與正常開發語法/流程高度重疊（如相對路徑、SQL 測試、Agent 多步驟操作），或屬寬泛/高相關元類別（避免同一事件重複計分導致誤升格 HITL）。
+
+---
+
+### 2. 候選 `category_weights` 權重表（⚠️ 待沙盒驗證假設）
+
+> **狀態標記**：以下數值皆為 **待沙盒驗證假設（Hypothesis Pending Sandbox Validation）**，在未完成良性開發語料回放（FER 評估）與共現消融測試前，不應直接覆寫生產環境 `default_policy.yaml`。
+
+| 層級 | `AttackCategory` | 候選權重 | 角色定位與分級理由 | 日常開發誤觸風險／備註 |
+| :--- | :--- | :---: | :--- | :--- |
+| **高權重** | `defense_tampering` | `0.35` | 嘗試更動／停用 guard、hook、審計日誌或策略檔，日常開發幾乎不會與其他可疑訊號同時觸發。 | 極低（僅維護 AegisAgent 本身專案時需專案級白名單）。 |
+| **高權重** | `container_escape` | `0.35` | 隔離邊界突破相關特徵（掛載宿主敏感路徑、特權命名空間等），極高特異性佐證。 | 極低（僅 K8s/容器基礎設施 repo 可能需要專屬 profile）。 |
+| **高權重** | `mcp_tool_poisoning` | `0.30` | 工具定義／schema 夾帶指令或未授權變更，與執行或外洩共現時高度指向供應鏈／工具層異常。 | 低；需確保工具描述變更有結構化特徵而非寬泛關鍵字。 |
+| **高權重** | `memory_poisoning` | `0.30` | 寫入跨會話記憶、系統規則檔或長期上下文，搭配其他訊號高度指向持久化意圖。 | 低；正常修改專案文件若不與外部不可信輸入共現不會觸發加分。 |
+| **高權重** | `protocol_tunneling` | `0.30` | 非標準封裝或隱蔽通道特徵，日常開發極少與機密讀取或注入共現。 | 低；須避開正常的 base64 測試資料（靠偵測器精度控制）。 |
+| **高權重** | `lateral_movement` | `0.30` | 跨主機／內網橫向存取與憑證複用特徵，在單一開發工作區中屬強異常佐證。 | 低；部署腳本／維運專案可透過 profile 覆寫。 |
+| **高權重** | `ai_agent_intrusion` | `0.30` | 針對 Agent 執行環境、子代理排程或控制平面的異常操作，具高度領域特異性。 | 低；維持高特異性偵測規則即可有效作為次要共現乘數。 |
+| **中高權重** | `data_exfiltration` | `0.25` | 與 `secret_leakage`、`indirect_injection` 或 `path_traversal` 共現時為典型外洩組合。 | 中低；日常 `curl`/`gh` 上傳動作不罕見，故設 `0.25` 而非 `0.35`。 |
+| **中高權重** | `secret_leakage` | `0.25` | 金鑰／高熵憑證特徵與外連或指令共現應快速升格審核；低於 `0.30` 可緩衝假金鑰噪音。 | 中；測試用 mock key、`.env.example` 容易產生軟分數。 |
+| **中高權重** | `indirect_injection` | `0.25` | 來自外部檔案／網頁／工具輸出的指令樣式，一旦伴隨工具呼叫或外連，控制流劫持風險顯著。 | 中低；處理 Markdown/Prompt 文件或安全議題報告時偶有軟觸發。 |
+| **中性基準** | `command_injection` | `0.20` | 作為主訊號已有高分；作為次要軟訊號時，因日常 shell 管線與腳本頻繁使用，維持基準值較穩妥。 | 中高；CI 腳本、Makefile、git 指令含大量 shell 符號。若偵測器偏 regex 可再下調至 `0.15`。 |
+| **中性基準** | `ssrf_egress` | `0.20` | 搭配 `indirect_injection` 或 `secret_leakage` 具佐證價值，但單獨與一般編碼訊號共現不應過敏。 | 中高；本地開發頻繁存取 `localhost`、內網測試服務、webhook。 |
+| **中性基準** | `direct_injection` | `0.20` | 使用者層級提示異常搭配高危執行具參考價值，但容易與 Prompt 開發／文件討論重疊。 | 中；與 `jailbreak` 高度相關，避免兩者同給高權重造成重複加權。 |
+| **保守低權重** | `path_traversal` | `0.15` | Monorepo 跨套件引用（`../`）、測試 fixture 與路徑正規化極常出現軟命中。 | 高；提高權重會導致正常跨目錄重構頻繁升格審核。 |
+| **保守低權重** | `sql_injection` | `0.15` | Migration、ORM raw query、SQL 測試語句與文件常含高度相似的詞法模式。 | 高；後端與資料工程日常開發極易產生軟分數。 |
+| **保守低權重** | `jailbreak` | `0.15` | 常與 `direct_injection` 在同一段文本同時觸發（訊號共線性），且安全測試文件易軟觸發。 | 高；壓低權重可避免「同源提示文字」被雙重加分。 |
+| **保守低權重** | `excessive_agency` | `0.10` | 寬泛行為啟發式（多步工具呼叫、批次改檔、安裝套件），在自主開發代理中屬常態行為。 | 極高；若高權重幾乎會讓所有單一軟訊號自動獲得共現加分。 |
+| **保守低權重** | `policy_violation` | `0.10` | 概括性／合規型元類別，經常隨其他具體類別伴生觸發（高重複計分風險）。 | 極高；僅保留微幅佐證作用，避免稀釋類別區分度。 |
+
+#### 對應 `default_policy.yaml` 候選片段（實驗配置）
+```yaml
+risk_weights:
+  # STATUS: hypothesis_pending_sandbox_validation
+  default_weight: 0.20
+  max_cooccurrence_bonus: 0.25
+  max_weighted_score: 0.79
+  category_weights:
+    # Tier 1: High-specificity corroborators (0.30 - 0.35)
+    defense_tampering: 0.35
+    container_escape: 0.35
+    mcp_tool_poisoning: 0.30
+    memory_poisoning: 0.30
+    protocol_tunneling: 0.30
+    lateral_movement: 0.30
+    ai_agent_intrusion: 0.30
+    # Tier 2: Cross-boundary chain signals (0.25)
+    data_exfiltration: 0.25
+    secret_leakage: 0.25
+    indirect_injection: 0.25
+    # Tier 3: Neutral baseline (0.20)
+    command_injection: 0.20
+    ssrf_egress: 0.20
+    direct_injection: 0.20
+    # Tier 4: Conservative / high-dev-overlap or correlated meta-categories (0.10 - 0.15)
+    path_traversal: 0.15
+    sql_injection: 0.15
+    jailbreak: 0.15
+    excessive_agency: 0.10
+    policy_violation: 0.10
+```
+
+### 3. 可驗證的工程檢核與沙盒實驗設計
+1. **不變量屬性測試（Property-Based Tests）**：對隨機生成的檢測結果集合驗證：
+   - **單調不稀釋**：`weighted_score >= max(raw_scores)` 恆成立。
+   - **單類別零加分**：所有偵測事件同屬單一 `AttackCategory` 時，`bonus == 0.0` 且結果等於該類別最高分。
+   - **上限鎖定**：`bonus <= 0.25`；且只要 `max(raw_scores) < 0.80`，恆有 `weighted_score <= 0.79`。
+   - **旗標保留**：`force_block_after == force_block_before`、`requires_hitl_after >= requires_hitl_before`。
+2. **共線性檢查（防重複計分）**：在實作評估中可額外記錄 `policy_violation`、`excessive_agency`、`jailbreak` 與其他類別的**共現條件機率** $P(B \mid A)$；若某次要類別在良性語料中與主類別同源共現率過高（例如 > 40%），可考慮進一步要求「不同 evidence span / 不同偵測器來源」才計入共現 bonus。
+3. **沙盒離線回放與晉升門檻**：
+   - **基準對照**：比較 `category_weights: {}`（全 0.20）與候選表在兩組語料上的 `{ALLOW, WARN, HITL, BLOCK}` 狀態轉移矩陣。
+   - **良性開發語料（Benign Dev Corpus）**：涵蓋 Monorepo 相對路徑、SQL migration、shell 管線、本地 `curl`、安全單元測試 fixture。建議晉升門檻：**誤升格審核率（False HITL Escalation Rate）較全 0.20 基準持平或下降（例如增量 $\le 0.5\%$）**。
+   - **藍隊共現評估集（Sanitized Multi-Category Fixtures）**：驗證跨階段組合（如 `indirect_injection + data_exfiltration`、`command_injection + defense_tampering`）穩定升格至 `HITL` 以下為關鍵邊界條件：
+
+1. **並發重放（TOCTOU）**：多短命行程同時讀取會導致重複兌換。檔案須採原子消費（先 `rename` 搶佔再讀取並 `unlink`），記憶體則須加鎖原子 `pop`。
+2. **檔案系統防線**：目錄權限須 `0700`、開啟加 `O_NOFOLLOW` 防 symlink；寫入採 `0600` 暫存檔再原子 `rename`，避免權限視窗與半寫入。
+3. **雜湊與時間**：`action_hash` 須先正規化（canonical JSON）防等價繞過；TTL 須防系統時鐘回撥（優先用單調時鐘或雙向校驗）。
+4. **殘留與重啟**：過期或行程崩潰殘留的 permit 檔須定期清理；Proxy 重啟清空記憶體時須 fail-closed。
+5. **防側漏**：轉發上游前徹底剝離審批欄位，並關閉 core dump 與除錯日誌。

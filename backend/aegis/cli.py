@@ -536,33 +536,64 @@ def hook_guard(profile: str) -> None:
     session_id = str(payload.get("session_id") or "local-coding-agent")
 
     try:
+        from aegis.approvals import claim_approved_local_permit, stash_local_permit
+
         engine = AegisEngine(db_path=default_db_path())
         engine.policy_manager.set_active_profile(profile)
         engine.swarm.authority = _server_authority()
         # Claude Code sends the project directory as `cwd`: use it as this call's workspace
         engine.policy_manager.use_agent_cwd(payload.get("cwd"))
-        res = engine.inspect_tool_call(
-            ToolCallRequest(
-                session_id=session_id,
-                agent_id=str(payload.get("agent_id") or payload.get("agent_type") or "coding-agent-hook")[:120],
-                tool_name=mapped_tool,
-                arguments=tool_input,
-            )
+        caller_ctx = str(engine.policy_manager.config.workspace_root or "") if payload.get("cwd") else None
+        req = ToolCallRequest(
+            session_id=session_id,
+            agent_id=str(payload.get("agent_id") or payload.get("agent_type") or "coding-agent-hook")[:120],
+            tool_name=mapped_tool,
+            arguments=tool_input,
+            caller_context=caller_ctx,
+            approval_id=payload.get("approval_id"),
+            approval_secret=payload.get("approval_secret"),
         )
+        if req.approval_id is None and req.approval_secret is None:
+            claimed = claim_approved_local_permit(engine.store, req, engine.policy_manager.config)
+            if claimed is not None:
+                req.approval_id, req.approval_secret = claimed
+        res = engine.inspect_tool_call(req)
+        if res.verdict == Verdict.PENDING_APPROVAL and res.approval_id and res.approval_secret:
+            stash_local_permit(res.approval_id, res.approval_secret)
     except Exception as exc:  # noqa: BLE001 - any engine failure must fail closed
         _fail(f"inspection error: {type(exc).__name__}: {exc}")
     _register_managed_agent(engine)
 
     if res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}:
-        msg = {
+        msg: Dict[str, Any] = {
             "decision": "block",
+            "verdict": res.verdict.value,
             "reason": f"[AegisAgent {res.verdict.value}] {res.reason} (risk={res.risk_score:.2f}, event={res.event_id})",
             "findings": [f.title for f in res.findings],
         }
+        if res.approval_id:
+            msg["approval_id"] = res.approval_id
         sys.stderr.write(json.dumps(msg, ensure_ascii=False) + "\n")
         sys.exit(2)
 
     sys.exit(0)
+
+
+@main.command("approve")
+@click.argument("approval_id")
+@click.option("--deny", is_flag=True, default=False, help="Deny instead of approving.")
+@click.option("--note", default="CLI operator review", show_default=True)
+def approve_cmd(approval_id: str, deny: bool, note: str) -> None:
+    """Approve or deny a pending one-shot HITL tool call from the host CLI."""
+    engine = AegisEngine(db_path=default_db_path())
+    decision = "DENIED" if deny else "APPROVED"
+    try:
+        item = engine.store.resolve_approval(approval_id, decision, note)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if item is None:
+        raise click.ClickException(f"Approval '{approval_id}' not found")
+    console.print(f"[bold green]{decision}[/bold green] {item.approval_id} ({item.tool_name}, session={item.session_id})")
 
 
 @main.command("hook-post")
