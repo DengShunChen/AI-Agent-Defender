@@ -113,6 +113,12 @@ class PsutilHost(HostOS):
                 pairs[p.info["pid"]] = ppid
         return pairs
 
+    def pid_exists(self, pid: int) -> Optional[bool]:
+        try:
+            return psutil.pid_exists(pid)
+        except (psutil.Error, OSError):
+            return None
+
     def process_rows(self, pids: Iterable[int]) -> Dict[int, ProcRow]:
         rows: Dict[int, ProcRow] = {}
         for pid in pids:

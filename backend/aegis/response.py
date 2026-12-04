@@ -252,17 +252,19 @@ class ResponseEngine:
         except (ProcessLookupError, PermissionError, OSError):
             return False
 
-    def _alive(self, pid: int) -> bool:
-        info = self.api.info(pid) if self.api else None
-        return bool(info) and not info.get("zombie")
-
     # ------------------------------------------------------------ actions
     def suspend(self, pid: int, reason: str = "manual containment", auto: bool = False,
                 expected_start: Optional[str] = None, force: bool = False,
                 requester_lineage: Optional[Set[int]] = None) -> Dict[str, Any]:
         target = self.check_target(pid, expected_start=expected_start, auto=auto, force=force,
                                    requester_lineage=requester_lineage)
-        self._signal(pid, "suspend")  # root first: a stopped root cannot fork more children
+        # Do not touch descendants or advertise containment if the root request failed.
+        if not self._signal(pid, "suspend"):
+            self._event("response_action", Verdict.WARN, 0.0,
+                        f"Could not suspend the target process (pid {pid})",
+                        {"kind": "suspend", "pid": pid, "status": "failed", "auto": auto},
+                        rule="RESP-SUSPEND")
+            raise ContainmentRefused("target process could not be suspended")
         stopped: List[int] = []
         for _ in range(5):  # repeat until the tree stops growing
             new = [p for p in self.collect_tree(pid) if p not in stopped]
@@ -311,9 +313,15 @@ class ResponseEngine:
                        if (info := self.api.info(p) if self.api else None) and info.get("stopped")]
         else:
             members = self._verified_members(action)
-        for p in reversed(members):  # children first, root last
-            self._signal(p, "resume")
-        self._signal(pid, "resume")
+        failed_members = [p for p in reversed(members) if not self._signal(p, "resume")]
+        # Keep the root paused if any known child could not be resumed.
+        if failed_members or not self._signal(pid, "resume"):
+            self._event("response_action", Verdict.WARN, 0.0,
+                        f"Could not complete process tree resume (pid {pid})",
+                        {"kind": "resume", "pid": pid, "action_id": action_id,
+                         "status": "failed", "failed_members": failed_members},
+                        rule="RESP-RESUME")
+            raise ContainmentRefused("process tree could not be fully resumed")
         action["status"] = "released"
         action["released_at"] = utc_now_iso()
         self._record(action)
@@ -327,17 +335,43 @@ class ResponseEngine:
                                    requester_lineage=requester_lineage)
         tree = self.collect_tree(pid)
         members = [pid] + tree
-        for p in members:
-            self._signal(p, "terminate")
-        for p in members:  # deliver the pending TERM to stopped processes
-            self._signal(p, "resume")
+        starts = {p: self._member_start(p) for p in tree}
+        root_start = self._member_start(pid)
+        starts[pid] = root_start if self.start_time_fn(pid) == target["start"] else None
+
+        def same_live_process(p: int) -> bool:
+            return bool(starts[p] and self._member_start(p) == starts[p])
+
+        requested = [p for p in members if same_live_process(p) and self._signal(p, "terminate")]
+        for p in requested:  # deliver the pending TERM to stopped processes
+            if same_live_process(p):
+                self._signal(p, "resume")
         deadline = self.clock() + self.kill_grace_seconds
-        while self.clock() < deadline and any(self._alive(p) for p in members):
+        while self.clock() < deadline and any(same_live_process(p) for p in members):
             time.sleep(0.1)
-        forced = [p for p in members if self._alive(p) and self._signal(p, "kill")]
+        forced = [p for p in members if same_live_process(p) and self._signal(p, "kill")]
+        deadline = time.monotonic() + 0.5
+        while forced and time.monotonic() < deadline and any(same_live_process(p) for p in forced):
+            time.sleep(0.05)
+
+        remaining, unverified = [], []
+        for p in members:
+            info = self.api.info(p) if self.api else None
+            if info is None:
+                # Detail lookup may fail because the process is inaccessible rather than gone.
+                if self.host.pid_exists(p) is not False:
+                    unverified.append(p)
+            elif not info.get("zombie"):
+                start = info.get("start")
+                if not start or not starts[p]:
+                    unverified.append(p)
+                elif start == starts[p]:
+                    remaining.append(p)
+        done = not (remaining or unverified)
         with self._lock:
             for a in self.actions.values():
-                if a["kind"] == "suspend" and a["pid"] == pid and a["status"] == "active":
+                if (done and a["kind"] == "suspend" and a["pid"] == pid
+                        and a["start"] == target["start"] and a["status"] == "active"):
                     a["status"] = "superseded"
                     self.engine.store.save_response_action(a)
         action = {
@@ -349,14 +383,18 @@ class ResponseEngine:
             "trust": target["trust"],
             "tree": tree,
             "forced_kill": forced,
+            "remaining_pids": remaining,
+            "unverified_pids": unverified,
             "reason": reason,
             "auto": False,
-            "status": "done",
+            "status": "done" if done else "failed",
             "created_at": utc_now_iso(),
         }
         self._record(action)
-        self._event("response_action", Verdict.BLOCK, 0.98,
-                    f"Agent process tree terminated (pid {pid}, {len(tree)} children, {len(forced)} SIGKILL) — {reason}",
+        summary = (f"Agent process tree terminated (pid {pid})" if done
+                   else f"Could not confirm process tree termination (pid {pid})")
+        self._event("response_action", Verdict.BLOCK if done else Verdict.WARN, 0.98 if done else 0.0,
+                    f"{summary} — {reason}",
                     action, rule="RESP-KILL")
         return action
 
@@ -391,26 +429,53 @@ class ResponseEngine:
                         rule="RESP-SKIP")
 
     # ------------------------------------------------------------ watchdog
+    def _watchdog_member(self, action: Dict[str, Any], pid: int) -> Optional[Dict[str, Any]]:
+        info = self.api.info(pid) if self.api else None
+        if not info or info.get("zombie"):
+            return None
+        if pid == action["pid"]:
+            matches = self.start_time_fn(pid) == action["start"]
+        else:
+            expected = (action.get("member_starts") or {}).get(str(pid))
+            matches = bool(expected and info.get("start") == expected)
+        return info if matches else None
+
     def watchdog_tick(self) -> None:
         with self._lock:
             active = [a for a in self.actions.values() if a["kind"] == "suspend" and a["status"] == "active"]
         for a in active:
-            if self.start_time_fn(a["pid"]) != a["start"]:
+            current_start = self.start_time_fn(a["pid"])
+            if not current_start and self.host.pid_exists(a["pid"]) is not False:
+                continue  # a permission/telemetry failure does not prove the root exited
+            if current_start != a["start"]:
                 a["status"] = "exited"
                 self._record(a)
                 continue
-            members = [a["pid"]] + self._verified_members(a)  # never stale / reused pids
+            members = [a["pid"], *a.get("tree", [])]
             resumed = [p for p in members
-                       if (info := (self.api.info(p) if self.api else None)) and not info.get("stopped")
-                       and not info.get("zombie")]
+                       if (info := self._watchdog_member(a, p)) and info.get("stopped") is False]
             if resumed:
-                for p in members:
-                    self._signal(p, "suspend")
+                accepted, confirmed, uncertain = [], [], []
+                for p in resumed:
+                    if a["status"] != "active":
+                        break
+                    info = self._watchdog_member(a, p)
+                    if info and info.get("stopped") is False and self._signal(p, "suspend"):
+                        accepted.append(p)
+                    if (info := self._watchdog_member(a, p)) and info.get("stopped") is True:
+                        confirmed.append(p)
+                    else:
+                        uncertain.append(p)
+                if a["status"] != "active":
+                    continue
                 a["evasions"] = a.get("evasions", 0) + 1
                 self._record(a)
-                self._event("response_action", Verdict.BLOCK, 0.99,
-                            f"Containment evasion: suspended agent tree was resumed by someone else (pid {a['pid']}); re-suspended",
-                            {"action_id": a["action_id"], "resumed_pids": resumed}, rule="RESP-EVASION")
+                outcome = "suspension verified" if not uncertain else "suspension not fully verified"
+                self._event("response_action", Verdict.WARN if uncertain else Verdict.BLOCK, 0.99,
+                            f"Containment watchdog detected running members (pid {a['pid']}); {outcome}",
+                            {"action_id": a["action_id"], "pid": a["pid"], "resumed_pids": resumed,
+                             "suspend_requests_accepted": accepted, "confirmed_stopped": confirmed,
+                             "unverified_pids": uncertain}, rule="RESP-EVASION")
 
     def _loop(self) -> None:
         while not self._stop.is_set():

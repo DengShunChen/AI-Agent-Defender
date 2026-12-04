@@ -398,7 +398,7 @@ class SwarmGuard:
 
     @staticmethod
     def _is_sensitive_path(path: str, policy: PolicyConfig) -> bool:
-        low = path.lower()
+        low = path.lower().replace("\\", "/")
         base = os.path.basename(low)
         if any(s.lower() in low for s in policy.sensitive_paths):
             return True
@@ -423,7 +423,19 @@ class SwarmGuard:
             return word.replace("'", "").replace('"', "")
         out = re.sub(r"(?<![^\s;&|(])([A-Za-z0-9_./~@:-]*['\"][A-Za-z0-9_./~@:'\"-]*)(?=$|[\s;&|)])",
                      unquote_word, out)
+        # Preserve Windows drive paths (quoted or unquoted) so C:\Users\... is not mangled by r\m unescaping.
+        win_spans: List[str] = []
+        def _stash_win(m: "re.Match[str]") -> str:
+            win_spans.append(m.group(0))
+            return f"\x00WINPATH{len(win_spans) - 1}\x00"
+        out = re.sub(
+            r'("[A-Za-z]:\\[^"]*"|\'[A-Za-z]:\\[^\']*\'|(?<![\w/])[A-Za-z]:\\[^\s\'"|;&<>]+)',
+            _stash_win,
+            out,
+        )
         out = re.sub(r"\\([A-Za-z])", r"\1", out)
+        for idx, orig in enumerate(win_spans):
+            out = out.replace(f"\x00WINPATH{idx}\x00", orig)
         assigns = dict(re.findall(r"(?:^|[;&|\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|$`]+)", out))
         for _ in range(3):
             if not assigns:
@@ -1168,7 +1180,7 @@ class SwarmGuard:
 
         # ---- writes into files that execute later (git hooks, CI, Makefiles, package scripts)
         for dst, _src, how in writes:
-            if how != "write_tool" or not TRIGGER_FILE_RE.search(dst):
+            if how != "write_tool" or not TRIGGER_FILE_RE.search(dst.replace("\\", "/")):
                 continue
             body = str(args.get("content") or args.get("new_string") or "")
             nbody = self._normalize_cmd(body)
@@ -1517,7 +1529,7 @@ class SwarmGuard:
         return False
 
     _WIN_DRIVE_RE = re.compile(
-        r'(?<![\w/])([A-Za-z]:\\(?:[^\\/:*?"<>|\r\n\t \'\"]+\\)*[^\\/:*?"<>|\r\n\t \'\"]*)'
+        r'("[A-Za-z]:\\[^"]*"|\'[A-Za-z]:\\[^\']*\'|(?<![\w/])[A-Za-z]:\\[^\s\'"|;&<>]+)'
     )
 
     @classmethod

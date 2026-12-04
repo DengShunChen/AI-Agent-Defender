@@ -52,6 +52,18 @@ def test_unlabelled_legacy_profile_is_not_deployment_evidence(tmp_path):
     assert any("unknown" in note.lower() for note in result.evidence_notes)
 
 
+def test_metrics_source_fingerprints_are_reported_without_claiming_equivalence(tmp_path):
+    data = metrics()
+    data["source_fingerprints"] = {"package_version": "1.0.0", "package_python_sha256": "a" * 64,
+                                   "bundled_policy_sha256": "invalid", "unrecognized": "ignored"}
+    result, _ = report(tmp_path, data)
+    assert result.evidence_sources[0]["source_fingerprints"] == {
+        "package_version": "1.0.0", "package_python_sha256": "a" * 64,
+    }
+    assert any("incomplete or invalid" in note for note in result.evidence_notes)
+    assert any("do not verify" in note for note in result.evidence_notes)
+
+
 def test_known_benign_hard_block_prevents_evidence_pass(tmp_path):
     data = metrics()
     data.pop("adaptive")

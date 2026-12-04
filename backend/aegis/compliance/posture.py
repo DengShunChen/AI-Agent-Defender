@@ -261,13 +261,23 @@ def _log_integrity(engine: Any) -> StatusTuple:
                 "Use the AegisStore event ledger or ship events to a write-once/WORM store.")
     result = store.verify_event_log()
     if not result["ok"]:
-        kinds = sorted({p["type"] for p in result["problems"]})
-        return ("FAIL", f"event-log integrity violated: {', '.join(kinds)} ({len(result['problems'])} problem(s))",
+        kinds = ", ".join(f"{kind}={count}" for kind, count in sorted(result["problem_counts"].items()))
+        span = result["unledgered_event_timestamps"]
+        detail = f"event-log integrity violated: {kinds} ({result['problem_count']} total)"
+        if result["problem_counts"].get("unledgered"):
+            detail += (f"; unverified event timestamps: {span['earliest'] or 'unknown'} to "
+                       f"{span['latest'] or 'unknown'} ({span['invalid_or_missing']} invalid/missing)"
+                       f"; first ledger entry recorded at {result['ledger_first_entry_at'] or 'unknown'}")
+        return ("FAIL", detail,
                 "Investigate as defense tampering: compare with the latest archive and exported ledger head.")
     if not result.get("key_persistent"):
         return ("WARN", f"HMAC hash chain verified over {result['entries']} entries, but the ledger key is not "
                 "persistent (in-memory DB or unreadable key file)",
                 "Run with a file-backed database and a readable <db>.ledger.key (0600).")
+    if result["legacy_purges"]:
+        return ("WARN", f"Ledger verified with {result['legacy_purges']} legacy purge entries that "
+                "record a cutoff without individual event receipts",
+                "Reconcile historical removals against the archived events and recorded archive digests.")
     return ("PASS", f"HMAC-SHA256 hash chain over {result['entries']} ledger entries verified against "
             f"{result['events_stored']} stored events (key in 0600 file)", "")
 

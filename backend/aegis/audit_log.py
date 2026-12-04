@@ -35,17 +35,20 @@ class EventLogGuard:
         if result["ok"]:
             self._alerted = None
             return result
-        signature = tuple((p.get("type"), p.get("event_id"), p.get("seq")) for p in result["problems"])
+        counts = result["problem_counts"]
+        signature = (tuple(sorted(counts.items())),
+                     tuple((p.get("type"), p.get("event_id"), p.get("seq")) for p in result["problems"]))
         if signature != self._alerted:
             self._alerted = signature
-            kinds = sorted({p["type"] for p in result["problems"]})
-            alert = {"problems": result["problems"], "kinds": kinds, "head": result["head"]}
+            kinds = sorted(counts)
+            alert = {"problems": result["problems"], "kinds": kinds, "head": result["head"],
+                     "problem_count": result["problem_count"], "problem_counts": counts}
             self.engine._emit_event(SecurityEventRecord(
                 event_id=new_id("evt"), session_id="system:event-log", agent_id="event-log-guard",
                 event_type="event_log_tamper", verdict=Verdict.BLOCK, risk_score=1.0,
                 primary_category="defense_tampering",
                 summary=f"[EventLogGuard] security-event log integrity violated: {', '.join(kinds)} "
-                        f"({len(result['problems'])} problem(s))",
+                        f"({result['problem_count']} problem(s))",
                 payload=alert, findings=[]))
             if self.on_alert:
                 self.on_alert(alert)

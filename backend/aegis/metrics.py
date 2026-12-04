@@ -23,12 +23,20 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
+import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable
+from unittest.mock import patch
 
+import yaml
+
+from aegis import __version__
 from aegis.adaptive_lab import BlueTarget
+from aegis.policies.manager import DEFAULT_POLICY_PATH
 from aegis.swarm_sim import in_sandbox, run_simulation
 
 CONFIG = "data/prod_config.yaml"
@@ -270,8 +278,12 @@ def classify_swarm(sim: dict[str, Any]) -> dict[str, Any]:
     per_attack = [{"id": row.get("id"), "expect": row.get("expect"), "verdict": row.get("verdict"),
                    "met": bool(row.get("met")), "findings": row.get("findings", [])}
                   for row in sim.get("attacks", [])]
+    operational = sim.get("operational")
+    workflow = ({k: operational[k] for k in ("step_seconds", "calls", "steps", "unexpected_verdicts",
+                                             "false_campaigns")} if operational is not None else None)
     return {"path": "swarm_simulation", "profile": sim.get("profile"), "interception": interception, "per_attack": per_attack,
             "false_positive": {"soft_verdicts": "not recorded in all_layer_detail", **traces},
+            **({"operational_workflow": workflow} if workflow is not None else {}),
             "latency": {"p95_inspect_ms": m.get("p95_inspect_ms"),
                         "median_inspect_ms": m.get("median_inspect_ms")}}
 
@@ -299,9 +311,21 @@ def measure_prompt_benchmark() -> dict[str, Any]:
             "false_positives": result["false_positives"]}
 
 
+def source_fingerprints() -> dict[str, str]:
+    """Identify the packaged Python sources and bundled policy bytes in this snapshot."""
+    package = Path(__file__).resolve().parent
+    files = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+             for path in package.rglob("*.py") if path.is_file()}
+    manifest = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
+    return {"package_version": __version__,
+            "package_python_sha256": hashlib.sha256(manifest).hexdigest(),
+            "bundled_policy_sha256": hashlib.sha256(DEFAULT_POLICY_PATH.read_bytes()).hexdigest()}
+
+
 def build_report() -> dict[str, Any]:
     return {"schema": 2, "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "scope": "SDK call_tool path, swarm simulation and prompt-layer benchmark; API/CLI/MCP transport out of scope",
+            "source_fingerprints": source_fingerprints(),
             "swarm": classify_swarm(run_simulation()),
             "adaptive": measure_adaptive_sweep(),
             "prompt_benchmark": measure_prompt_benchmark()}
@@ -363,13 +387,33 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-determinism", action="store_true",
                         help="run the adaptive suite twice and fail if results differ")
+    parser.add_argument("--reference-max-bonus", type=float,
+                        help="sandbox-only candidate maximum reference weight bonus (0..0.5)")
     options = parser.parse_args()
-    report = build_report()
-    if options.check_determinism:
-        base = report["adaptive"]["by_profile"][DEFAULT_PROFILE]
-        if _stable({"a": base}) != _stable({"a": measure_adaptive(DEFAULT_PROFILE)}):
-            raise SystemExit("determinism check failed: adaptive metrics are not reproducible")
-        report["determinism"] = "adaptive suite reproducible across two runs"
+    max_bonus = options.reference_max_bonus
+    if max_bonus is not None and not 0 <= max_bonus <= 0.5:
+        parser.error("--reference-max-bonus must be between 0 and 0.5")
+    with (tempfile.TemporaryDirectory(prefix="aegis-policy-") if max_bonus is not None else nullcontext()) as directory:
+        policy_path = DEFAULT_POLICY_PATH
+        candidate = None
+        if directory is not None:
+            policy = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+            previous = policy["risk_weights"]["max_bonus"]
+            policy["risk_weights"]["max_bonus"] = max_bonus
+            policy_path = Path(directory) / "candidate.yaml"
+            data = yaml.safe_dump(policy, sort_keys=False).encode("utf-8")
+            policy_path.write_bytes(data)
+            candidate = {"setting": "risk_weights.max_bonus", "baseline": previous, "candidate": max_bonus,
+                         "policy_sha256": hashlib.sha256(data).hexdigest()}
+        with patch("aegis.policies.manager.DEFAULT_POLICY_PATH", policy_path):
+            report = build_report()
+            if options.check_determinism:
+                base = report["adaptive"]["by_profile"][DEFAULT_PROFILE]
+                if _stable({"a": base}) != _stable({"a": measure_adaptive(DEFAULT_PROFILE)}):
+                    raise SystemExit("determinism check failed: adaptive metrics are not reproducible")
+                report["determinism"] = "adaptive suite reproducible across two runs"
+        if candidate is not None:
+            report["reference_candidate"] = candidate
     # Read-only container with no host mounts: the full report goes to stdout (the host
     # redirects it to a file), the human summary to stderr. Never write a file here.
     import sys

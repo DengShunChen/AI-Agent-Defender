@@ -21,7 +21,11 @@ CATALOG_FILES: Dict[str, str] = {
     "owasp_asi_2026": "owasp_asi_2026.yaml",
     "mitre_atlas": "mitre_atlas.yaml",
     "tw_cyber_governance": "tw_cyber_governance.yaml",
+    "tw_cyber_security_act": "tw_cyber_security_act.yaml",
     "nist_csf_2": "nist_csf_2.yaml",
+    "nist_ai_rmf_1_0": "nist_ai_rmf_1_0.yaml",
+    "iso_iec_42001_2023": "iso_iec_42001_2023.yaml",
+    "eu_ai_act": "eu_ai_act.yaml",
 }
 REQUIRED_FIELDS = ("standard", "name", "version", "kind", "source_url", "retrieved", "controls")
 

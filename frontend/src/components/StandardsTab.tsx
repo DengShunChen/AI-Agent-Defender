@@ -78,8 +78,8 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
             <BookOpenCheck className="w-4 h-4 text-cyan-400" />
             {lang === 'zh'
-              ? '資安標準與治理稽核對照 (OWASP LLM 2025 · Agentic 2026 · MITRE ATLAS · 資安分級辦法 · NIST CSF 2.0)'
-              : 'AI & Cyber Governance Standards (OWASP LLM 2025 · Agentic 2026 · MITRE ATLAS · TW Cyber · NIST CSF 2.0)'}
+              ? '資安標準與治理稽核對照 (OWASP LLM 2025 · Agentic 2026 · MITRE ATLAS · 臺灣資安法／分級辦法 · NIST CSF 2.0 · NIST AI RMF · ISO 42001 · EU AI Act)'
+              : 'AI & Cyber Governance Standards (OWASP LLM 2025 · Agentic 2026 · MITRE ATLAS · TW Cyber Act/Rules · NIST CSF 2.0 · NIST AI RMF · ISO 42001 · EU AI Act)'}
           </h2>
           <p className="text-xs text-slate-400 mt-1">
             {lang === 'zh'

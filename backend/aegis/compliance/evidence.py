@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -34,6 +35,7 @@ class EvidenceSource(BaseModel):
     kind: str  # metrics | victim
     generated: Optional[str] = None
     tested_profiles: List[str] = Field(default_factory=list)
+    source_fingerprints: Dict[str, str] = Field(default_factory=dict)
 
 
 class EvidenceRow(BaseModel):
@@ -225,8 +227,21 @@ def parse_metrics(path: Path, *, _raw: Optional[bytes] = None) -> Evidence:
         rows.append(EvidenceRow(scenario=f"prompt:{case['id']}", suite="prompt", kind=kind, outcome=outcome,
                                 profile=bench.get("profile")))
 
+    fingerprints = report.get("source_fingerprints")
+    recorded = {}
+    if isinstance(fingerprints, dict):
+        for field in ("package_python_sha256", "bundled_policy_sha256"):
+            value = fingerprints.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+                recorded[field] = value
+        version = fingerprints.get("package_version")
+        if isinstance(version, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,64}", version):
+            recorded["package_version"] = version
+        if len(recorded) != 3:
+            notes.append("Metrics source fingerprints are incomplete or invalid.")
     source = EvidenceSource(path=str(path), sha256=hashlib.sha256(raw).hexdigest(), kind="metrics",
-                            generated=report.get("generated"), tested_profiles=sorted({r.profile for r in rows if r.profile}))
+                            generated=report.get("generated"), tested_profiles=sorted({r.profile for r in rows if r.profile}),
+                            source_fingerprints=recorded)
     return Evidence(sources=[source], rows=_aggregate(rows), fp_hard_blocks=fps, notes=notes)
 
 

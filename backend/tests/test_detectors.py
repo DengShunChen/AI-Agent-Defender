@@ -5,15 +5,17 @@ from __future__ import annotations
 import base64
 
 import pytest
+from pydantic import ValidationError
 
 from aegis.detectors.deobfuscator import deobfuscate
-from aegis.detectors.dlp_guard import DLPGuard, spotlight_untrusted_content
+from aegis.detectors.dlp_guard import spotlight_untrusted_content
 from aegis.engine import AegisEngine
 from aegis.models import (
     MCPScanRequest,
     MCPToolDefinition,
     OutputInspectionRequest,
     PromptInspectionRequest,
+    SessionState,
     ToolCallRequest,
     Verdict,
 )
@@ -244,6 +246,38 @@ def test_runaway_agent_loop_blocked():
     # max_identical_tool_repeats is 4 in balanced profile, so 5th call blocks
     assert verdicts[:4] == [Verdict.ALLOW] * 4
     assert verdicts[4] == Verdict.BLOCK
+
+
+@pytest.mark.parametrize("setting", ["max_tool_calls_per_minute", "max_identical_tool_repeats"])
+def test_policy_rejects_budgets_outside_retained_window(setting):
+    manager = make_engine().policy_manager
+    def update(value):
+        return {"profiles": {"balanced": {setting: value}}}
+
+    manager.update_policy(update(100))
+    for invalid in (-1, 101):
+        with pytest.raises(ValidationError, match=setting):
+            manager.update_policy(update(invalid))
+        assert getattr(manager.profile, setting) == 100
+    manager.update_policy(update(0))
+    assert getattr(manager.profile, setting) == 0
+
+
+@pytest.mark.parametrize("vary_field", ["path", "content"])
+def test_repeat_budget_normalizes_windows_path_but_preserves_file_content(vary_field):
+    eng = make_engine()
+    session = SessionState(session_id="repeat-path")
+    for index in range(5):
+        args = {"path": r"C:\Workspace\notes.txt", "content": r"example\entry"}
+        if index % 2:
+            args[vary_field] = args[vary_field].replace("\\", "/")
+        _, findings, _, _ = eng.taint_engine.evaluate_tool_flow(
+            session, "write_file", "file_write", {"risk_tier": "write"},
+            args, False, eng.policy_manager.config,
+        )
+        assert ("BEH-002" in {finding.rule_id for finding in findings}) == (
+            vary_field == "path" and index == 4
+        )
 
 
 # ------------------------------------------------------------------

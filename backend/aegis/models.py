@@ -9,6 +9,8 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
+MAX_RETAINED_TOOL_CALLS = 100
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -306,8 +308,8 @@ class ProfileConfig(BaseModel):
     prompt_warn_threshold: float = 0.40
     indirect_block_threshold: float = 0.55
     cumulative_risk_threshold: float = 2.2
-    max_tool_calls_per_minute: int = 30
-    max_identical_tool_repeats: int = 4
+    max_tool_calls_per_minute: int = Field(default=30, ge=0, le=MAX_RETAINED_TOOL_CALLS)
+    max_identical_tool_repeats: int = Field(default=4, ge=0, le=MAX_RETAINED_TOOL_CALLS)
     enable_deobfuscation: bool = True
     enable_semantic_detector: bool = True
     enable_taint_tracking: bool = True

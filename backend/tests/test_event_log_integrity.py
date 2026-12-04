@@ -13,7 +13,8 @@ import pytest
 from aegis.audit_log import EventLogGuard
 from aegis.compliance.posture import run_posture
 from aegis.engine import AegisEngine
-from aegis.models import SecurityEventRecord, Verdict
+from aegis.models import ApprovalItem, SecurityEventRecord, Verdict
+from aegis.storage import ledger
 from aegis.storage.database import AegisStore
 
 
@@ -94,6 +95,35 @@ def test_clear_is_archived_and_ledgered_not_tampering(store, tmp_path):
     assert archived[0]["payload_json"]
     verdict = store.verify_event_log()
     assert verdict["ok"] and verdict["purges"] == 1 and verdict["events_stored"] == 0
+    assert verdict["legacy_purges"] == 0 and result["event_seqs"] == [1, 2, 3, 4, 5]
+    with closing(_raw(store)) as raw:
+        receipt = json.loads(raw.execute("SELECT detail_json FROM event_ledger WHERE kind='purge'").fetchone()[0])
+    assert receipt["event_seqs"] == result["event_seqs"]
+
+
+def test_archive_byte_integrity_is_checked_in_operator_selected_directory(store, tmp_path):
+    from click.testing import CliRunner
+    from aegis.cli import main
+
+    cleared = store.clear_events()
+    source = Path(cleared["archive"])
+    restored_dir = tmp_path / "restored"
+    restored_dir.mkdir()
+    restored = restored_dir / source.name
+    restored.write_bytes(source.read_bytes())
+    args = ["verify-event-archives", "--db", store._db_path, "--archive-dir", str(restored_dir)]
+    runner = CliRunner()
+    good = runner.invoke(main, args)
+    assert good.exit_code == 0
+    assert json.loads(good.output)["archive_verification"]["files_checked"] == 1
+    restored.write_bytes(b"Unexpected archive content")
+    bad = runner.invoke(main, args)
+    assert bad.exit_code == 2
+    assert json.loads(bad.output)["problem_counts"] == {"archive_digest_mismatch": 1}
+    restored.unlink()
+    missing = runner.invoke(main, args)
+    assert missing.exit_code == 2
+    assert json.loads(missing.output)["problem_counts"] == {"archive_missing_or_not_regular": 1}
 
 
 def test_retention_purges_only_old_events(store, tmp_path):
@@ -103,6 +133,31 @@ def test_retention_purges_only_old_events(store, tmp_path):
     assert result["removed"] == 5 and Path(result["archive"]).parent == tmp_path / "arch"
     store.save_event(_ev(9))
     assert store.verify_event_log()["ok"]
+
+
+def test_purge_preserves_evidence_when_integrity_check_fails(store, tmp_path, monkeypatch):
+    before = store.event_log_head()
+    store.get_or_create_session("retained-session")
+    approval = ApprovalItem(event_id="e0", session_id="retained-session", agent_id="a",
+                            tool_name="read_file", arguments={}, risk_score=0.5, reason="Fixture")
+    store.save_approval(approval)
+    verify = ledger.verify
+
+    def report_gap(conn, key, max_problems=50):
+        result = verify(conn, key, max_problems)
+        return {**result, "ok": False, "problem_counts": {"unledgered": 1}}
+
+    monkeypatch.setattr(ledger, "verify", report_gap)
+    archive = tmp_path / "blocked-archive"
+    for result in (store.purge_events_older_than(0, archive_dir=archive),
+                   store.clear_events(archive_dir=archive)):
+        assert result["blocked"] is True and result["removed"] == 0
+        assert result["problem_counts"] == {"unledgered": 1}
+    assert store.event_log_head() == before
+    assert len(store.list_events()) == 5
+    assert any(session.session_id == "retained-session" for session in store.list_sessions())
+    assert store.get_approval(approval.approval_id) is not None
+    assert not archive.exists()
 
 
 def test_legacy_events_are_sealed_on_upgrade(tmp_path):
@@ -175,6 +230,17 @@ def test_wiping_the_ledger_does_not_reseal_edited_events(store):
     try:
         result = reopened.verify_event_log()
         assert not result["ok"] and {p["type"] for p in result["problems"]} == {"unledgered"}
+        with closing(_raw(reopened)) as raw:
+            sampled = ledger.verify(raw, reopened._ledger_key, max_problems=1)
+            no_samples = ledger.verify(raw, reopened._ledger_key, max_problems=0)
+        assert not sampled["ok"] and len(sampled["problems"]) == 1
+        assert not no_samples["ok"] and no_samples["problems"] == []
+        assert no_samples["problem_counts"] == sampled["problem_counts"] == {"unledgered": 5}
+        assert no_samples["problem_count"] == sampled["problem_count"] == 5
+        assert no_samples["unledgered_event_timestamps"] == sampled["unledgered_event_timestamps"]
+        span = no_samples["unledgered_event_timestamps"]
+        assert span["earliest"] <= span["latest"] and span["invalid_or_missing"] == 0
+        assert no_samples["ledger_first_entry_at"] is None
     finally:
         reopened.close()
 

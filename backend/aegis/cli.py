@@ -338,8 +338,11 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
 
 @main.command("compliance")
 @click.option("--standard", "standards", multiple=True,
-              type=click.Choice(["owasp_llm_2025", "owasp_asi_2026", "mitre_atlas",
-                                 "tw_cyber_governance", "nist_csf_2"]),
+              type=click.Choice([
+                  "owasp_llm_2025", "owasp_asi_2026", "mitre_atlas",
+                  "tw_cyber_governance", "tw_cyber_security_act",
+                  "nist_csf_2", "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+              ]),
               help="Standard(s) to report on (default: all).")
 @click.option("--evidence", "evidence_paths", multiple=True, type=click.Path(exists=True, path_type=Path),
               help="Sandbox evidence file(s): run_redteam.sh metrics JSON and/or victim report.json.")
@@ -845,6 +848,33 @@ def netguard_cmd(backend: str, socket_path: str | None, client_uid: int | None) 
         _signal.signal(_sig, lambda *_: srv.stop())
     console.print(f"[bold cyan]netguard ({backend}) listening on {srv.socket_path}[/bold cyan]  SIGTERM/Ctrl+C stops it and removes all blocks")
     srv.serve_forever()
+
+
+@main.command("verify-event-archives")
+@click.option("--db", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--archive-dir", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
+def verify_event_archives(db: Path, archive_dir: Path) -> None:
+    """Verify event history and archive digests without writing to the database."""
+    import sqlite3
+    from contextlib import closing
+
+    from aegis.storage import ledger
+
+    try:
+        db = db.resolve()
+        key_path = ledger.key_path(str(db))
+        key = bytes.fromhex(key_path.read_text(encoding="ascii").strip())
+        if len(key) != 32:
+            raise ValueError("Invalid ledger key length")
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            report = ledger.verify(conn, key, archive_directory=archive_dir.resolve())
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise click.ClickException(f"Archive verification could not be completed: {exc}") from exc
+    click.echo(json.dumps(report, ensure_ascii=False, indent=2))
+    if not report["ok"]:
+        raise click.exceptions.Exit(2)
 
 
 @main.group("agents")

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Set
 from aegis.models import (
     ApprovalItem,
     DetectionFinding,
+    MAX_RETAINED_TOOL_CALLS,
     SecurityEventRecord,
     SessionState,
     Verdict,
@@ -288,8 +289,9 @@ class AegisStore:
         with self._lock, self._write_txn():
             upto = _ledger.ledger_head(self._conn)["seq"]
             result = self._purge_locked(upto, archive_dir, reason)
-            self._conn.execute("DELETE FROM sessions")
-            self._conn.execute("DELETE FROM approvals")
+            if not result.get("blocked"):
+                self._conn.execute("DELETE FROM sessions")
+                self._conn.execute("DELETE FROM approvals")
         return result
 
     def purge_events_older_than(self, days: int, archive_dir: Optional[str | Path] = None) -> Dict[str, Any]:
@@ -307,11 +309,21 @@ class AegisStore:
         return result
 
     def _purge_locked(self, upto: int, archive_dir: Optional[str | Path], reason: str) -> Dict[str, Any]:
+        # Compare and delete in the same write transaction. A retention entry must
+        # never be recorded over an unresolved gap in the source event history.
+        integrity = _ledger.verify(self._conn, self._ledger_key, max_problems=0)
+        if not integrity["ok"]:
+            return {"removed": 0, "upto_seq": upto, "archive": None, "blocked": True,
+                    "reason": "event log integrity check failed",
+                    "problem_counts": integrity["problem_counts"]}
         cols = ", ".join(_ledger.EVENT_COLUMNS)
-        doomed = self._conn.execute(
-            f"SELECT {cols} FROM security_events WHERE event_id IN ("
-            "  SELECT event_id FROM event_ledger WHERE kind = 'event'"
-            "  GROUP BY event_id HAVING MAX(seq) <= ?)", (upto,)).fetchall()
+        rows = self._conn.execute(
+            f"SELECT {cols}, event_seq FROM security_events JOIN ("
+            "  SELECT event_id AS ledger_event_id, MAX(seq) AS event_seq FROM event_ledger"
+            "  WHERE kind = 'event' GROUP BY event_id HAVING MAX(seq) <= ?)"
+            " ON security_events.event_id = ledger_event_id", (upto,)).fetchall()
+        doomed = [row[:-1] for row in rows]
+        event_seqs = sorted(row[-1] for row in rows)
         archive_path, archive_sha = None, None
         if doomed and archive_dir is None and self._db_path != ":memory:":
             archive_dir = self._db_path + ".archive"
@@ -322,7 +334,7 @@ class AegisStore:
             chunk = ids[i:i + 500]
             self._conn.execute(f"DELETE FROM security_events WHERE event_id IN ({','.join('?' * len(chunk))})",
                                chunk)
-        detail = {"upto_seq": upto, "removed": len(ids), "reason": reason,
+        detail = {"upto_seq": upto, "removed": len(ids), "event_seqs": event_seqs, "reason": reason,
                   "archive": archive_path, "archive_sha256": archive_sha}
         _ledger.append(self._conn, self._ledger_key, "purge", None,
                        _ledger.content_hash([upto, len(ids), archive_sha]), utc_now_iso(), detail)
@@ -486,7 +498,7 @@ class AegisStore:
         extra = [x for x in stored.recent_tool_signatures
                  if (round(float(x.get("ts", 0)), 6), x.get("sig")) not in sigs]
         session.recent_tool_signatures = sorted(session.recent_tool_signatures + extra,
-                                                key=lambda x: float(x.get("ts", 0)))[-100:]
+                                                key=lambda x: float(x.get("ts", 0)))[-MAX_RETAINED_TOOL_CALLS:]
         from aegis.risk_history import merge_risk_history
         merge_risk_history(session, stored)
         session.turn_count = max(session.turn_count, stored.turn_count)

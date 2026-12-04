@@ -3,6 +3,7 @@
 import threading
 import time
 import multiprocessing
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
@@ -50,7 +51,7 @@ def _process_inspection(db, workspace, barrier, queue):
         engine.store.get_or_create_session = delayed
         barrier.wait(timeout=10)
         result = engine.inspect_tool_call(ToolCallRequest(session_id="processes", tool_name="read_file",
-                                                          arguments={"file_path": workspace + "/README.md"}))
+                                                          arguments={"file_path": os.path.join(workspace, "README.md")}))
         queue.put(result.verdict.value)
     except Exception as exc:
         queue.put("ERROR: " + repr(exc))

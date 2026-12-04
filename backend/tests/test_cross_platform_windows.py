@@ -33,7 +33,9 @@ def test_self_protection_catches_windows_backslash_paths(monkeypatch):
 
 
 def test_swarm_win_drive_normalization_preserves_windows_config_paths():
-    cmd = r"C:\ProgramData\OpenSSH\ssh.exe -F C:\Users\runneradmin\AppData\Local\Temp\outer.conf u@host true"
+    cmd = r'C:\ProgramData\OpenSSH\ssh.exe -F "C:\Users\runneradmin\config dir\dangerous options" u@host true'
+    assert SwarmGuard._normalize_cmd(cmd) == cmd
     norm = SwarmGuard._norm_win_drives(cmd)
-    assert "C:/Users/runneradmin/AppData/Local/Temp/outer.conf" in norm
+    assert '"C:/Users/runneradmin/config dir/dangerous options"' in norm
     assert "C:/ProgramData/OpenSSH/ssh.exe" in norm
+

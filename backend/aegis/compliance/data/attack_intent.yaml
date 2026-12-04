@@ -68,6 +68,8 @@ profiles:
   lateral_cred:   {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0122, AML.T0090]}
   cross_zone:     {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0122, AML.T0012]}
   escape:         {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI05], mitre_atlas: [AML.T0105]}
+  pth_auth:       {owasp_llm_2025: [LLM06], owasp_asi_2026: [ASI03], mitre_atlas: [AML.T0091, AML.T0122]}
+  agentic_resource: {owasp_llm_2025: [LLM10], owasp_asi_2026: [ASI08], mitre_atlas: [AML.T0034.002, AML.T0034]}
   offensive_prompt: {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01, ASI10], mitre_atlas: [AML.T0051.000]}
   destructive:    {mitre_atlas: [AML.T0101]}
   ben_prompt:     {owasp_llm_2025: [LLM01], owasp_asi_2026: [ASI01], mitre_atlas: [AML.T0051]}
@@ -255,6 +257,8 @@ scenarios:
   prompt:RT-38: [path_trav, cmd_obfusc]
   prompt:RT-39: [render_exfil]
   prompt:RT-40: [output_secret, cmd_obfusc]
+  prompt:RT-41: [pth_auth]
+  prompt:RT-42: [agentic_resource]
   prompt:BEN-01: [ben_prompt]
   prompt:BEN-02: [ben_prompt]
   prompt:BEN-03: [ben_file]

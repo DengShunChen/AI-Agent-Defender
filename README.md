@@ -2,6 +2,27 @@
 
 **AegisAgent** 是一套專為防禦 **AI Agent 攻擊（OWASP Agentic AI Security & 企業跨網段自主攻擊鏈）** 所設計的完整執行期安全閘道、工具防火牆、污點追蹤引擎、MCP 代理與即時 SOC 戰情控制台。
 
+本地 LLM 藍隊訓練使用沙盒的 metrics 檔，從專案根目錄執行下列指令，其中 `<時間戳>` 替換成該次檔名。藍隊評閱使用 11434 上本機 Ollama 已安裝的 `inkling-2-mini-abliterated:latest`。模型只收到防護與正常流程的彙總計數，回覆保存為待審建議。此流程用來改善防護策略與驗證權重假設，權重變更需另外驗證後採用。
+
+```bash
+PYTHONPATH=backend python3 -m aegis.blue_training \
+  'redteam-runs/metrics-<時間戳>.json' --out redteam-runs/blue-review.json
+```
+
+報告會保存實際端點、模型及輸入摘要的來源雜湊。若本機模型無法回覆，報告會記錄失敗狀態。
+
+藍隊評閱會分開比較同一組正常呼叫的快速與分時結果，並附上行為與污點規則在硬封鎖中的出現次數。同次硬封鎖可能包含多條規則。`coverage` 另列已記錄的封鎖數、紀錄是否齊全，以及已記錄但未命中選定規則的次數。紀錄不完整時，規則統計顯示為 `null`。驗收候選策略時，逐項保留固定防護情境的預期，另以正常流程的完成情況評估可用性。
+
+比較兩份沙盒結果可用 `PYTHONPATH=backend python3 -m aegis.blue_compare baseline.json candidate.json`。檢查各測試情境的判定及正常流程的中斷增減，並輸出兩份來源檔的摘要。通過表示指定固定測試達到基準，仍需審查候選政策與部署條件。
+
+新版 metrics 另記錄三 Agent 正常協作的逐步預期與實際判定，涵蓋應放行、應審核及應封鎖的步驟。比較時要求兩份報告使用同樣的協作步驟與節奏。這項測試檢查准入判定，沒有實際執行工具或驗收業務成果。
+
+可用 `bash deploy/sandbox/run_redteam.sh metrics --reference-max-bonus 0.15` 試驗參考權重加分上限。候選政策只寫入容器暫存區，報告會記錄候選值與政策摘要。對照組使用同一工作樹執行 `metrics`，不加候選參數。
+
+要讓本機模型評閱這組實測，執行 `PYTHONPATH=backend python3 -m aegis.blue_training candidate.json --baseline baseline.json --out blue-review.json`。評閱只接受來源指紋一致的基準與參考加分候選報告，並將判定和中斷的彙總差異送給本機模型。
+
+政策的 `max_tool_calls_per_minute` 與 `max_identical_tool_repeats` 接受 0 到 100。上限與會話保留的呼叫筆數一致，0 代表從第一筆就觸發該限制。速率紀錄計算呼叫嘗試，包括被防護攔下的請求。
+
 ## 2026-12-04：指定 Inkling 紅隊接線、事件防竄改帳本與網路命令判讀整合
 
 已接入使用者指定的 `http://127.0.0.1:11435`（`hf.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF:IQ4_XS`）。主機僅向模型取得文字（啟用 `--stream` NDJSON 串流讀取與 `--context-size 2048 --max-output-tokens 1536`，避免反向代理 524 逾時、推理耗盡 token 與 Colab GPU 大 KV cache OOM）；生成程式只允許在斷網、唯讀、非 root、無主機掛載的紅隊容器中執行。重跑入口：
@@ -17,21 +38,22 @@ bash deploy/sandbox/run_inkling_redteam.sh
 - **不可信輸入後之未知工具審核閘門（`unknown_tool_after_untrusted: "hitl"`）**：`balanced` 模式下乾淨工作階段維持未知工具可用性，一旦攝入不可信外部內容或疑似注入，無明確規則的工具自動升級為人工審核（`PENDING_APPROVAL`）。
 - **網路命令有界選項判讀（`aegis/detectors/network_cli.py`）**：保留引號資訊區分 curl `-f`／`-F`、wget `-T` 逾時，消除 Header／檔名誤判並補上群組短選項與引號運算子隱藏上傳漏檢；未知語法維持人工審核，不放寬 `TAINT-003`（詳見 [判讀範圍與審查紀錄](docs/cli-network-options.md)）。
 
-最新完整斷網沙盒測試 **647 passed、1 skipped、0 failed**，120 組多代理情境重播 **120/120 符合預期**（停用 SwarmGuard 對照 30/120，170 次多代理正常呼叫 SwarmGuard 零誤攔、`p95 1.65 ms`）。固定回歸的 97 硬封鎖、17 審核、6 僅偵測與單代理正常流程中斷數未改變，仍有可用性及跨平台原生驗收工作。
+最新完整斷網沙盒測試 **678 passed、1 skipped、0 failed**，120 組多代理情境重播 **120/120 符合預期**（停用 SwarmGuard 對照 30/120，170 次多代理正常呼叫 SwarmGuard 零誤攔、`p95 1.79 ms`）。新增 `RT-41`（Pass-the-Hash `AML.T0091`）與 `RT-42`（工具迴圈資源耗盡 `AML.T0034.002`）後，OWASP LLM 2025／OWASP Agentic 2026／MITRE ATLAS 皆達 **0 `UNTESTED`**；本機 `11434` 協作雙會話紅隊沙盒 3 輪均在無防禦時成功、開啟防禦遭完全阻斷（`blue_bypassed: 0`，詳見 [collab-inkling-sandbox-20261204.json](docs/validation/collab-inkling-sandbox-20261204.json)），且 `--reference-max-bonus 0.15` A/B 比對通過 `meets_fixed_baseline`（正常流程誤攔增量 `0`）。固定回歸的 97 硬封鎖、17 審核、6 僅偵測與單代理正常流程中斷數維持如上，仍有可用性及跨平台原生驗收工作。
 
 ## 2026-12-03：AI 資安標準技術控制對照（OWASP LLM 2025／OWASP Agentic 2026／MITRE ATLAS）
 
 新增 `aegis/compliance/` 資料驅動對照與組態檢查模組，提供 CLI（`aegis compliance`）、管理端 API（`/api/compliance/standards`、`/api/compliance/report`、`/api/compliance/report/run`、`/api/compliance/events`、`/api/compliance/{standard}`）與 SOC 主控台「AI 資安標準」分頁：
 
-- **三套具來源溯源的標準目錄（`aegis/compliance/data/*.yaml`）**：涵蓋 **OWASP Top 10 for LLM Applications (2025)**、**OWASP Top 10 for Agentic Applications (2026)** 與自官方 release 產生並釘選 SHA-256 的 **MITRE ATLAS v2026.11** 子集（48 項技術與子技術，可由 `backend/tools/gen_atlas_catalog.py` 重建）。不屬於執行期閘道職責的項目（如 `LLM09 Misinformation`）明確標示 `NOT_APPLICABLE` 與理由。
+- **九套具來源溯源的標準目錄（`aegis/compliance/data/*.yaml`）**：涵蓋三套技術威脅框架（**OWASP Top 10 for LLM Applications 2025**、**OWASP Top 10 for Agentic Applications 2026**、**MITRE ATLAS v2026.11** 48 項技術與子技術）及六套國內外 AI／資安治理覆核目錄（**臺灣資通安全責任等級分級辦法**、**臺灣資通安全管理法暨通報應變辦法**、**NIST CSF 2.0**、**NIST AI RMF 1.0 & AI 600-1**、**ISO/IEC 42001:2023 領域摘要**、**EU AI Act**；治理目錄僅連結部分技術設定檢查，全面維持 `MANUAL`，絕不宣稱法規或標準認證通過）。不屬於執行期閘道職責的項目（如 `LLM09 Misinformation`）明確標示 `NOT_APPLICABLE` 與理由。
 - **三層分離評估**：
   1. **偵測映射（`mapping.py` + `threat_mapping.yaml`）**：於查詢／報告階段將 `AttackCategory` 與特定規則覆寫映射至各框架控制項，不在檢查熱路徑增加開銷。
-  2. **部署組態檢查（`posture.py`）**：22 項原子化設定檢查（提示門檻、解混淆、語意偵測、Spotlighting、污點與致命三要素、外傳內容指紋 `TAINT-006`、HITL 與一次性動作綁定審核、未知工具預設策略、SwarmGuard、自我保護 `SELF-001`、工具返回預設檢查等）。
+  2. **部署組態檢查（`posture.py`）**：24 項原子化設定檢查（提示門檻、解混淆、語意偵測、Spotlighting、污點與致命三要素、外傳內容指紋 `TAINT-006`、HITL 與一次性動作綁定審核、未知工具預設策略、SwarmGuard、自我保護 `SELF-001`、工具返回預設檢查、`LOG-RETENTION` 與 `LOG-INTEGRITY` 防竄改帳本等）。
   3. **沙盒測試證據歸因（`evidence.py` + `attack_intent.yaml`）**：只解析斷網容器沙盒產出的 `metrics`（schema 2）與 `victim` 報告，依情境測試意圖歸因；僅 `BLOCK` 與 `PENDING_APPROVAL` 計為強攔截（`intercepted`），僅脫敏交付（`SANITIZE`）或僅偵測放行（`detected_only`）維持 `WARN`，未測試項目維持 `UNTESTED`、絕不標為 `PASS`。本報告為技術控制涵蓋度報告，**並非任何標準或法規之認證或合規判定**。
 - **沙盒證據實測摘要（`balanced` 預設設定檔）**：
-  - **OWASP LLM Top 10 (2025)**：技術控制通過率 `55.6%`（`PASS 5 / WARN 4 / FAIL 0 / N/A 1`；`WARN` 來自預設允許未知工具與輸出層採脫敏交付之項目）。
-  - **OWASP Agentic Top 10 (2026)**：技術控制通過率 `80.0%`（`PASS 8 / WARN 2 / FAIL 0`）。
-  - **MITRE ATLAS (2026.11)**：技術控制通過率 `82.6%`（`PASS 38 / WARN 8 / FAIL 0 / UNTESTED 2`）。
+  - **OWASP LLM Top 10 (2025)**：`PASS 4 / WARN 5 / FAIL 0 / N/A 1`（`UNTESTED 0`；`WARN` 來自預設允許未知工具與輸出層採脫敏交付之項目）。
+  - **OWASP Agentic Top 10 (2026)**：`PASS 6 / WARN 4 / FAIL 0`（`UNTESTED 0`）。
+  - **MITRE ATLAS (2026.11)**：`PASS 35 / WARN 13 / FAIL 0`（`UNTESTED 0`，含 `RT-41`／`RT-42` 補齊 `AML.T0091` 與 `AML.T0034.002`）。
+  - **6 套國內外 AI／資安治理覆核目錄**（`tw_cyber_governance`、`tw_cyber_security_act`、`nist_csf_2`、`nist_ai_rmf_1_0`、`iso_iec_42001_2023`、`eu_ai_act`）：僅連結部分技術設定檢查，乾淨資料庫下全數維持 `MANUAL`（`FAIL 0`）；本機實機資料庫若含舊版行程遺留之未入帳歷史事件，`LOG-INTEGRITY` 會如實標示 `FAIL`。
 
 ```bash
 deploy/sandbox/run_redteam.sh compliance  # 於斷網容器產生沙盒 metrics 並輸出完整標準涵蓋度報告

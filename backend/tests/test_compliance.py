@@ -28,7 +28,11 @@ def engine(tmp_path):
 
 def test_every_control_carries_provenance():
     catalogs = load_catalogs()
-    assert set(catalogs) == set(THREAT_FRAMEWORKS) | {"tw_cyber_governance", "nist_csf_2"}
+    expected_governance = {
+        "tw_cyber_governance", "tw_cyber_security_act", "nist_csf_2",
+        "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+    }
+    assert set(catalogs) == set(THREAT_FRAMEWORKS) | expected_governance
     for catalog in catalogs.values():
         assert catalog.source_url.startswith("https://") and catalog.version and catalog.retrieved
         for control in catalog.controls:
@@ -299,7 +303,11 @@ def test_victim_repeats_collapse_to_one_row_per_technique(tmp_path):
 
 def test_combined_report_without_evidence(engine):
     report = build_combined_report(engine)
-    assert {s.standard for s in report.standards} == set(THREAT_FRAMEWORKS) | {"tw_cyber_governance", "nist_csf_2"}
+    expected_governance = {
+        "tw_cyber_governance", "tw_cyber_security_act", "nist_csf_2",
+        "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+    }
+    assert {s.standard for s in report.standards} == set(THREAT_FRAMEWORKS) | expected_governance
     assert not report.evidence_sources
     for std in report.standards:
         for control in std.controls:
@@ -342,7 +350,11 @@ def test_compliance_api_endpoints_and_auth(tmp_path):
 
     stds = client.get("/api/compliance/standards", headers=headers)
     assert stds.status_code == 200
-    assert {s["standard"] for s in stds.json()} == set(THREAT_FRAMEWORKS) | {"tw_cyber_governance", "nist_csf_2"}
+    expected_governance = {
+        "tw_cyber_governance", "tw_cyber_security_act", "nist_csf_2",
+        "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+    }
+    assert {s["standard"] for s in stds.json()} == set(THREAT_FRAMEWORKS) | expected_governance
 
     rep = client.get("/api/compliance/report", headers=headers)
     assert rep.status_code == 200

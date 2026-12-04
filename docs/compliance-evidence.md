@@ -15,7 +15,13 @@
 
 目前 metrics 會記錄 swarm、prompt 及 adaptive 的測試 profile。未記錄 profile 的舊報告，在部署整合報告中列為來源不明、排除歸屬；原檔不修改，也不推定它使用 balanced。尚無 profile 標記的舊 victim 報告亦如此。
 
-來源列出 `tested_profiles`，各標準報告列出 `evidence_profile`，排除數量寫入 `evidence_notes`。即使 profile 同名，仍不證明目前部署與測試時的政策內容、軟體版本、工具路由及隔離設定相同；目前沒有這些部署等價性證明。
+來源列出 `tested_profiles`，各標準報告列出 `evidence_profile`，排除數量寫入 `evidence_notes`。新 metrics 另記錄套件版本、套件內 Python 源碼清單的 SHA-256，以及隨附預設政策檔的 SHA-256。報告保留這些測試來源指紋，舊資料仍可讀取。指紋供比較測試快照，沒有包含部署當下的政策覆寫、工具路由與隔離設定。
+
+事件帳本的 `LOG-INTEGRITY` 檢查會列出完整異常數與各類數量。遇到未入帳事件時，另外列出原始事件中的 UTC 時間範圍、無法解析的時間筆數及首筆帳本時間。未入帳事件的時間只供對照部署和服務紀錄，仍需獨立證據確認寫入來源。
+
+事件清除與到期封存在同一筆資料庫寫入交易內，先檢查帳本完整性。驗證失敗會保留事件、會話與核准紀錄，也不建立新的封存檔或刪除紀錄。管理 API 會回傳 HTTP 409。
+
+新封存紀錄會在 HMAC 帳本內保存實際移除的事件序號。只有截止序號的歷史封存紀錄仍可讀取，但整體稽核會提示其無法逐筆確認。管理員可對本機或已還原的封存目錄執行 `aegis verify-event-archives --db <資料庫> --archive-dir <封存目錄>`。指令唯讀驗證帳本，並以已驗證紀錄中的檔名與 SHA-256 核對指定目錄，個別回報缺失、無法讀取或摘要不符。自動帳本監看維持原有的資料庫檢查頻率。
 
 ## 來源與精準度
 
@@ -44,3 +50,16 @@ deploy/sandbox/run_redteam.sh metrics
 這兩類治理項目保持 `MANUAL`，連結的部分技術設定即使正常也不會自動變成 PASS；已知技術失敗仍顯示 FAIL。每項 `manual_requirements` 同時放入報告 notes，供現有 SOC 控制表檢視。可用 `aegis compliance --standard tw_cyber_governance --json-out` 或 `--standard nist_csf_2` 取得個別報告。
 
 稽核過程不即時連線下載法規或標準；目錄是可追溯的本機版本。法規、標準或適用環境變更後應重新核對來源並保留版本紀錄。完整系統驗收範圍見 [system-acceptance.md](system-acceptance.md)。
+## 國內外資安標準稽核入口
+
+目前標準目錄包含台灣分級辦法第3／11條治理檢核、NIST CSF 2.0 六大功能，以及 OWASP LLM 2025、OWASP Agentic 2026、MITRE ATLAS 技術風險對照。ISO/IEC 27001 的既有環境檢查使用獨立稽核入口。
+
+SOC 主控台的「AI 資安標準」可檢視檢查項目與重跑部署設定稽核。完整沙盒證據與報告使用：
+
+```bash
+bash deploy/sandbox/run_redteam.sh compliance --json-out
+```
+
+只查看特定框架可加上 `--standard tw_cyber_governance` 或 `--standard nist_csf_2`。API 提供 `GET /api/compliance/standards`、`GET /api/compliance/report` 與 `POST /api/compliance/report/run`，沿用管理員驗證。標準目錄列出來源、版本、檢索日期、範圍及需人工證據的控制數。
+
+2026-12-04 本機完整稽核保存於 `redteam-runs/compliance-20261204T144339.json`。台灣 5 項中有 4 項待人工覆核、1 項技術失敗；NIST 6 項中有 4 項待人工覆核、2 項技術失敗。失敗來自事件帳本的 1,306 筆歷史未入帳事件。此範圍涵蓋部分技術控制與治理證據要求，完整附表十措施、全部 CSF 子類別及組織認證仍需進一步評估。

@@ -10,6 +10,7 @@ COPY aegis ./aegis
 RUN pip install --no-cache-dir -q -e '.[dev]'
 COPY tests ./tests
 ENV AEGIS_SANDBOX=1 \
+    AEGIS_EXPECT_NATIVE_HOST=linux \
     AEGIS_HOME=/tmp/aegis \
     HOME=/tmp/home \
     PYTHONDONTWRITEBYTECODE=1

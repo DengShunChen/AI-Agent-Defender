@@ -144,6 +144,19 @@ class PosixHost(HostOS):
                 pairs[int(parts[0])] = int(parts[1])
         return pairs
 
+    def pid_exists(self, pid: int) -> Optional[bool]:
+        if pid <= 0:
+            return None
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return None
+        return True
+
     _ROW_FIELDS = "pid=,ppid=,user=,tty=,lstart=,command="
 
     @staticmethod

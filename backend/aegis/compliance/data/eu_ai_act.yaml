@@ -1,0 +1,41 @@
+standard: eu_ai_act
+name: EU Artificial Intelligence Act (Runtime Oversight & Security Review)
+version: "2024/1689"
+kind: governance
+source_url: https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng
+retrieved: "2026-12-04"
+note: >-
+  Project-authored governance review for Regulation (EU) 2024/1689 articles relevant to runtime
+  oversight, logging, and cybersecurity of AI agents. Whether obligations apply depends on role
+  (provider/deployer) and risk classification; AegisAgent does not establish legal compliance.
+controls:
+  - id: ART-9
+    title: Risk Management System
+    title_zh: 風險管理系統（第 9 條）
+    manual_requirements:
+      - Maintain continuous lifecycle risk identification, mitigation rationale, and residual risk acceptance records by accountable owners.
+  - id: ART-12
+    title: Record-Keeping & Automatic Event Logging
+    title_zh: 自動日誌與紀錄保存（第 12 條）
+    manual_requirements:
+      - Verify logging covers all production agent entry points and establish external SIEM / WORM shipping and integrity audit procedures.
+  - id: ART-14
+    title: Human Oversight
+    title_zh: 人類監督機制（第 14 條）
+    manual_requirements:
+      - Document competent human overseers, override/interruption authority, and review evidence for HITL approvals (beyond technical approval hooks).
+  - id: ART-15
+    title: Accuracy, Robustness & Cybersecurity
+    title_zh: 準確性、穩健性與網路安全（第 15 條）
+    manual_requirements:
+      - Provide task-accuracy evaluations and cross-platform/adaptive adversarial testing evidence; a runtime firewall alone does not measure model accuracy.
+  - id: ART-26
+    title: Deployer Obligations & Log Retention
+    title_zh: 部署者義務與最低日誌留存（第 26 條）
+    manual_requirements:
+      - Confirm deployer monitoring per instructions for use, impact assessments where required, and verifiable log retention of at least six months.
+  - id: ART-72-73
+    title: Post-Market Monitoring & Serious Incident Reporting
+    title_zh: 上市後監測與嚴重事故通報（第 72–73 條）
+    manual_requirements:
+      - Establish formal post-market monitoring plans, escalation SLAs, and authority reporting workflows for serious incidents.

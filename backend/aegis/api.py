@@ -333,6 +333,8 @@ def create_app(
     @app.delete("/api/events")
     def clear_events() -> Dict[str, Any]:
         result = engine.store.clear_events(archive_dir=engine.policy_manager.config.event_log.archive_dir)
+        if result.get("blocked"):
+            raise HTTPException(status_code=409, detail="Event log integrity check failed; events were preserved")
         engine.event_bus.publish({"type": "events_cleared", "data": {"removed": result["removed"]}})
         return {"status": "cleared", **result}
 
@@ -342,7 +344,10 @@ def create_app(
 
     @app.post("/api/events/retention/run")
     def run_event_retention() -> Dict[str, Any]:
-        return event_log_guard.enforce_retention()
+        result = event_log_guard.enforce_retention()
+        if result.get("blocked"):
+            raise HTTPException(status_code=409, detail="Event log integrity check failed; events were preserved")
+        return result
 
     # --- Sessions & Taint State ---
     @app.get("/api/sessions")
@@ -464,7 +469,9 @@ def create_app(
     @app.get("/api/compliance/standards")
     def list_compliance_standards() -> List[Dict[str, Any]]:
         return [{"standard": c.standard, "name": c.name, "version": c.version, "kind": c.kind,
-                 "source_url": c.source_url, "retrieved": c.retrieved, "controls": len(c.controls)}
+                 "source_url": c.source_url, "retrieved": c.retrieved, "controls": len(c.controls),
+                 "scope_note": c.note, "source_sha256": c.source_sha256,
+                 "manual_evidence_controls": sum(bool(control.manual_requirements) for control in c.controls)}
                 for c in load_catalogs().values()]
 
     @app.get("/api/compliance/report")
@@ -639,8 +646,11 @@ def create_app(
     @app.post("/api/response/kill")
     def kill_agent(req: ResponseTargetRequest, request: Request) -> Dict[str, Any]:
         try:
-            return response.kill(req.pid, reason=req.reason, expected_start=req.expected_start,
-                                 force=req.force, requester_lineage=_requester_lineage(request))
+            action = response.kill(req.pid, reason=req.reason, expected_start=req.expected_start,
+                                   force=req.force, requester_lineage=_requester_lineage(request))
+            if action["status"] != "done":
+                raise HTTPException(status_code=409, detail="Could not confirm process tree termination")
+            return action
         except ContainmentRefused as exc:
             raise _refused(exc)
 
