@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,7 @@ except ImportError:  # psutil is optional outside Windows
     PsutilHost = None  # type: ignore[assignment]
 
 NATIVE = make_host()
+EXPECTED_NATIVE = os.environ.get("AEGIS_EXPECT_NATIVE_HOST")
 BACKENDS = [pytest.param(NATIVE, id=NATIVE.name)]
 if PsutilHost is not None and NATIVE.name != PsutilHost.name:
     BACKENDS.append(pytest.param(PsutilHost(), id="psutil"))
@@ -167,6 +169,95 @@ def test_allowlist_and_containment_roundtrip(host, child, stand_in_server):
         resp.suspend(child.pid, expected_start="not-the-real-start", force=True)
 
 
+def test_failed_root_suspend_does_not_register_active_containment(monkeypatch):
+    response = ResponseEngine(AegisEngine(db_path=":memory:"), mode="manual")
+    monkeypatch.setattr(response, "check_target", lambda *_args, **_kwargs: {"start": "fixture"})
+    monkeypatch.setattr(response, "_signal", lambda _pid, _verb: False)
+    monkeypatch.setattr(response, "collect_tree", lambda _: pytest.fail("descendants must be left alone"))
+    with pytest.raises(ContainmentRefused, match="could not be suspended"):
+        response.suspend(12345)
+    assert response.actions == {}
+
+
+@pytest.mark.parametrize("denied_pid", [12345, 12346])
+def test_failed_resume_keeps_action_available_for_retry(monkeypatch, denied_pid):
+    response = ResponseEngine(AegisEngine(db_path=":memory:"), mode="manual",
+                              start_time_fn=lambda _: "fixture")
+    action = {"action_id": "fixture-action", "pid": 12345, "start": "fixture",
+              "kind": "suspend", "status": "active"}
+    monkeypatch.setattr(response, "_get_action", lambda _: action)
+    monkeypatch.setattr(response, "_verified_members", lambda _: [12346])
+    seen = []
+
+    def signal(pid, verb):
+        seen.append((pid, verb))
+        return pid != denied_pid
+
+    monkeypatch.setattr(response, "_signal", signal)
+    with pytest.raises(ContainmentRefused, match="could not be fully resumed"):
+        response.resume("fixture-action")
+    assert action["status"] == "active"
+    assert seen == [(12346, "resume")] + ([(12345, "resume")] if denied_pid == 12345 else [])
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_incomplete_termination_is_warned_and_does_not_supersede_containment(monkeypatch, visible):
+    pid = 12345
+    row = {"start": "fixture", "zombie": False}
+    engine = AegisEngine(db_path=":memory:")
+    response = ResponseEngine(engine, mode="manual", kill_grace_seconds=0, start_time_fn=lambda _: "public-start",
+                              api=SimpleNamespace(info=lambda _: row if visible else None))
+    monkeypatch.setattr(response.host, "pid_exists", lambda _: True)
+    monkeypatch.setattr(response, "check_target", lambda *_args, **_kwargs: {
+        "start": "public-start", "command": "fixture", "trust": "unknown",
+    })
+    monkeypatch.setattr(response, "collect_tree", lambda _: [])
+    signals = []
+
+    def deny(p, verb):
+        signals.append((p, verb))
+        return False
+
+    monkeypatch.setattr(response, "_signal", deny)
+    previous = {"action_id": "paused", "kind": "suspend", "pid": pid,
+                "start": "public-start", "status": "active"}
+    response.actions["paused"] = previous
+    result = response.kill(pid)
+    assert result["status"] == "failed"
+    assert result["remaining_pids"] == ([pid] if visible else [])
+    assert result["unverified_pids"] == ([] if visible else [pid])
+    assert previous["status"] == "active"
+    assert signals == ([(pid, "terminate"), (pid, "kill")] if visible else [])
+    assert engine.store.list_events(event_type="response_action")[0].verdict.value == "WARN"
+
+
+@pytest.mark.parametrize("accepted, stops", [(False, False), (True, False), (True, True)])
+def test_watchdog_reports_observed_effect_and_only_signals_running_members(monkeypatch, accepted, stops):
+    root, child = 12345, 12346
+    rows = {root: {"stopped": False}, child: {"start": "child", "stopped": True}}
+    engine = AegisEngine(db_path=":memory:")
+    response = ResponseEngine(engine, mode="manual", start_time_fn=lambda _: "root",
+                              api=SimpleNamespace(info=rows.get))
+    response.actions["paused"] = {"action_id": "paused", "kind": "suspend", "status": "active",
+                                  "pid": root, "start": "root", "tree": [child],
+                                  "member_starts": {str(child): "child"}}
+    signals = []
+
+    def suspend(pid, verb):
+        signals.append((pid, verb))
+        if stops:
+            rows[pid]["stopped"] = True
+        return accepted
+
+    monkeypatch.setattr(response, "_signal", suspend)
+    response.watchdog_tick()
+    assert signals == [(root, "suspend")]
+    event = engine.store.list_events(event_type="response_action")[0]
+    assert event.verdict.value == ("BLOCK" if stops else "WARN")
+    assert event.payload["suspend_requests_accepted"] == ([root] if accepted else [])
+    assert event.payload["unverified_pids"] == ([] if stops else [root])
+
+
 # ---------------------------------------------------------------- unsupported platform
 def test_unsupported_platform_refuses_containment_but_keeps_detection():
     host = UnsupportedHost("plan9")
@@ -205,6 +296,10 @@ def test_engines_degrade_on_unsupported_host(monkeypatch):
 
 
 def test_backend_selection_override(monkeypatch):
+    if EXPECTED_NATIVE:
+        # Check what the contract fixtures actually selected, before clearing overrides.
+        assert NATIVE.name == EXPECTED_NATIVE
+        assert NATIVE.proc_api is not None and NATIVE.supports_containment
     monkeypatch.setenv("AEGIS_HOSTOS", "unsupported")
     assert isinstance(make_host(), UnsupportedHost)
     monkeypatch.delenv("AEGIS_HOSTOS")
@@ -213,6 +308,8 @@ def test_backend_selection_override(monkeypatch):
         assert native.name == "darwin" and native.proc_api is not None
     elif sys.platform.startswith("linux"):
         assert native.name == "linux"
+    elif sys.platform == "win32":
+        assert native.name == "windows" and native.proc_api is not None
 
 
 OLD_PROTECTED = ("/System/", "/usr/libexec/", "/sbin/", "/usr/sbin/", "/usr/bin/login", "/bin/launchctl")
@@ -242,3 +339,18 @@ def test_parse_lsof_tcp():
         (77, "ssh", ("::1", 5555), ("::1", 22), "ESTABLISHED"),
         (77, "ssh", ("*", 2222), None, "LISTEN"),
     ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS DarwinProcAPI zombie handling only")
+def test_darwin_proc_api_reports_zombie_process():
+    from aegis.hostos.posix import DarwinProcAPI
+
+    api = DarwinProcAPI()
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        assert _wait(lambda: (info := api.info(proc.pid)) is not None and info.get("zombie") is True, timeout=3.0)
+        info = api.info(proc.pid)
+        assert info is not None and info["zombie"] is True and info["stopped"] is False
+    finally:
+        proc.wait(timeout=5)
+

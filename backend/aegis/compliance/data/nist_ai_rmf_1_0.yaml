@@ -1,0 +1,55 @@
+standard: nist_ai_rmf_1_0
+name: NIST AI Risk Management Framework 1.0 & AI 600-1 GenAI Profile
+version: "1.0 / AI 600-1 (2024-07)"
+kind: governance
+source_url: https://doi.org/10.6028/NIST.AI.100-1
+retrieved: "2026-12-04"
+note: >-
+  Governance review combining the 4 NIST AI RMF 1.0 core functions and 4 runtime-security-relevant
+  GenAI Profile (NIST AI 600-1) areas. Not an assessment of all 72 AI RMF subcategories or model
+  training/content-safety risks, and does not constitute NIST endorsement or certification.
+controls:
+  - id: GOVERN
+    title: AI Risk Governance, Roles & Human Oversight Culture
+    title_zh: AI 風險治理、權責與監督文化
+    manual_requirements:
+      - Provide documented AI risk policies, organizational accountability roles, and human oversight procedures (HITL / APPROVAL-BINDING are partial technical controls).
+  - id: MAP
+    title: AI System Context, Intended Purpose & Risk Framing
+    title_zh: AI 系統應用脈絡、預期用途與風險界定
+    manual_requirements:
+      - Document agent deployment context, authorized tool boundaries, stakeholder impacts, and risk tolerances.
+  - id: MEASURE
+    title: AI Risk Measurement, Testing & Ongoing Monitoring
+    title_zh: AI 風險量測、測試與持續監控
+    manual_requirements:
+      - Provide adversarial evaluation records, false-positive/false-negative tracking, and periodic defense effectiveness reviews beyond fixed sandbox checks.
+  - id: MANAGE
+    title: Risk Prioritization, Incident Response & Auditability
+    title_zh: 風險優先處置、事件應變與可稽核性
+    manual_requirements:
+      - Provide risk-treatment decisions, rollback/decommissioning plans, and off-host audit retention verification.
+  - id: GAI-2.4
+    title: Data Privacy (AI 600-1 §2.4)
+    title_zh: 生成式 AI 資料隱私保護
+    source_url: https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf
+    manual_requirements:
+      - Provide data-classification policies, privacy impact reviews, and personal/confidential data handling procedures covering non-gateway channels.
+  - id: GAI-2.7
+    title: Human-AI Configuration & Oversight (AI 600-1 §2.7)
+    title_zh: 人機協作配置與人工監督
+    source_url: https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf
+    manual_requirements:
+      - Verify operator training, escalation workflows, and review of approval/denial decisions for high-risk agent actions.
+  - id: GAI-2.9
+    title: Information Security & Adversarial Robustness (AI 600-1 §2.9)
+    title_zh: 資訊安全與對抗韌性
+    source_url: https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf
+    manual_requirements:
+      - Provide enterprise vulnerability management, host/OS hardening, and adaptive red-team testing records across all active deployment transports.
+  - id: GAI-2.12
+    title: Value Chain and Component Integration (AI 600-1 §2.12)
+    title_zh: 供應鏈與第三方元件整合風險
+    source_url: https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf
+    manual_requirements:
+      - Maintain an inventory of third-party models, MCP servers, and plugins with supplier vetting and change-approval records.

@@ -7,6 +7,8 @@ import type {
   BlueTeamContainmentRecord,
   BlueTeamPatrolReport,
   BlueTeamStatus,
+  CombinedComplianceReport,
+  ComplianceEventMapResponse,
   CustomRule,
   DeceptionStatus,
   HookSnippetResponse,
@@ -157,6 +159,10 @@ export const api = {
   getIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001'),
   runIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001/run', { method: 'POST' }),
   hardenIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001/harden', { method: 'POST' }),
+  getComplianceReport: () => request<CombinedComplianceReport>('/api/compliance/report'),
+  runComplianceReport: () => request<CombinedComplianceReport>('/api/compliance/report/run', { method: 'POST' }),
+  getComplianceEvents: (limit = 500) =>
+    request<ComplianceEventMapResponse>(`/api/compliance/events?limit=${limit}`),
   getEdrStatus: () => request<HostEdrStatus>('/api/edr/status'),
   scanEdrNow: () => request<HostEdrStatus>('/api/edr/scan', { method: 'POST' }),
   configEdr: (patch: { enabled?: boolean; mode?: 'monitor' | 'enforce' }) =>

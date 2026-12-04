@@ -9,6 +9,8 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
+MAX_RETAINED_TOOL_CALLS = 100
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -306,8 +308,8 @@ class ProfileConfig(BaseModel):
     prompt_warn_threshold: float = 0.40
     indirect_block_threshold: float = 0.55
     cumulative_risk_threshold: float = 2.2
-    max_tool_calls_per_minute: int = 30
-    max_identical_tool_repeats: int = 4
+    max_tool_calls_per_minute: int = Field(default=30, ge=0, le=MAX_RETAINED_TOOL_CALLS)
+    max_identical_tool_repeats: int = Field(default=4, ge=0, le=MAX_RETAINED_TOOL_CALLS)
     enable_deobfuscation: bool = True
     enable_semantic_detector: bool = True
     enable_taint_tracking: bool = True
@@ -317,6 +319,9 @@ class ProfileConfig(BaseModel):
     block_on_lethal_trifecta: bool = True
     require_hitl_for_tiers: List[str] = Field(default_factory=list)
     default_unknown_tool_action: str = "allow"
+    # Once a session has ingested untrusted external content (or shows injection), a tool with no
+    # policy rule is what an injected instruction would reach for: "hitl" gates it.
+    unknown_tool_after_untrusted: str = "allow"
 
 
 ReferenceWeight = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False, strict=True)]
@@ -332,6 +337,16 @@ class RiskWeightConfig(BaseModel):
     max_bonus: float = Field(default=0.25, ge=0.0, le=0.5, allow_inf_nan=False, strict=True)
 
 
+class EventLogConfig(BaseModel):
+    """Security-event log retention and integrity (see aegis.storage.ledger)."""
+
+    model_config = ConfigDict(extra="forbid")
+    retention_days: int = Field(default=365, ge=0)
+    archive_dir: Optional[str] = None
+    verify_interval_seconds: float = Field(default=60.0, gt=0)
+    retention_interval_seconds: float = Field(default=6 * 3600.0, gt=0)
+
+
 class PolicyConfig(BaseModel):
     version: str = "1.0"
     active_profile: str = "balanced"
@@ -343,11 +358,15 @@ class PolicyConfig(BaseModel):
     blocked_domains: List[str] = Field(default_factory=list)
     allowed_domains: List[str] = Field(default_factory=list)
     network_zones: Dict[str, List[str]] = Field(default_factory=dict)
+    # Optional IOC watchlist only; tunnel detection itself is port-agnostic (aegis.tunnel_sockets)
     restricted_tunnel_ports: List[int] = Field(default_factory=list)
+    # Ports where SSH is expected; SSH to any other port is flagged (critical on service ports)
+    allowed_ssh_ports: List[int] = Field(default_factory=lambda: [22])
     custom_rules: List[CustomRule] = Field(default_factory=list)
     # SwarmGuard (multi-agent) settings, see aegis.swarm.SwarmConfig
     swarm: Dict[str, Any] = Field(default_factory=dict)
     risk_weights: RiskWeightConfig = Field(default_factory=RiskWeightConfig)
+    event_log: EventLogConfig = Field(default_factory=EventLogConfig)
 
     @property
     def current_profile(self) -> ProfileConfig:

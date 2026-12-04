@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Tuple
 from aegis.models import (
     AttackCategory,
     DetectionFinding,
+    MAX_RETAINED_TOOL_CALLS,
     PolicyConfig,
     SessionState,
     SessionTaintEvent,
@@ -31,6 +32,20 @@ from aegis.risk_history import history_capacity_exhausted
 SENSITIVE_PATH_KEYWORDS = (
     ".env", "secret", "cred", "key", "passwd", "token", "config", "salary", "customer", "private",
 )
+_FILE_PATH_ARGUMENTS = ("path", "file_path", "filepath", "file", "filename", "notebook_path")
+_WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:[\\/]+")
+
+
+def _repeat_signature_arguments(canonical_tool: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    if canonical_tool not in {"file_read", "file_write"}:
+        return arguments
+    normalized = arguments.copy()
+    for key in _FILE_PATH_ARGUMENTS:
+        value = arguments.get(key)
+        if isinstance(value, str) and _WINDOWS_DRIVE_PREFIX.match(value):
+            # Preserve literal backslashes outside recognized Windows path arguments.
+            normalized[key] = _WINDOWS_DRIVE_PREFIX.sub(f"{value[:2]}/", value).replace("\\", "/")
+    return normalized
 
 
 def sensitive_match_text(raw: str, workspace_root: str | None) -> str:
@@ -94,7 +109,8 @@ class TaintAndBehaviorEngine:
         force_block = False
 
         now = time.time()
-        sig_payload = f"{canonical_tool}:{json.dumps(arguments, sort_keys=True, ensure_ascii=False)}"
+        norm_args = _repeat_signature_arguments(canonical_tool, arguments)
+        sig_payload = f"{canonical_tool}:{json.dumps(norm_args, sort_keys=True, ensure_ascii=False)}"
         call_sig = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:16]
 
         # Track tool call timestamps & signatures (keep last 60s window)
@@ -104,7 +120,7 @@ class TaintAndBehaviorEngine:
             if now - float(item.get("ts", 0.0)) <= 60.0
         ]
         recent.append({"ts": now, "sig": call_sig, "tool": canonical_tool})
-        session.recent_tool_signatures = recent[-100:]
+        session.recent_tool_signatures = recent[-MAX_RETAINED_TOOL_CALLS:]
         session.tool_call_count += 1
         session.updated_at = utc_now_iso()
 
@@ -119,7 +135,7 @@ class TaintAndBehaviorEngine:
                     score=0.85,
                     title="Tool Call Velocity Spike (Rate Limit Exceeded)",
                     description=(
-                        f"Session executed {len(recent)} tool calls in 60s "
+                        f"Session attempted {len(recent)} tool calls in 60s "
                         f"(limit: {profile.max_tool_calls_per_minute}/min)."
                     ),
                     evidence=f"calls_last_60s={len(recent)}",

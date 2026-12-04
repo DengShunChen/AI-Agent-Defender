@@ -1,0 +1,44 @@
+standard: tw_cyber_security_act
+name: 臺灣資通安全管理法暨通報應變辦法治理覆核
+version: "2025-09-24 修正"
+kind: governance
+source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030297
+retrieved: "2026-12-04"
+note: >-
+  本專案依《資通安全管理法》及《資通安全事件通報及應變辦法》設計之治理覆核項目，並非官方全部條文逐項自動查核。
+  ACT- 前綴為本專案識別碼；法定適用性（公務機關／特定非公務機關）、責任等級及主管機關通報義務仍須由權責人員依正式法規確認，不自動判定法定合規。
+controls:
+  - id: ACT-PLAN
+    title: 資通安全維護計畫訂定與實施
+    manual_requirements:
+      - 依機關／機構責任等級確認資通安全維護計畫已核定並納入 AI Agent 執行期防護範圍。
+      - 提供定期審查、風險評估與改善追蹤紀錄。
+  - id: ACT-OUTSOURCE
+    title: 委外辦理資通系統或服務之資安監督
+    manual_requirements:
+      - 盤點外部 MCP Server、第三方 API 與委外 AI 服務契約及安全需求條款。
+      - 提供第三方工具核准清單與定期稽核紀錄（MCP-GUARD／UNKNOWN-TOOLS 僅為部分技術控制）。
+  - id: ACT-RESTRICTED-PROD
+    title: 危害國家資通安全產品限制與盤點
+    manual_requirements:
+      - 確認未使用受限制或未經核可之外部模型端點、軟體與硬體元件，並留存盤點清冊與例外核准文件。
+  - id: ACT-INCIDENT-1H
+    title: 知悉資通安全事件後一小時內通報機制
+    manual_requirements:
+      - 提供正式通報作業規範、聯繫窗口清冊及實際於法定時限內完成通報平台填報之佐證（即時告警僅輔助偵測知悉）。
+  - id: ACT-RESPONSE-36-72H
+    title: 資安事件損害控制、復原與調查報告（36/72 小時）
+    manual_requirements:
+      - 提供事件分級應變程序、實務損害控制／復原時程紀錄與事後一個月內之調查處理及改善報告。
+  - id: ACT-LOG-PRESERVE
+    title: 事件相關紀錄保全與稽核軌跡保存
+    manual_requirements:
+      - 提供保存期限、歸檔備份、異地／離線複本驗證與存取權限審查紀錄（防竄改雜湊帳本與歸檔僅屬本機系統支援）。
+  - id: ACT-PDPA-LINK
+    title: 涉及個人資料外洩之個資法連動處置
+    manual_requirements:
+      - 確認個資外洩認定流程、當事人通知與目的事業主管機關通報程序已納入應變劇本（DLP 僅輔助識別機敏欄位）。
+  - id: ACT-DRILLS
+    title: 定期資通安全演練（含紅藍攻防與應變）
+    manual_requirements:
+      - 提供年度／定期社交工程、網路攻防及業務持續演練計畫與成果報告（固定沙盒重播不等同主管機關計畫之正式演練）。

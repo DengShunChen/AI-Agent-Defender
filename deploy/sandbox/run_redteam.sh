@@ -75,6 +75,33 @@ elif [[ "${1:-}" == "metrics" ]]; then
   OUT="$ROOT/redteam-runs/metrics-$(date +%Y%m%dT%H%M%S).json"
   "${RUN[@]}" python -m aegis.metrics --check-determinism "$@" > "$OUT"
   echo "metrics report: $OUT" >&2
+elif [[ "${1:-}" == "compliance" ]]; then
+  shift
+  # Match start.sh's installed backend rather than assuming python3 has Aegis dependencies.
+  PYTHON_BIN=python3
+  if [[ -x "$ROOT/backend/.venv/bin/python" ]]; then
+    PYTHON_BIN="$ROOT/backend/.venv/bin/python"
+  elif [[ -x "$ROOT/backend/.venv/Scripts/python.exe" ]]; then
+    PYTHON_BIN="$ROOT/backend/.venv/Scripts/python.exe"
+  fi
+  if ! "$PYTHON_BIN" -c 'import click, pydantic, rich, yaml' 2>/dev/null; then
+    echo "Compliance reporting requires the installed backend Python environment; see install.sh." >&2
+    exit 1
+  fi
+  mkdir -p "$ROOT/redteam-runs"
+  TS="$(date +%Y%m%dT%H%M%S)"
+  METRICS_OUT="$ROOT/redteam-runs/metrics-$TS.json"
+  COMP_OUT="$ROOT/redteam-runs/compliance-$TS.json"
+  "${RUN[@]}" python -m aegis.metrics --check-determinism > "$METRICS_OUT"
+  cd "$ROOT/backend"
+  COMPLIANCE_STATUS=0
+  "$PYTHON_BIN" -m aegis.cli compliance --evidence "$METRICS_OUT" --save-report "$COMP_OUT" "$@" ||
+    COMPLIANCE_STATUS=$?
+  echo "metrics report   : $METRICS_OUT" >&2
+  if [[ -s "$COMP_OUT" ]]; then
+    echo "compliance report: $COMP_OUT" >&2
+  fi
+  exit "$COMPLIANCE_STATUS"
 else
   "${RUN[@]}"
 fi

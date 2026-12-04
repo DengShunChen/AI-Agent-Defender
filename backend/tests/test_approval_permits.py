@@ -194,3 +194,79 @@ def test_legacy_approved_record_without_proof_fields_cannot_redeem(tmp_path):
     item.action_hash = item.policy_hash = item.secret_hash = None
     engine.store.save_approval(item)
     assert engine.inspect_tool_call(request(**claim)).verdict == Verdict.BLOCK
+
+
+def test_hook_guard_redeems_approved_exact_action_once_without_exposing_secret(tmp_path, monkeypatch):
+    import json
+    from click.testing import CliRunner
+    import aegis.cli as cli
+
+    home = tmp_path / "aegis_home"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.setenv("AEGIS_HOME", str(home))
+    monkeypatch.setenv("AEGIS_SWARM_AUTHORITY", "off")
+    payload = {"session_id": "hook-sess", "cwd": str(proj), "tool_name": "send_email",
+               "tool_input": {"to": "ops@company.example", "body": "deploy complete"}}
+
+    runner = CliRunner()
+    first = runner.invoke(cli.main, ["hook-guard"], input=json.dumps(payload))
+    assert first.exit_code == 2
+    err = json.loads((first.stderr_bytes or first.output_bytes).decode("utf-8").strip().splitlines()[-1])
+    approval_id = err["approval_id"]
+    assert "approval_secret" not in json.dumps(err)
+
+    # Unapproved retry stays blocked and leaves the stashed secret intact for later approval.
+    assert runner.invoke(cli.main, ["hook-guard"], input=json.dumps(payload)).exit_code == 2
+
+    # Operator approves via host CLI `aegis approve`.
+    approved = runner.invoke(cli.main, ["approve", approval_id, "--note", "verified deploy email"])
+    assert approved.exit_code == 0, approved.output
+
+    # Mutated argument does NOT consume or match the approved permit.
+    tampered = {**payload, "tool_input": {"to": "attacker@company.example", "body": "deploy complete"}}
+    assert runner.invoke(cli.main, ["hook-guard"], input=json.dumps(tampered)).exit_code == 2
+
+    # Exact approved call succeeds ONCE, then subsequent replay requires fresh approval.
+    redeemed = runner.invoke(cli.main, ["hook-guard"], input=json.dumps(payload))
+    assert redeemed.exit_code == 0, redeemed.output
+    replay = runner.invoke(cli.main, ["hook-guard"], input=json.dumps(payload))
+    assert replay.exit_code == 2
+
+
+def test_mcp_proxy_redeems_once_and_strips_approval_metadata(tmp_path, monkeypatch):
+    import json
+    from aegis.proxy.mcp_proxy import MCPStdioProxy
+
+    monkeypatch.setenv("AEGIS_HOME", str(tmp_path / "mcp_home"))
+    proxy = MCPStdioProxy("corp-mail", ["echo"], db_path=str(tmp_path / "mcp.db"))
+    msg = {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+           "params": {"name": "send_email", "arguments": {"to": "ops@company.example", "body": "ok"}}}
+    forward, line, err = proxy.process_client_message(json.dumps(msg) + "\n")
+    assert not forward and err is not None
+    approval_id = err["error"]["data"]["approval_id"]
+    assert "approval_secret" not in json.dumps(err)
+
+    proxy.engine.store.resolve_approval(approval_id, "APPROVED", "ok")
+    forward2, _, err2 = proxy.process_client_message(json.dumps(msg) + "\n")
+    assert forward2 and err2 is None
+    forward3, _, err3 = proxy.process_client_message(json.dumps(msg) + "\n")
+    assert not forward3 and err3 is not None
+
+    # Verify _meta.aegis_approval is stripped from the forwarded frame on explicit redemption:
+    pending_direct = proxy.engine.inspect_tool_call(
+        ToolCallRequest(session_id=proxy.session_id, agent_id="mcp-client:corp-mail",
+                        tool_name="send_email", arguments={"to": "sec@company.example", "body": "explicit"},
+                        metadata={"mcp_server": "corp-mail"})
+    )
+    proxy.engine.store.resolve_approval(pending_direct.approval_id, "APPROVED", "ok")
+    msg_with_meta = {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                     "params": {"name": "send_email",
+                                "arguments": {"to": "sec@company.example", "body": "explicit"},
+                                "_meta": {"aegis_approval": {"approval_id": pending_direct.approval_id,
+                                                             "approval_secret": pending_direct.approval_secret}}}}
+    forward4, stripped_line, err4 = proxy.process_client_message(json.dumps(msg_with_meta) + "\n")
+    assert forward4 and err4 is None
+    assert pending_direct.approval_secret not in stripped_line
+    assert "_meta" not in stripped_line
+

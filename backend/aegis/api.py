@@ -34,6 +34,7 @@ from aegis.response import ContainmentRefused, ResponseEngine
 from aegis.paths import default_db_path
 from aegis.security import AdminAuthMiddleware, generate_admin_token, token_matches
 from aegis.host_edr import HostEDRSentinel
+from aegis.compliance import CombinedReport, StandardReport, build_combined_report, load_catalogs, map_events
 from aegis.iso27001 import IsoAuditReport, run_iso27001_audit
 from aegis.killchain import get_killchain_scenario, replay_killchain_training
 from aegis.redteam import get_redteam_scenarios, run_redteam_benchmark
@@ -143,6 +144,9 @@ def create_app(
     app.state.latest_iso_report: IsoAuditReport = run_iso27001_audit(
         engine, trigger="startup", auto_fix=False, record_event=True
     )
+    # Security-standard posture (OWASP LLM / OWASP Agentic / MITRE ATLAS). Configuration checks
+    # only; the evidence layer comes from sandbox runs via `aegis compliance --evidence`.
+    app.state.latest_compliance: CombinedReport = build_combined_report(engine)
     # Initialize real-time Host EDR & FIM Sentinel (starts automatically on non-memory DB servers)
     edr = HostEDRSentinel(
         engine=engine,
@@ -193,6 +197,10 @@ def create_app(
         ))
 
     ledger_guard = SwarmLedgerGuard(engine.swarm, on_alert=_on_ledger_tamper)
+    from aegis.audit_log import EventLogGuard
+
+    event_log_guard = EventLogGuard(engine)
+    app.state.event_log_guard = event_log_guard
     _authority_checked = [0.0]
     app.state.ledger_guard = ledger_guard
     deception.on_hit = _on_deception_hit
@@ -220,10 +228,12 @@ def create_app(
                     pass
 
         threading.Thread(target=_ledger_loop, name="swarm-ledger-guard", daemon=True).start()
+        event_log_guard.start()
 
         @app.on_event("shutdown")
         def _stop_services() -> None:
             _ledger_stop.set()
+            event_log_guard.stop()
             response.stop()
             behavior.stop()
             deception.stop()
@@ -321,10 +331,23 @@ def create_app(
         )
 
     @app.delete("/api/events")
-    def clear_events() -> Dict[str, str]:
-        engine.store.clear_events()
-        engine.event_bus.publish({"type": "events_cleared", "data": {}})
-        return {"status": "cleared"}
+    def clear_events() -> Dict[str, Any]:
+        result = engine.store.clear_events(archive_dir=engine.policy_manager.config.event_log.archive_dir)
+        if result.get("blocked"):
+            raise HTTPException(status_code=409, detail="Event log integrity check failed; events were preserved")
+        engine.event_bus.publish({"type": "events_cleared", "data": {"removed": result["removed"]}})
+        return {"status": "cleared", **result}
+
+    @app.get("/api/events/integrity")
+    def event_log_integrity() -> Dict[str, Any]:
+        return event_log_guard.check()
+
+    @app.post("/api/events/retention/run")
+    def run_event_retention() -> Dict[str, Any]:
+        result = event_log_guard.enforce_retention()
+        if result.get("blocked"):
+            raise HTTPException(status_code=409, detail="Event log integrity check failed; events were preserved")
+        return result
 
     # --- Sessions & Taint State ---
     @app.get("/api/sessions")
@@ -376,6 +399,7 @@ def create_app(
     def switch_profile(req: ProfileUpdateRequest):
         try:
             cfg = engine.policy_manager.set_active_profile(req.profile)
+            app.state.latest_compliance = build_combined_report(engine)
             engine.event_bus.publish(
                 {"type": "policy_updated", "data": {"active_profile": cfg.active_profile}}
             )
@@ -387,6 +411,7 @@ def create_app(
     def patch_policy(req: PolicyPatchRequest):
         try:
             cfg = engine.policy_manager.update_policy(req.updates, persist=req.persist)
+            app.state.latest_compliance = build_combined_report(engine)
             engine.event_bus.publish(
                 {"type": "policy_updated", "data": {"active_profile": cfg.active_profile}}
             )
@@ -438,6 +463,38 @@ def create_app(
         report = run_iso27001_audit(engine, trigger="auto_harden", auto_fix=True, record_event=True)
         app.state.latest_iso_report = report
         return report
+
+    # --- Security-standard compliance: OWASP LLM 2025 / OWASP Agentic 2026 / MITRE ATLAS ---
+    # Declared after the iso27001 routes and before /{standard} so the fixed paths win.
+    @app.get("/api/compliance/standards")
+    def list_compliance_standards() -> List[Dict[str, Any]]:
+        return [{"standard": c.standard, "name": c.name, "version": c.version, "kind": c.kind,
+                 "source_url": c.source_url, "retrieved": c.retrieved, "controls": len(c.controls),
+                 "scope_note": c.note, "source_sha256": c.source_sha256,
+                 "manual_evidence_controls": sum(bool(control.manual_requirements) for control in c.controls)}
+                for c in load_catalogs().values()]
+
+    @app.get("/api/compliance/report")
+    def get_compliance_report() -> CombinedReport:
+        return app.state.latest_compliance
+
+    @app.post("/api/compliance/report/run")
+    def run_compliance_report() -> CombinedReport:
+        app.state.latest_compliance = build_combined_report(engine)
+        return app.state.latest_compliance
+
+    @app.get("/api/compliance/events")
+    def compliance_event_map(limit: int = Query(default=500, ge=1, le=500)) -> Dict[str, Any]:
+        """Which framework controls the most recent stored detections touched (SOC view)."""
+        events = engine.store.list_events(limit=limit)
+        return {"events_considered": len(events), "controls": map_events(events)}
+
+    @app.get("/api/compliance/{standard}")
+    def get_compliance_standard(standard: str) -> StandardReport:
+        for report in app.state.latest_compliance.standards:
+            if report.standard == standard:
+                return report
+        raise HTTPException(status_code=404, detail=f"unknown standard {standard!r}")
 
     # --- Host OS EDR & PreToolUse Hook Protection ---
     @app.get("/api/edr/status")
@@ -589,8 +646,11 @@ def create_app(
     @app.post("/api/response/kill")
     def kill_agent(req: ResponseTargetRequest, request: Request) -> Dict[str, Any]:
         try:
-            return response.kill(req.pid, reason=req.reason, expected_start=req.expected_start,
-                                 force=req.force, requester_lineage=_requester_lineage(request))
+            action = response.kill(req.pid, reason=req.reason, expected_start=req.expected_start,
+                                   force=req.force, requester_lineage=_requester_lineage(request))
+            if action["status"] != "done":
+                raise HTTPException(status_code=409, detail="Could not confirm process tree termination")
+            return action
         except ContainmentRefused as exc:
             raise _refused(exc)
 

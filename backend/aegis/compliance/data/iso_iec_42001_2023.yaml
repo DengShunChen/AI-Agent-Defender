@@ -1,0 +1,46 @@
+standard: iso_iec_42001_2023
+name: ISO/IEC 42001:2023 AI Management System (Domain Review)
+version: "2023"
+kind: governance
+source_url: https://www.iso.org/standard/42001
+retrieved: "2026-12-04"
+note: >-
+  ISO/IEC 42001:2023 is copyrighted; titles and summaries below are project-authored domain
+  review abstractions rather than official ISO wording. Technical checks provide partial signals
+  only and do not constitute an ISO/IEC 42001 conformity assessment or AIMS certification.
+controls:
+  - id: AIMS-A2-POLICY
+    title: Policies Related to AI Systems (Domain Review)
+    title_zh: AI 管理政策與定期審查
+    manual_requirements:
+      - Provide leadership-approved AI management policy documents aligned with organizational governance and periodic review minutes.
+  - id: AIMS-A4-RESOURCES
+    title: Inventory of AI Tooling, Data & Computing Resources (Domain Review)
+    title_zh: AI 工具、資料與運算資源盤點
+    manual_requirements:
+      - Provide complete asset, model, tool, and personnel competence inventories beyond the agent policy file.
+  - id: AIMS-A5-IMPACT
+    title: AI System Impact Assessment & Records (Domain Review)
+    title_zh: AI 系統影響評估流程與紀錄
+    manual_requirements:
+      - Provide documented impact assessments evaluating risks to individuals, groups, and affected workflows before production deployment.
+  - id: AIMS-A6-LIFECYCLE
+    title: AI System Lifecycle Operation, Verification & Logging (Domain Review)
+    title_zh: AI 系統生命週期運作、驗證與事件紀錄
+    manual_requirements:
+      - Provide lifecycle V&V records, production monitoring procedures, and change-management sign-offs across all supported platforms.
+  - id: AIMS-A7-DATA
+    title: Data Provenance, Quality & Privacy Governance (Domain Review)
+    title_zh: 資料來源追溯、品質與隱私治理
+    manual_requirements:
+      - Provide data acquisition authorization, quality checks, and lineage records beyond session taint tracking.
+  - id: AIMS-A9-USE
+    title: Responsible Use & Intended-Purpose Boundaries (Domain Review)
+    title_zh: 負責任使用與預期用途邊界控管
+    manual_requirements:
+      - Provide operational guidelines, acceptable-use policies, and operator oversight review logs for agent deployments.
+  - id: AIMS-A10-SUPPLIERS
+    title: Third-Party Supplier & Customer Responsibilities (Domain Review)
+    title_zh: 第三方供應商與外部整合責任管理
+    manual_requirements:
+      - Provide supplier risk assessments, contractual security obligations, and external MCP/tool approval records.

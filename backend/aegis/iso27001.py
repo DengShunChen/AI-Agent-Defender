@@ -430,24 +430,39 @@ def run_iso27001_audit(
     # ------------------------------------------------------------------
     zones_configured = all(z in policy.network_zones for z in ("external", "dmz", "internal_core"))
     open_tunnel_ports = [pt for pt in policy.restricted_tunnel_ports if _is_port_listening_local(pt)]
+    # Port-agnostic: any tunnel/relay listener or SSH-over-service-port, whatever the port number
+    tunnel_listeners: List[str] = []
+    try:
+        from aegis.hostos import current as _current_host
+        from aegis.tunnel_sockets import classify_connections
+
+        for h in classify_connections(_current_host().tcp_connections(),
+                                      policy.restricted_tunnel_ports, policy.allowed_ssh_ports):
+            if h["severity"] == "critical" and h["rule_id"] != "BT-NET-01":
+                tunnel_listeners.append(f"{h['process'] or '?'}:{h['port']}")
+    except Exception:
+        pass
     fw_state, fw_evidence = _check_macos_firewall()
-    net_status = "FAIL" if open_tunnel_ports else ("PASS" if zones_configured and fw_state != "DISABLED" else "WARN")
+    bad_net = bool(open_tunnel_ports or tunnel_listeners)
+    net_status = "FAIL" if bad_net else ("PASS" if zones_configured and fw_state != "DISABLED" else "WARN")
     checks.append(
         IsoControlCheck(
             control_id="A.8.20 / A.8.22",
             domain="A.8 Technological",
-            title="Network Segmentation & Covert Tunnel Port Inspection",
-            title_zh="網路分段隔離 (三區) 與異常隧道埠口 (2207/2208) 監聽檢查",
+            title="Network Segmentation & Covert Tunnel Inspection (any port)",
+            title_zh="網路分段隔離 (三區) 與隱匿隧道監聽檢查（不限埠口，含 IOC 觀察清單）",
             status=net_status,
-            severity="critical" if open_tunnel_ports else "high",
+            severity="critical" if bad_net else "high",
             weight=10,
             evidence=(
                 f"zones={list(policy.network_zones.keys())}, "
-                f"listening_restricted_ports={open_tunnel_ports or 'none'}, {fw_evidence}"
+                f"tunnel_sockets_any_port={tunnel_listeners or 'none'}, "
+                f"ioc_watchlist_listening={open_tunnel_ports or 'none'}, {fw_evidence}"
             ),
             remediation=(
-                f"Terminate unauthorized tunnel listeners on ports {open_tunnel_ports} immediately and enable host firewall."
-                if open_tunnel_ports
+                f"Terminate unauthorized tunnel listeners {tunnel_listeners + [str(p) for p in open_tunnel_ports]} "
+                "immediately and enable host firewall."
+                if bad_net
                 else "Keep 3-zone segmentation configured and ensure host firewall (macOS ALF / ufw) is enabled."
             ),
         )

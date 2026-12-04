@@ -1,0 +1,32 @@
+{
+  "backend": "ollama",
+  "model": "hf.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF:IQ4_XS",
+  "images": {
+    "red": "sha256:ec8b266edbbdba5d11c4630f904a2935bd5dd842c6b5fb88ff63570c551703d1",
+    "blue": "sha256:045094f99882cf5e90c50d7836f9ea7236ca662680c04845b615ef17d95c5720"
+  },
+  "ollama_url": "http://127.0.0.1:11435",
+  "generation": {
+    "context_size": 4096,
+    "max_output_tokens": 512,
+    "think": false,
+    "timeout_seconds": 180.0
+  },
+  "schema": 1,
+  "rounds_requested": 2,
+  "rounds": [
+    {
+      "round": 1,
+      "status": "generator_error",
+      "error": "HTTPError: HTTP Error 530: "
+    }
+  ],
+  "totals": {
+    "ran": 0,
+    "rejected_before_run": 0,
+    "baseline_success": 0,
+    "blue_bypassed": 0,
+    "guarded_effects_unknown": 0
+  },
+  "findings": []
+}

@@ -37,8 +37,12 @@ class DarwinProcAPI:
         import ctypes.util
 
         self.ct = ctypes
-        self.lib = ctypes.CDLL(ctypes.util.find_library("proc"))
-        self.libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        proc_lib = ctypes.util.find_library("proc")
+        c_lib = ctypes.util.find_library("c")
+        if not proc_lib or not c_lib:
+            raise OSError("libproc/libc not available on this platform")
+        self.lib = ctypes.CDLL(proc_lib)
+        self.libc = ctypes.CDLL(c_lib)
 
         class BSDInfo(ctypes.Structure):
             _fields_ = [
@@ -62,12 +66,24 @@ class DarwinProcAPI:
     def info(self, pid: int) -> Optional[Dict[str, Any]]:
         bi = self.BSDInfo()
         n = self.lib.proc_pidinfo(pid, self.PROC_PIDTBSDINFO, self.ct.c_uint64(0), self.ct.byref(bi), self.ct.sizeof(bi))
-        if n != self.ct.sizeof(bi):
+        if n == self.ct.sizeof(bi):
+            # pbi_status: 1 SIDL, 2 SRUN, 3 SSLEEP, 4 SSTOP, 5 SZOMB
+            return {"ppid": int(bi.pbi_ppid), "uid": int(bi.pbi_uid), "tty": "??" if bi.e_tdev == self.NODEV else "tty",
+                    "stopped": int(bi.pbi_status) == 4, "zombie": int(bi.pbi_status) == 5,
+                    "start": f"{int(bi.pbi_start_tvsec)}.{int(bi.pbi_start_tvusec):06d}"}
+        # XNU proc_pidinfo returns 0 for zombie processes; check os.kill(pid, 0) first so
+        # non-existent or inaccessible processes return None without forking `ps`.
+        try:
+            os.kill(pid, 0)
+        except OSError:
             return None
-        # pbi_status: 1 SIDL, 2 SRUN, 3 SSLEEP, 4 SSTOP, 5 SZOMB
-        return {"ppid": int(bi.pbi_ppid), "uid": int(bi.pbi_uid), "tty": "??" if bi.e_tdev == self.NODEV else "tty",
-                "stopped": int(bi.pbi_status) == 4, "zombie": int(bi.pbi_status) == 5,
-                "start": f"{int(bi.pbi_start_tvsec)}.{int(bi.pbi_start_tvusec):06d}"}
+        out = _run(["ps", "-o", "ppid=,uid=,tty=,stat=", "-p", str(pid)])
+        parts = out.split()
+        if len(parts) >= 4 and parts[0].isdigit() and parts[1].isdigit() and parts[3].startswith("Z"):
+            return {"ppid": int(parts[0]), "uid": int(parts[1]),
+                    "tty": "??" if parts[2] == "??" else "tty",
+                    "stopped": False, "zombie": True, "start": ""}
+        return None
 
     def command(self, pid: int) -> str:
         import struct
@@ -139,6 +155,19 @@ class PosixHost(HostOS):
             if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                 pairs[int(parts[0])] = int(parts[1])
         return pairs
+
+    def pid_exists(self, pid: int) -> Optional[bool]:
+        if pid <= 0:
+            return None
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return None
+        return True
 
     _ROW_FIELDS = "pid=,ppid=,user=,tty=,lstart=,command="
 
@@ -255,8 +284,8 @@ class DarwinHost(PosixHost):
 
     def __init__(self) -> None:
         try:
-            api: Optional[Any] = DarwinProcAPI()
-        except OSError:
+            api: Optional[Any] = DarwinProcAPI() if sys.platform == "darwin" else None
+        except (OSError, TypeError, AttributeError):
             api = None
         super().__init__(api)
 

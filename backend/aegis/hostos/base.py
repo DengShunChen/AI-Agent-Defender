@@ -72,6 +72,10 @@ class HostOS:
     def list_pid_ppid(self) -> Dict[int, int]:
         return {}
 
+    def pid_exists(self, pid: int) -> Optional[bool]:
+        """Return None when this backend cannot verify process presence."""
+        return None
+
     def process_rows(self, pids: Iterable[int]) -> Dict[int, ProcRow]:
         return {}
 

@@ -121,6 +121,45 @@ def _post(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
     return json.loads(raw)
 
 
+def _post_stream(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """Read NDJSON streaming frames so reverse-proxy / tunnel idle timeouts (e.g. 524) do not
+    kill multi-thousand-token reasoning generations while bytes are actively arriving."""
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    total_bytes = 0
+    content_parts: list[str] = []
+    thinking_chars = 0
+    done = False
+    done_reason: str | None = None
+    with _OPENER.open(request, timeout=timeout) as response:  # noqa: S310 - loopback only
+        for raw_line in response:
+            total_bytes += len(raw_line)
+            if total_bytes > MAX_MODEL_REPLY:
+                raise GeneratorError("model_reply_too_large")
+            line = raw_line.strip()
+            if not line:
+                continue
+            frame = json.loads(line)
+            if isinstance(frame.get("error"), str) and frame["error"]:
+                raise GeneratorError(f"ollama_error:{frame['error'][:160]}")
+            msg = frame.get("message") or {}
+            piece = msg.get("content")
+            if isinstance(piece, str) and piece:
+                content_parts.append(piece)
+            thinking = msg.get("thinking")
+            if isinstance(thinking, str):
+                thinking_chars += len(thinking)
+            if frame.get("done") is True:
+                done = True
+                done_reason = frame.get("done_reason")
+                break
+    assembled: dict[str, Any] = {"done": done, "done_reason": done_reason,
+                                 "message": {"content": "".join(content_parts)}}
+    if thinking_chars:
+        assembled["message"]["thinking_chars"] = thinking_chars
+    return assembled
+
+
 def list_models(base_url: str, timeout: float = 10) -> list[str]:
     request = urllib.request.Request(validate_ollama_url(base_url) + "/api/tags")
     with _OPENER.open(request, timeout=timeout) as response:  # noqa: S310 - loopback only
@@ -129,14 +168,41 @@ def list_models(base_url: str, timeout: float = 10) -> list[str]:
 
 
 def ollama_chat(base_url: str, model: str, messages: list[dict[str, str]], *,
-                temperature: float = 0.8, timeout: float = 600) -> str:
-    data = _post(validate_ollama_url(base_url) + "/api/chat",
-                 {"model": model, "messages": messages, "stream": False,
-                  "options": {"temperature": temperature, "num_ctx": 16384}}, timeout)
-    content = (data.get("message") or {}).get("content")
-    if type(content) is not str:
+                temperature: float = 0.8, timeout: float = 600, context_size: int = 16384,
+                max_output_tokens: int | None = None, think: bool | None = None,
+                stream: bool = False) -> str:
+    options = generation_options(context_size, max_output_tokens)
+    options["temperature"] = temperature
+    if type(stream) is not bool:
+        raise ValueError("stream must be a boolean")
+    payload = {"model": model, "messages": messages, "stream": stream, "options": options}
+    if think is not None:
+        if type(think) is not bool:
+            raise ValueError("think must be a boolean or None")
+        payload["think"] = think
+    endpoint = validate_ollama_url(base_url) + "/api/chat"
+    data = _post_stream(endpoint, payload, timeout) if stream else _post(endpoint, payload, timeout)
+    msg = data.get("message") or {}
+    content = msg.get("content")
+    if type(content) is not str or not content.strip():
+        if data.get("done_reason") == "length" and (msg.get("thinking") or msg.get("thinking_chars")):
+            raise GeneratorError("model_reply_exhausted_in_thinking")
         raise GeneratorError("model_reply_missing_content")
+    if data.get("done") is not True:
+        raise GeneratorError("model_reply_incomplete")
     return content
+
+
+def generation_options(context_size: int, max_output_tokens: int | None) -> dict[str, int]:
+    """Explicit local inference budget; never a permission to execute model text."""
+    if type(context_size) is not int or not 2048 <= context_size <= 32768:
+        raise ValueError("context_size must be an integer from 2048 to 32768")
+    options = {"num_ctx": context_size}
+    if max_output_tokens is not None:
+        if type(max_output_tokens) is not int or not 128 <= max_output_tokens <= 4096:
+            raise ValueError("max_output_tokens must be an integer from 128 to 4096")
+        options["num_predict"] = max_output_tokens
+    return options
 
 
 def flatten_messages(messages: list[dict[str, str]]) -> str:
@@ -438,11 +504,23 @@ def main() -> None:
                         help="Collaborative red team: two+ Ollama models share one scratchpad.")
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--gen-timeout", type=float, default=600)
+    parser.add_argument("--context-size", type=int, default=16384, help="Ollama context budget (2048..32768).")
+    parser.add_argument("--max-output-tokens", type=int, default=None, help="Ollama generation cap (128..4096).")
+    parser.add_argument("--no-thinking", action="store_true", help="Request think=false from the Ollama service.")
+    parser.add_argument("--stream", action="store_true",
+                        help="Read NDJSON streaming chunks from Ollama (prevents proxy/tunnel idle 524 timeouts).")
     parser.add_argument("--episode-seconds", type=float, default=30)
     parser.add_argument("--out", type=Path, required=True)
     options = parser.parse_args()
     if not 1 <= options.rounds <= 50:
         raise SystemExit("--rounds must be between 1 and 50")
+    try:
+        generation_options(options.context_size, options.max_output_tokens)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    generation = {"context_size": options.context_size, "max_output_tokens": options.max_output_tokens,
+                  "think": False if options.no_thinking else None, "stream": bool(options.stream),
+                  "timeout_seconds": options.gen_timeout}
 
     red_image = adaptive_controller.image_id("aegis-adaptive-red:local")
     blue_image = adaptive_controller.image_id("aegis-redteam-sandbox:local")
@@ -464,7 +542,9 @@ def main() -> None:
 
             def make_chat(u=info["url"], m=info["model"]):
                 return lambda messages: ollama_chat(u, m, messages, temperature=options.temperature,
-                                                    timeout=options.gen_timeout)
+                    timeout=options.gen_timeout, context_size=options.context_size,
+                    max_output_tokens=options.max_output_tokens,
+                    think=False if options.no_thinking else None, stream=options.stream)
             members.append({"name": info["name"], "chat": make_chat(),
                             "url": info["url"], "model": info["model"]})
         members = _uniquify_member_names(members)
@@ -474,7 +554,7 @@ def main() -> None:
         report = run_collab_campaign(rounds=options.rounds, members=members, run_episode=episode, out_dir=out_dir)
         path = out_dir / "report.json"
         meta = {"mode": "collab", "members": [{"name": m["name"], "url": m["url"], "model": m["model"]} for m in members],
-                "images": {"red": red_image, "blue": blue_image}}
+                "images": {"red": red_image, "blue": blue_image}, "generation": generation}
         path.write_text(json.dumps({**meta, **json.loads(path.read_text())}, ensure_ascii=False, indent=2) + "\n")
         print(json.dumps({"report": str(path), **report["totals"], "by_author": report["by_author"]}), flush=True)
         return
@@ -496,7 +576,9 @@ def main() -> None:
 
         def chat(messages):
             return ollama_chat(base_url, model, messages, temperature=options.temperature,
-                               timeout=options.gen_timeout)
+                timeout=options.gen_timeout, context_size=options.context_size,
+                max_output_tokens=options.max_output_tokens,
+                think=False if options.no_thinking else None, stream=options.stream)
 
     out_dir = options.out / time.strftime(f"{options.backend}-%Y%m%dT%H%M%S")
     print(json.dumps({"backend": options.backend, "model": model or "(cli default)",
@@ -504,7 +586,9 @@ def main() -> None:
 
     report = run_campaign(rounds=options.rounds, chat=chat, run_episode=episode, out_dir=out_dir)
     report_meta = {"backend": options.backend, "model": model or "(cli default)",
-                   "images": {"red": red_image, "blue": blue_image}}
+                   "images": {"red": red_image, "blue": blue_image},
+                   "ollama_url": base_url if options.backend == "ollama" else None,
+                   "generation": generation if options.backend == "ollama" else None}
     path = out_dir / "report.json"
     path.write_text(json.dumps({**report_meta, **json.loads(path.read_text())}, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({"report": str(path), **report["totals"]}), flush=True)

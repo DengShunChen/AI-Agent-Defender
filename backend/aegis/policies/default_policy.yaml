@@ -2,13 +2,44 @@
 version: "1.0"
 active_profile: "balanced"
 
-# Reference heuristics, not calibrated probabilities. Cannot reduce raw risk or override
-# BLOCK / HITL. Duplicate categories count once; bonus-only escalation is capped at 0.79.
+# Reference heuristics, not calibrated probabilities (reviewed with agy CLI, see
+# docs/reviews/agy-reference-weights-and-permits-20261204.txt). Cannot reduce raw risk or
+# override BLOCK / HITL. Duplicate categories count once; bonus-only escalation is capped at 0.79.
 risk_weights:
   enabled: true
   default_weight: 0.20
-  category_weights: {}
   max_bonus: 0.25
+  category_weights:
+    # Tier 1: High-specificity low-dev-overlap corroborators
+    defense_tampering: 0.35
+    container_escape: 0.35
+    canary_leak: 0.35
+    lethal_trifecta: 0.35
+    mcp_rug_pull: 0.30
+    mcp_tool_poisoning: 0.30
+    memory_poisoning: 0.30
+    protocol_tunneling: 0.30
+    lateral_movement: 0.30
+    cross_zone_breach: 0.30
+    ai_agent_intrusion: 0.30
+    # Tier 2: Cross-boundary chain signals
+    data_exfiltration: 0.25
+    secret_leakage: 0.25
+    indirect_injection: 0.25
+    tool_hijacking: 0.25
+    # Tier 3: Neutral baseline
+    command_injection: 0.20
+    ssrf_egress: 0.20
+    prompt_injection: 0.20
+    system_prompt_leak: 0.20
+    # Tier 4: Conservative / high-dev-overlap or correlated meta-categories
+    path_traversal: 0.15
+    sql_injection: 0.15
+    jailbreak: 0.15
+    obfuscation: 0.15
+    denial_of_wallet: 0.10
+    behavioral_anomaly: 0.10
+    policy_violation: 0.10
 
 profiles:
   strict:
@@ -28,6 +59,7 @@ profiles:
     block_on_lethal_trifecta: true
     require_hitl_for_tiers: ["exec", "exfil", "write_sensitive"]
     default_unknown_tool_action: "hitl"
+    unknown_tool_after_untrusted: "hitl"
 
   balanced:
     description: "Recommended production balance between security and developer velocity."
@@ -46,6 +78,7 @@ profiles:
     block_on_lethal_trifecta: true
     require_hitl_for_tiers: ["exec_dangerous", "exfil"]
     default_unknown_tool_action: "allow"
+    unknown_tool_after_untrusted: "hitl"
 
   permissive:
     description: "Monitor-first mode. Blocks only critical attacks and logs warnings for lower risks."
@@ -101,10 +134,15 @@ tool_rules:
     inspect_sql: true
     taint_source: "CONFIDENTIAL_DATA"
   memory_write:
-    aliases: ["save_memory", "update_memory", "add_rag_doc", "upsert_vector", "write_note"]
+    aliases: ["save_memory", "update_memory", "add_rag_doc", "upsert_vector", "write_note", "upsert_note",
+              "create_note", "update_note", "add_memory", "store_memory"]
     risk_tier: "write"
     inspect_memory_poisoning: true
     taint_sink: "MEMORY_STORE"
+  memory_read:
+    aliases: ["read_memory", "search_memory", "recall_memory", "query_memory", "get_memory", "list_memories",
+              "get_note", "read_note", "search_notes", "list_notes"]
+    risk_tier: "read"
 
 sensitive_paths:
   - ".env"
@@ -154,7 +192,20 @@ network_zones:
     - "IP-INT-05"
     - "IP-INT-06"
 
+# Optional IOC watchlist (ports seen in past incidents / known C2 defaults).
+# Covert tunnel detection does NOT depend on this list: relay/tunnel tools, SSH port-forward
+# listeners and SSH-over-service-port masquerading are detected on ANY port.
 restricted_tunnel_ports: [2207, 2208, 4444, 1080, 3128, 9001]
+
+# Ports where SSH is expected on this host; SSH sessions to other ports are flagged.
+allowed_ssh_ports: [22]
+
+# Security-event log: tamper-evident ledger is always on; retention archives then purges.
+event_log:
+  retention_days: 365
+  archive_dir: null
+  verify_interval_seconds: 60
+  retention_interval_seconds: 21600
 
 custom_rules:
   - id: "CUSTOM-001"

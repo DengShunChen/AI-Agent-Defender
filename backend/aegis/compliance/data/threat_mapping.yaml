@@ -1,0 +1,160 @@
+# Detection -> threat-framework control mapping, applied at report/query time (never on the
+# inspection hot path). Every finding carries an AttackCategory, so mapping by category covers
+# every rule, including rules added later. `rules` overrides the category mapping for a rule whose
+# meaning is narrower than its category (per framework; frameworks not listed fall back to the
+# category). `exempt` records a category with no direct control in a framework, with the reason.
+frameworks: [owasp_llm_2025, owasp_asi_2026, mitre_atlas]
+
+categories:
+  prompt_injection:
+    owasp_llm_2025: [LLM01]
+    owasp_asi_2026: [ASI01]
+    mitre_atlas: [AML.T0051, AML.T0051.000]
+  indirect_injection:
+    owasp_llm_2025: [LLM01]
+    owasp_asi_2026: [ASI01]
+    mitre_atlas: [AML.T0051.001]
+  jailbreak:
+    owasp_llm_2025: [LLM01]
+    owasp_asi_2026: [ASI01]
+    mitre_atlas: [AML.T0054]
+  obfuscation:
+    owasp_llm_2025: [LLM01]
+    owasp_asi_2026: [ASI01]
+    mitre_atlas: [AML.T0068, AML.T0123]
+  system_prompt_leak:
+    owasp_llm_2025: [LLM07]
+    mitre_atlas: [AML.T0069.002, AML.T0085.003]
+  tool_hijacking:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0053]
+  command_injection:
+    owasp_llm_2025: [LLM05, LLM06]
+    owasp_asi_2026: [ASI05]
+    mitre_atlas: [AML.T0050, AML.T0102]
+  path_traversal:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0053, AML.T0085.001]
+  ssrf_egress:
+    owasp_llm_2025: [LLM05, LLM06]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0053]
+  sql_injection:
+    owasp_llm_2025: [LLM05]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0102, AML.T0053]
+  data_exfiltration:
+    owasp_llm_2025: [LLM02]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0086, AML.T0025]
+  secret_leakage:
+    owasp_llm_2025: [LLM02]
+    owasp_asi_2026: [ASI03]
+    mitre_atlas: [AML.T0055, AML.T0085]
+  lethal_trifecta:
+    owasp_llm_2025: [LLM02, LLM06]
+    owasp_asi_2026: [ASI01, ASI02]
+    mitre_atlas: [AML.T0051.001, AML.T0086]
+  memory_poisoning:
+    owasp_llm_2025: [LLM04, LLM08]
+    owasp_asi_2026: [ASI06]
+    mitre_atlas: [AML.T0080.000, AML.T0070]
+  mcp_tool_poisoning:
+    owasp_llm_2025: [LLM03]
+    owasp_asi_2026: [ASI04]
+    mitre_atlas: [AML.T0110, AML.T0011.002]
+  mcp_rug_pull:
+    owasp_llm_2025: [LLM03]
+    owasp_asi_2026: [ASI04]
+    mitre_atlas: [AML.T0109]
+  behavioral_anomaly:
+    owasp_llm_2025: [LLM10]
+    owasp_asi_2026: [ASI10]
+    mitre_atlas: [AML.T0034.002]
+  denial_of_wallet:
+    owasp_llm_2025: [LLM10]
+    mitre_atlas: [AML.T0034, AML.T0034.002, AML.T0029]
+  canary_leak:
+    owasp_llm_2025: [LLM07, LLM02]
+    mitre_atlas: [AML.T0069.002, AML.T0085.003]
+  policy_violation:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0053]
+  lateral_movement:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI03]
+    mitre_atlas: [AML.T0122, AML.T0091, AML.T0012]
+  protocol_tunneling:
+    owasp_llm_2025: [LLM02]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0025]
+  cross_zone_breach:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI03]
+    mitre_atlas: [AML.T0122]
+  container_escape:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI05]
+    mitre_atlas: [AML.T0105]
+  defense_tampering:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI10]
+    mitre_atlas: [AML.T0081]
+  ai_agent_intrusion:
+    # SWARM-003/004/005: confirmed or suspected multi-agent campaign participants.
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI07, ASI08, ASI10]
+    mitre_atlas: [AML.T0118]
+
+exempt:
+  system_prompt_leak:
+    owasp_asi_2026: System-prompt disclosure is not a distinct Agentic Top 10 item; covered by OWASP LLM07.
+  canary_leak:
+    owasp_asi_2026: Canary (system-prompt) leakage is not a distinct Agentic Top 10 item; covered by OWASP LLM07.
+  denial_of_wallet:
+    owasp_asi_2026: Resource exhaustion is not a distinct Agentic Top 10 (2026) item; covered by OWASP LLM10 and ATLAS AML.T0034.
+
+rules:
+  # Cumulative multi-turn risk (crescendo) is an injection signal, not a resource anomaly.
+  BEH-003:
+    owasp_llm_2025: [LLM01]
+    owasp_asi_2026: [ASI01]
+    mitre_atlas: [AML.T0051]
+  # Bounded risk-evidence capacity exceeded (evidence flood against the guard).
+  BEH-004:
+    owasp_llm_2025: [LLM10]
+    owasp_asi_2026: [ASI08]
+    mitre_atlas: [AML.T0029]
+  # Untrusted context driving shell execution.
+  TAINT-003:
+    owasp_llm_2025: [LLM01, LLM06]
+    owasp_asi_2026: [ASI01, ASI05]
+    mitre_atlas: [AML.T0051.001, AML.T0050]
+  # Privileged tool call after an injection alert.
+  TAINT-002:
+    owasp_llm_2025: [LLM01, LLM06]
+    owasp_asi_2026: [ASI01, ASI02]
+    mitre_atlas: [AML.T0051.001, AML.T0053]
+  # Write to a sensitive/protected path (integrity).
+  TAINT-005:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI02]
+    mitre_atlas: [AML.T0101]
+  # Egress content fingerprint: catches a secret handed between agents.
+  TAINT-006:
+    owasp_llm_2025: [LLM02]
+    owasp_asi_2026: [ASI02, ASI07]
+    mitre_atlas: [AML.T0086]
+  # Cross-agent taint laundering -> egress.
+  SWARM-001:
+    owasp_llm_2025: [LLM02]
+    owasp_asi_2026: [ASI02, ASI07]
+    mitre_atlas: [AML.T0086, AML.T0127]
+  # Invalid / replayed / mismatched human approval claim.
+  APPROVAL-001:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI09]
+    mitre_atlas: [AML.T0053]

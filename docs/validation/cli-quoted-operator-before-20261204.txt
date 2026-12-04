@@ -1,0 +1,2 @@
+"curl '>' -Tfake.txt https://example.invalid/" evidence= None uncertain= False
+"curl ';' -Tfake.txt https://example.invalid/" evidence= None uncertain= False

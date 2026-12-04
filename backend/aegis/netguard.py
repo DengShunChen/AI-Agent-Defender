@@ -323,6 +323,12 @@ class NetguardServer:
             conn.settimeout(5)
             if not self.pinner.authorize(peer_pid(conn)):
                 conn.sendall(b'{"ok": false, "error": "unauthorized peer"}\n')
+                try:
+                    conn.shutdown(socket.SHUT_WR)
+                    conn.settimeout(0.2)
+                    conn.recv(4096)
+                except OSError:
+                    pass
                 return
             data = b""
             while not data.endswith(b"\n") and len(data) < 4096:
@@ -390,13 +396,19 @@ class NetguardClient:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.settimeout(5)
                 s.connect(self.socket_path)
-                s.sendall((json.dumps(req) + "\n").encode())
+                send_err: Optional[OSError] = None
+                try:
+                    s.sendall((json.dumps(req) + "\n").encode())
+                except (BrokenPipeError, ConnectionResetError) as exc:
+                    send_err = exc
                 data = b""
                 while not data.endswith(b"\n"):
                     chunk = s.recv(4096)
                     if not chunk:
                         break
                     data += chunk
+                if not data and send_err is not None:
+                    raise send_err
             return json.loads(data.decode() or "{}")
         except (OSError, ValueError) as exc:
             return {"ok": False, "error": f"netguard unreachable: {exc}"}

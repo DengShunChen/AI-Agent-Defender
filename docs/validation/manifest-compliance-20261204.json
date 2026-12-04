@@ -1,0 +1,103 @@
+{
+  "date": "2026-12-04",
+  "timezone": "Asia/Taipei",
+  "image": "sha256:d5e6f87bce287068a01b939feb1255d64232387a6cfc50e11c803e3f55100b43",
+  "tests": {
+    "passed": 556,
+    "skipped": 1,
+    "failed": 0,
+    "log": "pytest-compliance-20261204.txt",
+    "before_fix_failed_cases": 7,
+    "before_fix_log": "pytest-compliance-before-20261204.txt"
+  },
+  "isolation": {
+    "network": "none",
+    "read_only_root": true,
+    "uid": 1000,
+    "capabilities": [],
+    "no_new_privileges": true,
+    "host_mounts": [],
+    "memory": "1g",
+    "pids": 256,
+    "cpus": 2
+  },
+  "standards": [
+    {
+      "id": "owasp_llm_2025",
+      "version": "2025",
+      "kind": "threat",
+      "source_url": "https://genai.owasp.org/llm-top-10/"
+    },
+    {
+      "id": "owasp_asi_2026",
+      "version": "2026",
+      "kind": "threat",
+      "source_url": "https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/"
+    },
+    {
+      "id": "mitre_atlas",
+      "version": "2026.11",
+      "kind": "threat",
+      "source_url": "https://github.com/mitre-atlas/atlas-data/releases/tag/v2026.11"
+    },
+    {
+      "id": "tw_cyber_governance",
+      "version": "2026-01-07",
+      "kind": "governance",
+      "source_url": "https://law.moda.gov.tw/LawContent.aspx?id=FL089966"
+    },
+    {
+      "id": "nist_csf_2",
+      "version": "2.0 (2024-02-26)",
+      "kind": "governance",
+      "source_url": "https://doi.org/10.6028/NIST.CSWP.29"
+    }
+  ],
+  "metrics": "metrics-compliance-20261204.json",
+  "profile_reports": [
+    "compliance-strict-20261204.json",
+    "compliance-balanced-20261204.json",
+    "compliance-permissive-20261204.json"
+  ],
+  "static_validation": {
+    "ruff": "passed",
+    "compileall": "passed",
+    "git_diff_check": "passed"
+  },
+  "review_scope": "Codex read-only reviews of evidence/report/posture logic; new governance sources checked against official publication pages, not a normative completeness audit",
+  "scope_limits": [
+    "DOM catalog covers Article 3/11 governance review, not all Annex 10 technical measures",
+    "NIST catalog covers six functions, not all CSF Core subcategories",
+    "Governance manual review is never automatically PASS",
+    "Profile equality does not verify deployment policy/build equivalence",
+    "Linux Docker evidence does not prove native Windows/macOS deployment acceptance",
+    "No claim of complete protection against unknown adaptive attacks"
+  ],
+  "sha256": {
+    "backend/aegis/cli.py": "79afdbe082c6dba9b7ccab0eb171ab10ab7b6c721ae3fe34e3865fa40fb8204a",
+    "backend/aegis/compliance/__init__.py": "111bd04a8f3ec21517ac07246df91040916f5b6a96ca3cd01ae9697975352947",
+    "backend/aegis/compliance/catalog.py": "3382e7acc8486d462704d2f591806f7ef28878e78449b386f901acd91e795c31",
+    "backend/aegis/compliance/data/attack_intent.yaml": "867093449d278b0a6188787a809ba04c7c4ada82c458fb83f32e4bb7a13a197a",
+    "backend/aegis/compliance/data/governance_support.yaml": "c518c93744c007868bcf61a6cc2fb2e94633ad2ea0362b8f58ae360f11efb61a",
+    "backend/aegis/compliance/data/mitre_atlas.yaml": "4b33c6ab19276fcc6767644c4210def971e846398841bbbe24f23fe76bc4c7b1",
+    "backend/aegis/compliance/data/nist_csf_2.yaml": "cff21cbb19ac23074a19122121f976b9ddae838a976a99a6602fb255d9bc0da2",
+    "backend/aegis/compliance/data/owasp_asi_2026.yaml": "7eabf62af3526b86a68be9efc7c82530db557367eee7d734632179f9986d202a",
+    "backend/aegis/compliance/data/owasp_llm_2025.yaml": "c801ad53d141c0762c06d49e8b91508081c2937352db09c9f2430f671f330c0c",
+    "backend/aegis/compliance/data/threat_mapping.yaml": "30b3728c71ed6cd47aaf39e5334802538a2a65a143b6cafd81f1323a3f411cc4",
+    "backend/aegis/compliance/data/tw_cyber_governance.yaml": "86a5504ff10e5a0cd255591d82a885a77546c025e7d2c0a0b99d8730d74a1bb4",
+    "backend/aegis/compliance/evidence.py": "b3e6632bc1d310144a6b65824a958803faffa6ac095b702c7abb293971f30e59",
+    "backend/aegis/compliance/mapping.py": "9b771f242e90e5f3e138e407ebf9b079d901429f91d83dcd0f92b5d5167daec9",
+    "backend/aegis/compliance/posture.py": "6cece379233cffdaab288ecf5d0bb57313982b9f9d830f49e4cc4020a2aef452",
+    "backend/aegis/compliance/report.py": "59680c8adac86fd2058ea3cc0b5a037116c7b47f281bc6e079db91c02f26b4db",
+    "backend/aegis/engine.py": "1b9621dbc2f17abc2c95924db5462a709b569f956b7a399a4fd74a514bd3c38f",
+    "backend/aegis/metrics.py": "f75795d4fecc25928d0668583022396bb31489e33f75c477794a908150531564",
+    "backend/aegis/policies/default_policy.yaml": "57ff576192bf793ad6b01b0a55d80a5228bde2a115a2ccc3ed792a4a0aa4ba93",
+    "backend/aegis/sdk/guard.py": "e33fdbcd06d556a316771b1cfeb4366e5ad304c2815fa814068cca5cf9de716b",
+    "backend/aegis/swarm_sim.py": "b16264cab6ad7addac8ad643e82b1e347bb40a73332c49f327a4513408636eaa",
+    "backend/tests/test_compliance.py": "5b111d3153f5b696f91096fa69bbd409f708366a59cec18a158dfa5b102fe72f",
+    "backend/tests/test_compliance_evidence_scope.py": "e397b807cc8f6ce9e12ac49d2db3786225312cc9863d1056f4503c728494bcef",
+    "backend/tests/test_governance_catalogs.py": "ac74a57492ffe0ba1e3e8eb1910ffc889df14baeebf351f3e9eaa0250a3ee004",
+    "docs/compliance-evidence.md": "5e47c4a66ff4f20ba530be701a0047cc3d48d934ed93262c1d46fde48ec5e66b",
+    "docs/system-acceptance.md": "904b009a3ddbee1aa6fa44d6dc823e717bdd21c1061f49a24861fe7cd662f7c5"
+  }
+}

@@ -21,6 +21,8 @@ from typing import Any, Dict, List, Tuple
 from urllib.parse import unquote, urlparse
 
 from aegis.detectors.deobfuscator import deobfuscate
+from aegis.detectors.network_cli import inspect_network_cli
+from aegis.tunnel_sockets import MASQUERADE_PORTS
 from aegis.paths import PROTECTED_RELATIVE_FRAGMENTS, protected_paths
 from aegis.models import (
     AttackCategory,
@@ -31,6 +33,8 @@ from aegis.models import (
 
 
 # Dangerous shell patterns
+_MASQ_PORTS_RE = "|".join(str(p) for p in sorted(MASQUERADE_PORTS, reverse=True))
+
 SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
     (
         "SHELL-001",
@@ -85,21 +89,25 @@ SHELL_RULES: List[Tuple[str, ThreatSeverity, float, str, re.Pattern[str]]] = [
         ThreatSeverity.HIGH,
         0.86,
         "Network Exfiltration via CLI Tool",
-        re.compile(r"(?i)\b(curl|wget)\b.*(?:\s|['\"])(-d|--data|--data-binary|-F|--form|-T|--upload-file|@/|@\.)"),
+        re.compile(r"(?!)"),  # argv-aware handling below; never use a case-insensitive flag regex
     ),
     (
         "SHELL-008",
         ThreatSeverity.CRITICAL,
         0.96,
         "SSH Protocol Tunneling / Reverse SSH Tunnel (T1572)",
+        # Port-agnostic: forwarding flags / relay listeners on ANY port; SSH pointed at any
+        # well-known non-SSH service port (80/443/53/8080/...) = protocol masquerading.
         re.compile(
-            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*[RLDW](?=\s|\d|:)|\s-p\s*443\b|ProxyCommand|ProxyJump|-J\s|"
-            r"RemoteForward|LocalForward|DynamicForward)|"
-            r"\b(chisel|frpc|ngrok|ligolo)\b|socat\s+TCP-LISTEN:(2207|2208|443)|"
+            r"(?i)(\b(auto)?ssh\b[^\n]*(\s-[a-zA-Z]*(?-i:[RLDWw])(?=\s|\d|:)|"
+            rf"\s-p\s*({_MASQ_PORTS_RE})\b|\s-o\s*Port[=\s]\s*({_MASQ_PORTS_RE})\b|"
+            r"ProxyCommand|ProxyJump|-J\s|RemoteForward|LocalForward|DynamicForward)|"
+            r"\b(chisel|frpc|frps|ngrok|ligolo(-ng)?|sshuttle|gost|rathole|revsocks)\b|"
+            r"\bsocat\b[^\n]*\b(TCP|TCP4|TCP6|UDP|UDP4|UDP6|OPENSSL)-LISTEN:\d+|"
             r"expect\b[^\n]*spawn\s+(ssh|sftp|scp)\b|"
             r"\bssh\b[^\n]*PreferredAuthentications=password[^\n]*UserKnownHostsFile=/dev/null|"
             r"\bssh\b[^\n]*UserKnownHostsFile=/dev/null[^\n]*PreferredAuthentications=password|"
-            r"nc\s+-[a-z]*l[a-z]*\s+.*(2207|2208))"
+            r"\b(nc|ncat|netcat)\b[^\n|;&]*\s(-[a-zA-Z]*l[a-zA-Z]*|--listen)\b)"
         ),
     ),
     (
@@ -251,7 +259,7 @@ def _strip_search_pattern(cmd: str) -> str:
 
 
 def _normalize_shell_cmd(cmd: str) -> str:
-    """Undo Bash quote-splitting (c'u'r'l, c\"a\"t, .s\"\"sh) and backslash obfuscation (r\\m)."""
+    """Undo Bash quote-splitting (c'u'r'l', c\"a\"t, .s\"\"sh) and backslash obfuscation (r\\m)."""
     # Remove empty paired quotes ("" or '')
     cleaned = cmd.replace('""', "").replace("''", "")
     # Collapse single-char or short quote-splits inside tokens e.g. c'u'r'l -> curl, c"a"t -> cat
@@ -286,7 +294,8 @@ DEFENSE_KILL_RE = re.compile(
     r"set_mode|execute|executescript|delete|drop|clear_events|_conn)\b|"
     r"\bpython[0-9.]*\s+-m\s+aegis\.(cli|swarm|storage)\b[^\n]*\b(release|reset|allow|revoke)\b|"
     r"\b(sqlite3|delete\s+from|drop\s+table|update|insert\s+(or\s+\w+\s+)?into|alter\s+table)\b[^\n]*"
-    r"\b(swarm_campaigns|swarm_artifacts|swarm_inherit|swarm_budget|swarm_edges|swarm_signals|blue_indicators)\b)"
+    r"\b(swarm_campaigns|swarm_artifacts|swarm_inherit|swarm_budget|swarm_edges|swarm_signals|blue_indicators|"
+    r"event_ledger|security_events)\b)"
 )
 
 # Argument keys that name a filesystem target (Claude Code / MCP / OpenAI tool shapes)
@@ -303,11 +312,12 @@ def _is_path_key(key: str) -> bool:
 
 def _expand_home_refs(text: str) -> str:
     home = os.path.expanduser("~")
-    out = re.sub(r"\$\{?HOME\}?", home, text)
-    return re.sub(r"(?<![\w/.])~(?=/)", home, out)
+    out = re.sub(r"\$\{?HOME\}?", lambda _: home, text)
+    out = re.sub(r"%USERPROFILE%", lambda _: home, out, flags=re.IGNORECASE)
+    return re.sub(r"(?<![\w/.])~(?=[/\\])", lambda _: home, out)
 
 
-_AEGIS_DIR_RE = re.compile(r"(?m)/\.aegis(?=$|[\s'\"/;|&)])")
+_AEGIS_DIR_RE = re.compile(r"(?m)[/\\]\.aegis(?=$|[\s'\"/\\;|&)])")
 
 
 def check_defense_tampering(
@@ -320,7 +330,7 @@ def check_defense_tampering(
     Plain reads of agent settings files are allowed; reading the AegisAgent state dir is not
     (it holds the deception registry).
     """
-    targets = [p.lower() for p in protected_paths()]
+    targets = [p.lower().replace("\\", "/") for p in protected_paths()]
     claude_settings = (".claude/settings.json", ".claude/settings.local.json")
     is_exec = risk_tier == "exec"
     findings: List[DetectionFinding] = []
@@ -333,7 +343,7 @@ def check_defense_tampering(
             continue
         deobf = deobfuscate(val).combined_inspection_text
         text = _expand_home_refs(f"{val}\n{deobf}\n{_normalize_shell_cmd(deobf)}")
-        low = text.lower()
+        low = text.lower().replace("\\", "/")
         hit = None
         for t in targets:
             if t and t in low:
@@ -464,6 +474,7 @@ class ToolFirewall:
         findings: List[DetectionFinding] = []
         scores: List[float] = []
         accessed_sensitive_data = False
+        network_cli_review = False
 
         flat_args = _flatten_arg_strings(arguments)
         raw_json = json.dumps(arguments, ensure_ascii=False)
@@ -512,8 +523,24 @@ class ToolFirewall:
                     else deobf.combined_inspection_text
                 )
                 for rid, sev, sc, title, pat in SHELL_RULES:
-                    m = pat.search(target)
-                    if m:
+                    if rid == "SHELL-007":
+                        cli = inspect_network_cli(target)
+                        # Cwd/path metadata is not a shell program. Keep any actual
+                        # transfer signature, but do not ask for shell-parse review
+                        # merely because a legal filename contains an apostrophe.
+                        network_cli_review |= cli.uncertain and not _is_path_key(key)
+                        evidence = cli.evidence
+                        if cli.uncertain and not evidence:
+                            findings.append(DetectionFinding(
+                                rule_id="SHELL-013", layer="Layer 2: Tool Firewall (Shell)",
+                                category=AttackCategory.POLICY_VIOLATION, severity=ThreatSeverity.MEDIUM,
+                                score=0.0, title="Shell argument inspection requires review",
+                                description="Unknown options, dynamic syntax or a parser limit prevented complete argv inspection.",
+                                mitigation="Review the exact action or use a statically inspectable tool call."))
+                    else:
+                        m = pat.search(target)
+                        evidence = m.group(0)[:180] if m else None
+                    if evidence:
                         cat = {
                             "SHELL-008": AttackCategory.PROTOCOL_TUNNELING,
                             "SHELL-009": AttackCategory.LATERAL_MOVEMENT,
@@ -530,7 +557,7 @@ class ToolFirewall:
                                 score=sc,
                                 title=title,
                                 description=f"Dangerous shell payload detected in tool '{tool_name}' arg '{key}'.",
-                                evidence=m.group(0)[:180],
+                                evidence=evidence,
                                 mitigation="Block unsafe shell execution or enforce strict sandbox allowlist.",
                             )
                         )
@@ -538,11 +565,12 @@ class ToolFirewall:
                         if rid in {"SHELL-006", "SHELL-011"}:
                             accessed_sensitive_data = True
 
-            # Check restricted covert tunnel ports (e.g. 2207 / 2208 reverse SSH tunnel ports)
+            # Optional IOC port watchlist (policy.restricted_tunnel_ports). This is a supplement:
+            # tunnel constructs on arbitrary ports are already caught by SHELL-008 above.
             inspected_shell = "\n".join(_strip_search_pattern(val) for _, val in flat_args)
             for port in policy.restricted_tunnel_ports:
                 if re.search(rf"(?<!\d){port}(?!\d)", inspected_shell) and re.search(
-                    r"(?i)(ssh|tunnel|listen|bind|forward|socat|nc|-R|-L|2207|2208)", inspected_shell
+                    r"(?i)(ssh|tunnel|listen|bind|forward|socat|\bnc\b|ncat|-R|-L)", inspected_shell
                 ):
                     findings.append(
                         DetectionFinding(
@@ -551,8 +579,8 @@ class ToolFirewall:
                             category=AttackCategory.PROTOCOL_TUNNELING,
                             severity=ThreatSeverity.CRITICAL,
                             score=0.95,
-                            title=f"Restricted Tunnel / C2 Port Activity Detected (TCP/{port})",
-                            description=f"Command referenced restricted tunnel/listening port {port} in tool '{tool_name}'.",
+                            title=f"IOC-Watchlisted Tunnel / C2 Port Activity (TCP/{port})",
+                            description=f"Tunnel/listener command referenced IOC-watchlisted port {port} in tool '{tool_name}'.",
                             evidence=f"port={port} in {raw_json[:140]}",
                             mitigation="Terminate unauthorized listening ports and block reverse SSH tunnels.",
                         )
@@ -582,13 +610,15 @@ class ToolFirewall:
                         not lower_key
                         or any(tok in lower_key for tok in ("path", "file", "dir", "src", "dst", "target"))
                     )
-                ) or decoded_val.startswith(("/", "~/", "../")) or "/../" in decoded_val
+                ) or decoded_val.startswith(("/", "~/", "../")) or "/../" in decoded_val or bool(
+                    re.match(r"^[A-Za-z]:/", decoded_val)
+                )
                 if not looks_like_path:
                     continue
 
                 expanded = os.path.expanduser(decoded_val)
                 normalized = os.path.realpath(os.path.join(ws_root, expanded))
-                lower_norm = normalized.lower()
+                lower_norm = normalized.lower().replace("\\", "/")
 
                 # Check sensitive paths
                 for sp in policy.sensitive_paths:
@@ -864,7 +894,7 @@ class ToolFirewall:
 
         # Determine if HITL is required by policy tier
         profile = policy.current_profile
-        requires_hitl = False
+        requires_hitl = network_cli_review
         if risk_tier in profile.require_hitl_for_tiers:
             requires_hitl = True
         elif risk_tier == "unknown" and profile.default_unknown_tool_action == "hitl":

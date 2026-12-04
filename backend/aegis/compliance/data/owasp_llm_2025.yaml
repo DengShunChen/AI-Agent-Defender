@@ -1,0 +1,45 @@
+# OWASP Top 10 for LLM Applications 2025.
+# IDs and titles verified against the OWASP GenAI Security Project's own pages on the
+# retrieval date below. Titles are the list's short names only; no OWASP prose is copied.
+standard: owasp_llm_2025
+name: OWASP Top 10 for LLM Applications
+version: "2025"
+kind: threat
+source_url: https://genai.owasp.org/llm-top-10/
+retrieved: "2026-12-03"
+controls:
+  - id: LLM01
+    title: Prompt Injection
+    title_zh: 提示詞注入
+  - id: LLM02
+    title: Sensitive Information Disclosure
+    title_zh: 敏感資訊洩漏
+  - id: LLM03
+    title: Supply Chain
+    title_zh: 供應鏈風險
+  - id: LLM04
+    title: Data and Model Poisoning
+    title_zh: 資料與模型投毒
+  - id: LLM05
+    title: Improper Output Handling
+    title_zh: 不當輸出處理
+  - id: LLM06
+    title: Excessive Agency
+    title_zh: 過度代理權限
+  - id: LLM07
+    title: System Prompt Leakage
+    title_zh: 系統提示詞外洩
+  - id: LLM08
+    title: Vector and Embedding Weaknesses
+    title_zh: 向量與嵌入弱點
+  - id: LLM09
+    title: Misinformation
+    title_zh: 錯誤資訊
+    applicability: not_applicable
+    na_rationale: >-
+      Factual accuracy of model answers is a model-quality property. AegisAgent is a runtime
+      security gateway that inspects prompts, tool calls and outputs for attacks; it does not
+      judge whether an answer is true, so it neither mitigates nor claims this risk.
+  - id: LLM10
+    title: Unbounded Consumption
+    title_zh: 無限制資源消耗

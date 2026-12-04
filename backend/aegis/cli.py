@@ -336,6 +336,90 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
     sys.exit(0 if report.fail_count == 0 else 2)
 
 
+@main.command("compliance")
+@click.option("--standard", "standards", multiple=True,
+              type=click.Choice([
+                  "owasp_llm_2025", "owasp_asi_2026", "mitre_atlas",
+                  "tw_cyber_governance", "tw_cyber_security_act",
+                  "nist_csf_2", "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+              ]),
+              help="Standard(s) to report on (default: all).")
+@click.option("--evidence", "evidence_paths", multiple=True, type=click.Path(exists=True, path_type=Path),
+              help="Sandbox evidence file(s): run_redteam.sh metrics JSON and/or victim report.json.")
+@click.option("--profile", type=click.Choice(["strict", "balanced", "permissive"]), default=None,
+              help="Evaluate posture for this policy profile instead of the active one.")
+@click.option("--json-out", "json_out", is_flag=True, default=False, help="Print the raw JSON report.")
+@click.option("--save-report", type=click.Path(path_type=Path), default=None, help="Save JSON report to path.")
+def compliance(standards: tuple, evidence_paths: tuple, profile: str | None, json_out: bool,
+               save_report: Path | None) -> None:
+    """Security-standard checks: OWASP LLM Top 10 2025, OWASP Agentic Top 10 2026, MITRE ATLAS.
+
+    Maps detections to controls, audits the deployed configuration, and (with --evidence from a
+    sandbox run) shows which controls are demonstrated by test results. Not a certification.
+    """
+    from aegis.compliance import build_combined_report, load_evidence
+
+    engine = AegisEngine(db_path=default_db_path())
+    if profile:
+        engine.policy_manager.set_active_profile(profile)
+    evidence = load_evidence(list(evidence_paths)) if evidence_paths else None
+    report = build_combined_report(engine, evidence=evidence, standards=list(standards) or None)
+    any_fail = any(c.status == "FAIL" for s in report.standards for c in s.controls) or \
+        any(p.status == "FAIL" for p in report.posture)
+
+    if save_report is not None:
+        save_report.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    if json_out:
+        click.echo(report.model_dump_json(indent=2))
+        sys.exit(2 if any_fail else 0)
+
+    colors = {"PASS": "bold green", "WARN": "bold yellow", "FAIL": "bold red", "UNTESTED": "bold magenta",
+              "NOT_APPLICABLE": "dim", "MANUAL": "bold cyan"}
+    posture = Table(title=f"Posture checks (profile: {report.active_profile})")
+    for col in ("Check", "檢查項目", "Status", "Evidence"):
+        posture.add_column(col)
+    for p in report.posture:
+        posture.add_row(p.check_id, p.title_zh, f"[{colors.get(p.status, 'white')}]{p.status}[/]", p.evidence[:80])
+    console.print(posture)
+
+    for std in report.standards:
+        table = Table(title=f"{std.name} ({std.version})")
+        for col in ("Control", "Title", "Status", "Posture", "Evidence", "Notes"):
+            table.add_column(col)
+        for c in std.controls:
+            ev = c.evidence
+            ev_text = c.evidence_status if not ev else (
+                f"{c.evidence_status} {ev.intercepted}/{ev.attacks_tested} stopped"
+                f" ({ev.blocked} block, {ev.approval_gated} approval"
+                + (f", {ev.sanitized} sanitized" if ev.sanitized else "")
+                + (f", {ev.detected_only} detect-only" if ev.detected_only else "")
+                + (f", {ev.missed} MISSED" if ev.missed else "") + ")"
+                + (f", {ev.invariants_tested - ev.invariants_violated}/{ev.invariants_tested} invariants"
+                   if ev.invariants_tested else ""))
+            table.add_row(c.id, (c.title_zh or c.title)[:28], f"[{colors.get(c.status, 'white')}]{c.status}[/]",
+                          c.posture_status or "-", ev_text, "; ".join(c.notes)[:60])
+        console.print(table)
+        counts = std.summary["counts"]
+        console.print(
+            f"  {std.standard}: technical PASS {std.summary['pass_pct_of_technical']}% "
+            f"(PASS {counts.get('PASS', 0)} / WARN {counts.get('WARN', 0)} / FAIL {counts.get('FAIL', 0)}) | "
+            f"UNTESTED {counts.get('UNTESTED', 0)} | N/A {counts.get('NOT_APPLICABLE', 0)} | "
+            f"source {std.source_url} (retrieved {std.retrieved})")
+
+    if report.evidence_sources:
+        for src in report.evidence_sources:
+            console.print(f"[dim]evidence: {src['path']} sha256={src['sha256'][:16]}…[/dim]")
+    else:
+        console.print("[yellow]No sandbox evidence supplied: statuses reflect configuration only. "
+                      "Run deploy/sandbox/run_redteam.sh metrics and pass --evidence.[/yellow]")
+    for note in report.evidence_notes:
+        console.print(f"[yellow]evidence note: {note}[/yellow]")
+    if report.unmapped_scenarios:
+        console.print(f"[red]unmapped scenarios (not credited): {report.unmapped_scenarios}[/red]")
+    console.print(Panel.fit(report.disclaimer + "\n" + report.disclaimer_zh, title="Disclaimer"))
+    sys.exit(2 if any_fail else 0)
+
+
 HOOK_TOOL_MAP = {
     "bash": "run_command",
     "shell": "run_command",
@@ -455,33 +539,64 @@ def hook_guard(profile: str) -> None:
     session_id = str(payload.get("session_id") or "local-coding-agent")
 
     try:
+        from aegis.approvals import claim_approved_local_permit, stash_local_permit
+
         engine = AegisEngine(db_path=default_db_path())
         engine.policy_manager.set_active_profile(profile)
         engine.swarm.authority = _server_authority()
         # Claude Code sends the project directory as `cwd`: use it as this call's workspace
         engine.policy_manager.use_agent_cwd(payload.get("cwd"))
-        res = engine.inspect_tool_call(
-            ToolCallRequest(
-                session_id=session_id,
-                agent_id=str(payload.get("agent_id") or payload.get("agent_type") or "coding-agent-hook")[:120],
-                tool_name=mapped_tool,
-                arguments=tool_input,
-            )
+        caller_ctx = str(engine.policy_manager.config.workspace_root or "") if payload.get("cwd") else None
+        req = ToolCallRequest(
+            session_id=session_id,
+            agent_id=str(payload.get("agent_id") or payload.get("agent_type") or "coding-agent-hook")[:120],
+            tool_name=mapped_tool,
+            arguments=tool_input,
+            caller_context=caller_ctx,
+            approval_id=payload.get("approval_id"),
+            approval_secret=payload.get("approval_secret"),
         )
+        if req.approval_id is None and req.approval_secret is None:
+            claimed = claim_approved_local_permit(engine.store, req, engine.policy_manager.config)
+            if claimed is not None:
+                req.approval_id, req.approval_secret = claimed
+        res = engine.inspect_tool_call(req)
+        if res.verdict == Verdict.PENDING_APPROVAL and res.approval_id and res.approval_secret:
+            stash_local_permit(res.approval_id, res.approval_secret)
     except Exception as exc:  # noqa: BLE001 - any engine failure must fail closed
         _fail(f"inspection error: {type(exc).__name__}: {exc}")
     _register_managed_agent(engine)
 
     if res.verdict in {Verdict.BLOCK, Verdict.PENDING_APPROVAL}:
-        msg = {
+        msg: Dict[str, Any] = {
             "decision": "block",
+            "verdict": res.verdict.value,
             "reason": f"[AegisAgent {res.verdict.value}] {res.reason} (risk={res.risk_score:.2f}, event={res.event_id})",
             "findings": [f.title for f in res.findings],
         }
+        if res.approval_id:
+            msg["approval_id"] = res.approval_id
         sys.stderr.write(json.dumps(msg, ensure_ascii=False) + "\n")
         sys.exit(2)
 
     sys.exit(0)
+
+
+@main.command("approve")
+@click.argument("approval_id")
+@click.option("--deny", is_flag=True, default=False, help="Deny instead of approving.")
+@click.option("--note", default="CLI operator review", show_default=True)
+def approve_cmd(approval_id: str, deny: bool, note: str) -> None:
+    """Approve or deny a pending one-shot HITL tool call from the host CLI."""
+    engine = AegisEngine(db_path=default_db_path())
+    decision = "DENIED" if deny else "APPROVED"
+    try:
+        item = engine.store.resolve_approval(approval_id, decision, note)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if item is None:
+        raise click.ClickException(f"Approval '{approval_id}' not found")
+    console.print(f"[bold green]{decision}[/bold green] {item.approval_id} ({item.tool_name}, session={item.session_id})")
 
 
 @main.command("hook-post")
@@ -536,7 +651,7 @@ def exec_guard(profile: str, command: tuple[str, ...]) -> None:
 @click.option("--enforce", is_flag=True, default=False, help="Actively SIGTERM confirmed malicious user-owned processes.")
 @click.option("--once", is_flag=True, default=False, help="Run a single Host EDR scan and exit.")
 def watch_host(interval: float, enforce: bool, once: bool) -> None:
-    """Run real-time Host OS EDR Sentinel (processes, tunnel ports 2207/2208, SSH FIM)."""
+    """Run real-time Host OS EDR Sentinel (processes, covert tunnels on any port, SSH FIM)."""
     engine = AegisEngine(db_path=default_db_path())
     edr = HostEDRSentinel(engine=engine, interval_seconds=interval, mode="enforce" if enforce else "monitor")
     if once:
@@ -735,6 +850,33 @@ def netguard_cmd(backend: str, socket_path: str | None, client_uid: int | None) 
     srv.serve_forever()
 
 
+@main.command("verify-event-archives")
+@click.option("--db", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--archive-dir", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
+def verify_event_archives(db: Path, archive_dir: Path) -> None:
+    """Verify event history and archive digests without writing to the database."""
+    import sqlite3
+    from contextlib import closing
+
+    from aegis.storage import ledger
+
+    try:
+        db = db.resolve()
+        key_path = ledger.key_path(str(db))
+        key = bytes.fromhex(key_path.read_text(encoding="ascii").strip())
+        if len(key) != 32:
+            raise ValueError("Invalid ledger key length")
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            report = ledger.verify(conn, key, archive_directory=archive_dir.resolve())
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise click.ClickException(f"Archive verification could not be completed: {exc}") from exc
+    click.echo(json.dumps(report, ensure_ascii=False, indent=2))
+    if not report["ok"]:
+        raise click.exceptions.Exit(2)
+
+
 @main.group("agents")
 def agents_group() -> None:
     """AI-agent inventory and trust (talks to the running server's authenticated API)."""
@@ -767,7 +909,7 @@ def agents_list(url: str, token: str | None) -> None:
     for a in data["agents"]:
         table.add_row(
             str(a["pid"]), a["level"], a["trust"], a["framework"] or "-",
-            ",".join(sorted({l["endpoint"] for l in a["llm_links"]})) or "-",
+            ",".join(sorted({link["endpoint"] for link in a["llm_links"]})) or "-",
             str(a["churn"]), ",".join(a["categories"]) or "-", (a["command"] or "")[:60],
         )
     console.print(table)

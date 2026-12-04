@@ -1,0 +1,35 @@
+standard: nist_csf_2
+name: NIST Cybersecurity Framework 2.0
+version: "2.0 (2024-02-26)"
+kind: governance
+source_url: https://doi.org/10.6028/NIST.CSWP.29
+retrieved: "2026-12-04"
+note: >-
+  Six-function governance review only, not the complete CSF Core subcategory assessment.
+  Local technical mappings are partial supporting signals, not NIST endorsement or certification.
+  Organizational outcomes require human review of scope, plans and operational evidence.
+controls:
+  - id: GV
+    title: 風險治理與權責
+    manual_requirements:
+      - 提供組織風險政策、權責、法規與契約要求及監督紀錄。
+  - id: ID
+    title: 資產與風險識別
+    manual_requirements:
+      - 提供資產清冊、業務影響及風險評估，確認盤點範圍與改善事項。
+  - id: PR
+    title: 保護措施與存取管理
+    manual_requirements:
+      - 確認身分、權限、資料、平台與人員保護措施；設定檢查僅涵蓋其中部分。
+  - id: DE
+    title: 持續監控與異常分析
+    manual_requirements:
+      - 提供監控範圍、告警處理、事件分析與紀錄保存證據，並核對漏失與誤擋。
+  - id: RS
+    title: 事件應變與處置
+    manual_requirements:
+      - 提供事件通報、分析、協調、控制及改善程序與演練紀錄。
+  - id: RC
+    title: 復原與業務恢復
+    manual_requirements:
+      - 提供復原計畫、備份還原驗證、恢復標準與相關溝通紀錄。
