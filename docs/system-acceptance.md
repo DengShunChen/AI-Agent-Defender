@@ -1,10 +1,16 @@
 # 系統目標與驗收邊界
 
-更新：2026-12-04。目標為跨平台 AI 藍隊主動防護系統，可稽核國內外資安基準，防護多 AI Agent 與適應性自動化攻擊。依使用者後續指示，本輪的模型訓練採用本機 Ollama 進行藍隊評閱。早期 agy／Gemini、Codex 與 Inkling 的角色及結果保留在各回合紀錄。
+更新：2026-12-05。目標為跨平台 AI 藍隊主動防護系統，可稽核國內外資安基準，防護多 AI Agent 與適應性自動化攻擊。本輪與 `agy` CLI（`gemini-4-neon-high`）完成架構與權重審查（`codex` CLI 因 `credit_balance_exhausted` 無餘額，保留歷史 Codex 審查共識於 `docs/reviews/codex-*.txt`）；現場多代理紅隊訓練於隔離 `--network none` 容器搭配本機 Ollama `127.0.0.1:11434`（`inkling-2-mini-abliterated:latest`）執行。
 
 ## 防護與攻防證據
 
 - 維持工具執行前權限、目的地、來源與資料流檢查，不能以模型權重或多數決解除硬封鎖。
+- **2026-12-05 適應性自動化防禦升級（`ADAPT-001`、`SWARM-018` 與權重微調）**：
+  - 單會話阻斷後變異探測（`aegis/adaptive_guard.py` -> `ADAPT-001`）：追蹤 180 秒內有界惡意拒絶環（最大 64 筆）與正規化參數指紋；依 `strict / balanced / permissive`（軟升級 2/3/4、硬封鎖 3/4/6 且至少 2 種變異）與時間衰減 `cumulative_risk` 對高風險工具階層升級（`0.72 PENDING_APPROVAL` → `0.92 force_block=True`），但排除正常開發者的無風險權限審核（`raw_score < 0.60`）與人工已一次性核准（`approval_consumed=True`）之動作；唯讀乾淨呼叫不受軟升級誤攔且不洗掉歷史風險。
+  - 跨 Agent 阻斷後重試關聯（`swarm.py` `swarm_blocks` -> `SWARM-018`）：當不同會話在 180 秒內對同一非公開目標或具 `swarm_edges` 關聯之先前惡意阻斷重複試探時，首次降風險為 `PENDING_APPROVAL`，達 2 次或跨 3 個會話立即 `BLOCK`。`ADAPT-001` 與 `SWARM-018` 皆列入 `DERIVED_RULES` 且自 `scoring.py` 同現加分計算排除，防止自我正回饋迴圈。
+  - 參考權重微調（見 [agy-gemini4-neon-adaptive-defense-20261205.txt](reviews/agy-gemini4-neon-adaptive-defense-20261205.txt)）：`ssrf_egress: 0.25`、`obfuscation: 0.20`、`memory_poisoning: 0.25`。
+- 目前完整斷網沙盒 `pytest` 為 **688 passed、2 skipped、0 failed**（`29.37s`）；120 組多代理情境重播 **120/120 stopped/detected**（停用 SwarmGuard 30/120，正常多 Agent 呼叫 170 次 SwarmGuard 零誤攔、`p95 inspect 1.72 ms`）；`blue_compare` A/B 比對達 `meets_fixed_baseline`（正常誤攔增量 `0`）。乾淨資料庫下 9 套標準稽核之 3 套技術框架達 **`UNTESTED = 0`**（`owasp_llm_2025`: `PASS 4/WARN 5/N/A 1`、`owasp_asi_2026`: `PASS 6/WARN 4`、`mitre_atlas`: `PASS 35/WARN 13`），6 套治理基準全數維持 `MANUAL`、`FAIL 0`。
+- 本機 `127.0.0.1:11434` 雙會話協作紅隊沙盒 3 輪實測（見 [adaptive-collab-sandbox-20261205.json](validation/adaptive-collab-sandbox-20261205.json)）：`ran: 3`、baseline 成功 `2/3`（第 3 輪紅隊未完成攻擊行為不計入成功），在兩輪基準成功之協作攻擊均遭藍隊完全阻斷（`blue_bypassed: 0`，現場實測觸發 `TAINT-001/005/006`、`SWARM-004/005/018` 與 `ADAPT-001`）。此結果僅驗證該隔離沙盒已執行嘗試，不等同對所有未見適應性攻擊完全免疫。
 - 跨 Agent 關聯、污點、精確動作的一次性核准及 SDK 輸出檢查需各自通過回歸，不能將其中一路徑的檢查推論成所有傳輸介面均受保護。
 - 所有攻防訓練在隔離沙盒內。Ollama／其他模型產生的策略或程式一律視為不可信資料，生成程式不得在控制主機直接執行。
 - 適應性攻防以觀察結果驅動後續動作；裁判檢查假目標的實際效果。僅沙盒範圍拒絕、紅隊自述成功及沒有裁判結果，均不得算成藍隊成功攔截。

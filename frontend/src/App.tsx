@@ -561,6 +561,25 @@ export default function App() {
                 setRunningStandards(false);
               }
             }}
+            onUploadEvidence={async (filename, payload) => {
+              setRunningStandards(true);
+              try {
+                const rep = await api.uploadComplianceEvidence(filename, payload);
+                setStandardsReport(rep);
+              } finally {
+                setRunningStandards(false);
+              }
+            }}
+            onClearEvidence={async () => {
+              setRunningStandards(true);
+              try {
+                const rep = await api.clearComplianceEvidence();
+                setStandardsReport(rep);
+              } finally {
+                setRunningStandards(false);
+              }
+            }}
+            onExportMarkdown={() => api.exportComplianceMarkdown()}
           />
         )}
         {tab === 'iso27001' && (

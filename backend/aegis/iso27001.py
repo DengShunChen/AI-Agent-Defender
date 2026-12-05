@@ -59,6 +59,7 @@ class IsoAuditReport(BaseModel):
     total_controls: int
     checks: List[IsoControlCheck]
     actions_taken: List[str] = Field(default_factory=list)
+    host_capabilities: Dict[str, Any] = Field(default_factory=dict)
     timestamp: str = Field(default_factory=utc_now_iso)
 
 
@@ -79,9 +80,25 @@ def _file_mode_octal(path: Path) -> Optional[int]:
         return None
 
 
-def _check_macos_firewall() -> tuple[str, str]:
+def _is_elevated_runtime() -> tuple[bool, str]:
+    """Cross-platform least-privilege check (POSIX root / Windows Administrator)."""
+    if hasattr(os, "geteuid"):
+        euid = os.geteuid()
+        return euid == 0, f"euid={euid}, user={os.environ.get('USER', 'unknown')}"
+    if sys.platform == "win32":
+        import ctypes
+
+        try:
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin() != 0)  # type: ignore[attr-defined]
+        except Exception:
+            is_admin = False
+        return is_admin, f"windows_admin={is_admin}, user={os.environ.get('USERNAME', 'unknown')}"
+    return False, f"user={os.environ.get('USER') or os.environ.get('USERNAME') or 'unknown'}"
+
+
+def _check_macos_firewall(force: bool = False) -> tuple[str, str]:
     """Read-only check of macOS Application Firewall state without sudo."""
-    if platform.system() != "Darwin":
+    if not force and platform.system() != "Darwin":
         return "UNKNOWN", f"OS is {platform.system()}; skipped macOS ALF check."
     try:
         out = subprocess.check_output(
@@ -95,6 +112,87 @@ def _check_macos_firewall() -> tuple[str, str]:
         return "DISABLED", f"macOS Application Firewall globalstate={out} (disabled)"
     except Exception:
         return "UNKNOWN", "Unable to query macOS ALF without elevated privileges"
+
+
+def _check_linux_firewall() -> tuple[str, str]:
+    """Read-only check of Linux host firewall (ufw / nftables) without root when permitted."""
+    if shutil.which("ufw"):
+        try:
+            out = subprocess.check_output(
+                ["ufw", "status"], stderr=subprocess.DEVNULL, text=True, timeout=2.0,
+            ).lower()
+            if "status: active" in out:
+                return "ENABLED", "Linux ufw status=active"
+            if "status: inactive" in out:
+                return "DISABLED", "Linux ufw status=inactive"
+        except Exception:
+            pass
+    if shutil.which("nft"):
+        try:
+            out = subprocess.check_output(
+                ["nft", "list", "tables"], stderr=subprocess.DEVNULL, text=True, timeout=2.0,
+            ).strip()
+            if out:
+                return "ENABLED", f"Linux nftables active ({len(out.splitlines())} table(s))"
+            return "DISABLED", "Linux nftables has 0 active tables"
+        except Exception:
+            pass
+    return "UNKNOWN", "Unable to query Linux ufw/nftables without elevated privileges"
+
+
+def _check_windows_firewall() -> tuple[str, str]:
+    """Read-only check of Windows Defender Firewall profile state via netsh."""
+    try:
+        out = subprocess.check_output(
+            ["netsh", "advfirewall", "show", "allprofiles", "state"],
+            stderr=subprocess.DEVNULL, text=True, timeout=3.0,
+        )
+        states = [line.split()[-1].upper() for line in out.splitlines() if "State" in line and line.split()]
+        if states and all(s == "ON" for s in states):
+            return "ENABLED", f"Windows Firewall all profiles ON ({len(states)} profiles)"
+        if states and any(s == "OFF" for s in states):
+            return "DISABLED", f"Windows Firewall has disabled profile(s): {states}"
+        return "UNKNOWN", "Windows Firewall state inconclusive"
+    except Exception:
+        return "UNKNOWN", "Unable to query Windows Firewall via netsh"
+
+
+def _check_host_firewall(system_name: Optional[str] = None) -> tuple[str, str]:
+    """Read-only host firewall posture check across Darwin, Linux, and Windows."""
+    sys_name = system_name or platform.system()
+    if sys_name == "Darwin":
+        return _check_macos_firewall(force=system_name == "Darwin")
+    if sys_name == "Linux":
+        return _check_linux_firewall()
+    if sys_name == "Windows":
+        return _check_windows_firewall()
+    return "UNKNOWN", f"Host firewall inspection unsupported on {sys_name}"
+
+
+def _windows_acl_issues(candidate_files: List[Path]) -> tuple[List[str], List[str]]:
+    """Read-only NTFS ACL hygiene check on Windows using icacls."""
+    checked: List[str] = []
+    issues: List[str] = []
+    broad_principals = ("everyone:", "builtin\\users:", "nt authority\\authenticated users:")
+    risky_perms = ("(f)", "(m)", "(w)", "(rx)", "(r,w)")
+    for fp in candidate_files:
+        if not fp.exists():
+            continue
+        try:
+            out = subprocess.check_output(
+                ["icacls", str(fp)], stderr=subprocess.DEVNULL, text=True, timeout=2.0,
+            )
+        except Exception:
+            continue
+        checked.append(f"{fp.name}(ntfs)")
+        low = out.lower()
+        is_secret = fp.name in {".env", "id_rsa", "id_ed25519", "credentials"} or fp.suffix == ".db"
+        for line in low.splitlines():
+            if any(p in line for p in broad_principals):
+                if is_secret or any(rp in line for rp in risky_perms if rp != "(rx)"):
+                    issues.append(f"{fp} broad NTFS ACE ({line.strip()})")
+                    break
+    return checked, issues
 
 
 def apply_safe_hardening(engine: AegisEngine) -> List[str]:
@@ -182,18 +280,18 @@ def run_iso27001_audit(
     # ------------------------------------------------------------------
     # 1. A.5.15 Access Control — Least Privilege Runtime Execution
     # ------------------------------------------------------------------
-    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    is_elevated, priv_evidence = _is_elevated_runtime()
     checks.append(
         IsoControlCheck(
             control_id="A.5.15",
             domain="A.5 Organizational",
             title="Access Control & Least Privilege Execution",
-            title_zh="存取控制與最小權限執行 (非 root 執行)",
-            status="FAIL" if is_root else "PASS",
+            title_zh="存取控制與最小權限執行 (非特權帳戶執行)",
+            status="FAIL" if is_elevated else "PASS",
             severity="critical",
             weight=10,
-            evidence=f"euid={os.geteuid() if hasattr(os, 'geteuid') else 'N/A'}, user={os.environ.get('USER', 'unknown')}",
-            remediation="Run AegisAgent as a dedicated non-root service account.",
+            evidence=priv_evidence,
+            remediation="Run AegisAgent as a dedicated unprivileged standard user account (never root/Administrator).",
         )
     )
 
@@ -232,25 +330,32 @@ def run_iso27001_audit(
     if str(db_file) != ":memory:":
         candidate_files.append(db_file)
 
-    for fp in candidate_files:
-        if not fp.exists():
-            continue
-        mode = _file_mode_octal(fp)
-        if mode is None:
-            continue
-        checked_paths.append(f"{fp.name}({oct(mode)})")
-        is_secret = fp.name in {".env", "id_rsa", "id_ed25519", "credentials"} or fp.suffix == ".db"
-        if is_secret and (mode & 0o077) != 0:
-            perm_issues.append(f"{fp} mode={oct(mode)} (should be 0o600)")
-        elif not is_secret and (mode & 0o022) != 0:
-            perm_issues.append(f"{fp} mode={oct(mode)} (group/world writable)")
+    if os.name == "nt":
+        checked_paths, perm_issues = _windows_acl_issues(candidate_files)
+        perm_title_zh = "敏感憑證與設定檔權限檢核 (NTFS ACL)"
+        perm_remediation = "Restrict NTFS ACLs with `icacls <file> /inheritance:r /grant:r %USERNAME%:F` on secret and DB files."
+    else:
+        for fp in candidate_files:
+            if not fp.exists():
+                continue
+            mode = _file_mode_octal(fp)
+            if mode is None:
+                continue
+            checked_paths.append(f"{fp.name}({oct(mode)})")
+            is_secret = fp.name in {".env", "id_rsa", "id_ed25519", "credentials"} or fp.suffix == ".db"
+            if is_secret and (mode & 0o077) != 0:
+                perm_issues.append(f"{fp} mode={oct(mode)} (should be 0o600)")
+            elif not is_secret and (mode & 0o022) != 0:
+                perm_issues.append(f"{fp} mode={oct(mode)} (group/world writable)")
+        perm_title_zh = "敏感憑證與設定檔權限檢核 (POSIX 0600)"
+        perm_remediation = "Run `chmod 600` on private keys, `.env`, `aegis_data.db`, and policy files (or click Auto-Harden)."
 
     checks.append(
         IsoControlCheck(
             control_id="A.8.3",
             domain="A.8 Technological",
             title="Sensitive File & Credential Permission Hygiene",
-            title_zh="敏感憑證與設定檔權限檢核 (POSIX 0600)",
+            title_zh=perm_title_zh,
             status="PASS" if not perm_issues else "WARN",
             severity="high",
             weight=10,
@@ -259,8 +364,8 @@ def run_iso27001_audit(
                 if not perm_issues
                 else "Weak permissions: " + "; ".join(perm_issues)
             ),
-            remediation="Run `chmod 600` on private keys, `.env`, `aegis_data.db`, and policy files (or click Auto-Harden).",
-            auto_fixable=bool(perm_issues),
+            remediation=perm_remediation,
+            auto_fixable=bool(perm_issues) and os.name != "nt",
         )
     )
 
@@ -442,7 +547,7 @@ def run_iso27001_audit(
                 tunnel_listeners.append(f"{h['process'] or '?'}:{h['port']}")
     except Exception:
         pass
-    fw_state, fw_evidence = _check_macos_firewall()
+    fw_state, fw_evidence = _check_host_firewall()
     bad_net = bool(open_tunnel_ports or tunnel_listeners)
     net_status = "FAIL" if bad_net else ("PASS" if zones_configured and fw_state != "DISABLED" else "WARN")
     checks.append(
@@ -523,6 +628,13 @@ def run_iso27001_audit(
     else:
         level = "NON_COMPLIANT"
 
+    try:
+        from aegis.hostos import current as _current_host
+
+        host_caps = _current_host().capabilities()
+    except Exception:
+        host_caps = {}
+
     report = IsoAuditReport(
         trigger=trigger,
         host_os=f"{platform.system()} {platform.release()} ({platform.machine()})",
@@ -536,6 +648,7 @@ def run_iso27001_audit(
         total_controls=len(checks),
         checks=checks,
         actions_taken=actions_taken,
+        host_capabilities=host_caps,
     )
 
     if record_event:

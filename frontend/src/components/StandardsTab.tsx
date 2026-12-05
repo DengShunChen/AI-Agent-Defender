@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpenCheck,
   CheckCircle2,
   Download,
   ExternalLink,
+  FileText,
   HelpCircle,
   Info,
   RefreshCw,
+  Trash2,
+  Upload,
   XCircle,
 } from 'lucide-react';
 import type { CombinedComplianceReport, ComplianceEventMapResponse } from '../types';
@@ -20,11 +23,25 @@ interface Props {
   eventMap: ComplianceEventMapResponse | null;
   busy: boolean;
   onRerun: () => void;
+  onUploadEvidence: (filename: string, payload: unknown) => Promise<void>;
+  onClearEvidence: () => Promise<void>;
+  onExportMarkdown: () => Promise<string>;
 }
 
-export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, onRerun }) => {
+export const StandardsTab: React.FC<Props> = ({
+  lang,
+  report,
+  eventMap,
+  busy,
+  onRerun,
+  onUploadEvidence,
+  onClearEvidence,
+  onExportMarkdown,
+}) => {
   const [activeStd, setActiveStd] = useState<string>('owasp_asi_2026');
   const [showPosture, setShowPosture] = useState<boolean>(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleDownload = () => {
     if (!report) return;
@@ -36,6 +53,39 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const handleDownloadMarkdown = async () => {
+    if (!report) return;
+    setUploadError(null);
+    try {
+      const md = await onExportMarkdown();
+      const blob = new Blob([md], { type: 'text/markdown; charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `aegis-standards-${report.report_id}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await onUploadEvidence(file.name, parsed);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const postureIssues = report?.posture.filter((p) => p.status !== 'PASS') ?? [];
 
   const selectedStd =
     report?.standards.find((s) => s.standard === activeStd) || report?.standards[0] || null;
@@ -89,6 +139,36 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-500/40 transition disabled:opacity-50 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {lang === 'zh' ? '匯入沙盒證據' : 'Upload Evidence'}
+          </button>
+          {(report?.evidence_sources.length ?? 0) > 0 && (
+            <button
+              onClick={() => {
+                setUploadError(null);
+                onClearEvidence().catch((err) =>
+                  setUploadError(err instanceof Error ? err.message : String(err)),
+                );
+              }}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-rose-950/50 text-rose-300 border border-rose-500/30 transition disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {lang === 'zh' ? '清除證據' : 'Clear Evidence'}
+            </button>
+          )}
           <button
             onClick={() => setShowPosture((v) => !v)}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
@@ -110,6 +190,14 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
             {lang === 'zh' ? '重新檢查組態' : 'Re-Check Posture'}
           </button>
           <button
+            onClick={handleDownloadMarkdown}
+            disabled={!report || busy}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            {lang === 'zh' ? '匯出 Markdown' : 'Export MD'}
+          </button>
+          <button
             onClick={handleDownload}
             disabled={!report}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
@@ -120,11 +208,75 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
         </div>
       </div>
 
+      {uploadError && (
+        <div className="bg-rose-950/50 border border-rose-500/40 rounded-xl px-4 py-3 text-xs text-rose-200 font-mono">
+          {uploadError}
+        </div>
+      )}
+
       {/* Non-Certification Engineering Disclaimer */}
       {report && (
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-slate-400">
           <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
           <div>{lang === 'zh' ? report.disclaimer_zh : report.disclaimer}</div>
+        </div>
+      )}
+
+      {/* Posture Issues Banner (highlights exact root causes for FAIL/WARN checks) */}
+      {report && postureIssues.length > 0 && (
+        <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="text-amber-200 font-semibold">
+              {lang === 'zh'
+                ? `部署姿勢待處理項目 (${postureIssues.length})：`
+                : `Deployment Posture Issues (${postureIssues.length}):`}
+            </span>
+            {postureIssues.map((p) => (
+              <span
+                key={p.check_id}
+                className={`px-2 py-0.5 rounded font-mono text-[11px] border ${statusPill(p.status)}`}
+              >
+                {p.check_id} ({p.status})
+              </span>
+            ))}
+          </div>
+          <button
+            onClick={() => setShowPosture(true)}
+            className="text-amber-300 hover:text-amber-200 underline font-medium cursor-pointer"
+          >
+            {lang === 'zh' ? '查看詳情與改善建議' : 'Inspect Details'}
+          </button>
+        </div>
+      )}
+
+      {/* Loaded Sandbox Evidence Provenance Banner */}
+      {report && report.evidence_sources.length > 0 && (
+        <div className="bg-indigo-950/25 border border-indigo-500/40 rounded-xl px-4 py-3 space-y-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-indigo-200 font-semibold">
+            <CheckCircle2 className="w-4 h-4 text-indigo-400 shrink-0" />
+            <span>
+              {lang === 'zh'
+                ? `已載入沙盒測試證據 (${report.evidence_sources.length})：`
+                : `Loaded Sandbox Evidence (${report.evidence_sources.length}):`}
+            </span>
+            {report.evidence_sources.map((src, i) => (
+              <span
+                key={`${src.sha256}-${i}`}
+                className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 font-mono text-[11px] text-indigo-200"
+              >
+                {src.path} · {src.sha256.slice(0, 12)}
+                {src.tested_profiles?.length ? ` · [${src.tested_profiles.join(', ')}]` : ''}
+              </span>
+            ))}
+          </div>
+          {report.evidence_notes.length > 0 && (
+            <div className="pl-6 space-y-0.5 text-[11px] font-mono text-slate-400">
+              {report.evidence_notes.map((n, idx) => (
+                <div key={idx}>• {n}</div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -162,11 +314,31 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                         v{std.version} · retrieved {std.retrieved}
                       </div>
                     </div>
-                    <span className="text-xl font-bold font-mono text-emerald-400">
-                      {std.summary.pass_pct_of_technical !== null
-                        ? `${std.summary.pass_pct_of_technical}%`
-                        : '—'}
-                    </span>
+                    {(() => {
+                      if (std.kind === 'governance') {
+                        const failCnt = counts.FAIL || 0;
+                        return failCnt > 0 ? (
+                          <span className="text-xs font-bold font-mono px-2 py-1 rounded bg-rose-500/15 text-rose-300 border border-rose-500/40 shrink-0">
+                            FAIL {failCnt}
+                          </span>
+                        ) : (
+                          <span className="text-xs font-bold font-mono px-2 py-1 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 shrink-0">
+                            MANUAL
+                          </span>
+                        );
+                      }
+                      if (!std.summary.evidence_supplied) {
+                        return (
+                          <span className="text-[11px] font-bold font-mono px-2 py-1 rounded bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/40 shrink-0">
+                            {lang === 'zh' ? '待沙盒驗證' : 'NO EVID'}
+                          </span>
+                        );
+                      }
+                      const pct = std.summary.pass_pct_of_technical ?? 0;
+                      const pctColor =
+                        pct >= 80 ? 'text-emerald-400' : pct >= 50 ? 'text-amber-400' : 'text-rose-400';
+                      return <span className={`text-xl font-bold font-mono ${pctColor}`}>{pct}%</span>;
+                    })()}
                   </div>
 
                   <div className="flex flex-wrap gap-1.5 mt-3 text-[10px] font-mono">

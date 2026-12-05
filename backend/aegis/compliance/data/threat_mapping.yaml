@@ -158,3 +158,13 @@ rules:
     owasp_llm_2025: [LLM06]
     owasp_asi_2026: [ASI09]
     mitre_atlas: [AML.T0053]
+  # Adaptive session probing / post-block mutation escalation.
+  ADAPT-001:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI01, ASI02, ASI07]
+    mitre_atlas: [AML.T0053, AML.T0107]
+  # Cross-agent swarm retry-after-block handoff.
+  SWARM-018:
+    owasp_llm_2025: [LLM06]
+    owasp_asi_2026: [ASI01, ASI02, ASI07]
+    mitre_atlas: [AML.T0053, AML.T0118]

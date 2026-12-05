@@ -19,9 +19,10 @@ OVERFLOW_HOLD_SECONDS = 3600.0
 
 # These findings are decisions derived from prior evidence or usage policy, not new
 # evidence of an attack. Their current-call BLOCK / HITL enforcement is unaffected.
-DERIVED_RULES = frozenset({"BEH-001", "BEH-002", "BEH-003", "BEH-004", "TAINT-001", "TAINT-002",
-                           "TAINT-003", "TAINT-004", "PATH-003", "SWARM-003", "SWARM-004",
-                           "SWARM-005", "SWARM-006", "SWARM-009"})
+DERIVED_RULES = frozenset({"BEH-001", "BEH-002", "BEH-003", "BEH-004", "ADAPT-001",
+                           "TAINT-001", "TAINT-002", "TAINT-003", "TAINT-004", "PATH-003",
+                           "SWARM-003", "SWARM-004", "SWARM-005", "SWARM-006", "SWARM-009",
+                           "SWARM-018"})
 
 
 def tool_evidence_score(findings: Iterable[DetectionFinding]) -> float:

@@ -561,7 +561,13 @@ export interface CombinedComplianceReport {
   report_id: string;
   generated: string;
   active_profile: string;
-  evidence_sources: Array<{ path: string; sha256: string; kind: string; generated?: string | null }>;
+  evidence_sources: Array<{
+    path: string;
+    sha256: string;
+    kind: string;
+    generated?: string | null;
+    tested_profiles?: string[];
+  }>;
   evidence_notes: string[];
   unmapped_scenarios: string[];
   posture: PostureCheckItem[];

@@ -12,6 +12,9 @@ from typing import Any, Iterable
 from aegis.models import AttackCategory, DetectionFinding, RiskWeightConfig
 
 
+ADAPTIVE_DERIVED_RULES = frozenset({"ADAPT-001", "SWARM-018"})
+
+
 def assess_tool_risk(
     raw_score: float,
     findings: Iterable[DetectionFinding],
@@ -22,6 +25,10 @@ def assess_tool_risk(
 ) -> dict[str, Any]:
     categories: dict[str, float] = {}
     for finding in findings:
+        # Exclude derived adaptive rules from co-occurrence bonus so they never
+        # double-count underlying attack categories, while preserving raw_score floor.
+        if finding.rule_id in ADAPTIVE_DERIVED_RULES:
+            continue
         category = finding.category.value
         categories[category] = max(categories.get(category, 0.0), finding.score)
     # Preserve the incoming aggregate exactly, including any detector-specific grading.

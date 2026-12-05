@@ -195,3 +195,66 @@ def build_combined_report(engine: Any, evidence: Optional[Evidence] = None,
         evidence_notes=evidence.notes if evidence else [],
         unmapped_scenarios=evidence.unmapped_scenarios if evidence else [],
         posture=posture, standards=reports)
+
+
+def render_markdown_report(report: CombinedReport) -> str:
+    """Export a combined compliance & posture report as auditable Markdown."""
+    lines = [
+        f"# AegisAgent Security & AI Governance Coverage Report ({report.report_id})",
+        "",
+        f"- **Generated (UTC)**: `{report.generated}`",
+        f"- **Active Policy Profile**: `{report.active_profile}`",
+        f"- **Disclaimer**: {report.disclaimer}",
+        f"- **聲明**: {report.disclaimer_zh}",
+        "",
+        "## Evidence Sources",
+        "",
+    ]
+    if report.evidence_sources:
+        lines.append("| Source | Kind | SHA-256 | Tested Profiles | Generated |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for src in report.evidence_sources:
+            profiles = ", ".join(src.get("tested_profiles") or []) or "-"
+            lines.append(
+                f"| `{src.get('path', '')}` | `{src.get('kind', '')}` | "
+                f"`{str(src.get('sha256', ''))[:16]}...` | `{profiles}` | `{src.get('generated') or '-'}` |"
+            )
+    else:
+        lines.append("No sandbox behavioral evidence uploaded (posture configuration checks only).")
+    if report.evidence_notes:
+        lines.extend(["", "### Evidence Notes", ""])
+        lines.extend(f"- {note}" for note in report.evidence_notes)
+
+    lines.extend(["", f"## Deployment Posture Checks ({len(report.posture)})", ""])
+    lines.append("| Check ID | Title | Status | Severity | Evidence |")
+    lines.append("| :--- | :--- | :--- | :--- | :--- |")
+    for p in report.posture:
+        ev_text = p.evidence.replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| `{p.check_id}` | {p.title} | **{p.status}** | `{p.severity}` | `{ev_text}` |")
+
+    lines.extend(["", f"## Standards Summary ({len(report.standards)})", ""])
+    lines.append("| Standard | Kind | Version | Technical Pass % | Counts |")
+    lines.append("| :--- | :--- | :--- | :--- | :--- |")
+    for s in report.standards:
+        pct = f"{s.summary.get('pass_pct_of_technical')}%" if s.summary.get("pass_pct_of_technical") is not None else "-"
+        counts = ", ".join(f"{k}={v}" for k, v in (s.summary.get("counts") or {}).items())
+        lines.append(f"| `{s.standard}` ({s.name}) | `{s.kind}` | `{s.version}` | `{pct}` | `{counts}` |")
+
+    for s in report.standards:
+        lines.extend([
+            "",
+            f"### {s.name} (`{s.standard}` v{s.version})",
+            f"- Source: {s.source_url} (retrieved `{s.retrieved}`)",
+            "",
+            "| Control ID | Title | Status | Posture | Evidence Status | Notes / Manual Duties |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- |",
+        ])
+        for c in s.controls:
+            title = f"{c.title_zh} ({c.title})" if c.title_zh else c.title
+            note_items = c.notes if s.kind != "governance" else c.manual_requirements
+            notes = "; ".join(note_items).replace("|", "\\|").replace("\n", " ") or "-"
+            lines.append(
+                f"| `{c.id}` | {title} | **{c.status}** | `{c.posture_status or '-'}` | "
+                f"`{c.evidence_status}` | {notes} |"
+            )
+    return "\n".join(lines) + "\n"
