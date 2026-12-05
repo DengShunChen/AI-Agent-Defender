@@ -206,6 +206,8 @@ def test_killchain_3zone_enterprise_attack_training_replay():
 
 
 def test_iso27001_auto_audit_on_startup_and_harden_api():
+    from aegis.iso27001 import _is_elevated_runtime
+
     client = make_client()
 
     # Startup auto-audit report is immediately available
@@ -215,7 +217,15 @@ def test_iso27001_auto_audit_on_startup_and_harden_api():
     assert data["standard"] == "ISO/IEC 27001:2022"
     assert data["trigger"] == "startup"
     assert data["total_controls"] == 12
-    assert data["fail_count"] == 0
+    elevated, _ = _is_elevated_runtime()
+    failing_ids = [c["control_id"] for c in data["checks"] if c["status"] == "FAIL"]
+    if elevated:
+        # Elevated CI runners (e.g. GitHub Actions Windows runneradmin) must honestly fail A.5.15 only.
+        assert failing_ids == ["A.5.15"]
+        assert data["fail_count"] == 1
+    else:
+        assert failing_ids == []
+        assert data["fail_count"] == 0
     assert data["overall_score_pct"] >= 70.0
     control_ids = {c["control_id"] for c in data["checks"]}
     assert "A.5.15" in control_ids
