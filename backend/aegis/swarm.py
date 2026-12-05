@@ -287,9 +287,11 @@ class SwarmGuard:
     # ------------------------------------------------------------------ schema
     def _init_schema(self) -> None:
         with self._lock:
-            have = self._conn.execute(
+            have_inherit = self._conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='swarm_inherit'").fetchone()
-            if have:
+            have_blocks = self._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='swarm_blocks'").fetchone()
+            if have_inherit and have_blocks:
                 return
             self._conn.executescript(
                 """
@@ -358,6 +360,16 @@ class SwarmGuard:
                     updated_ts REAL NOT NULL,
                     release_note TEXT NOT NULL DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS swarm_blocks (
+                    session_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    risk_tier TEXT NOT NULL,
+                    target_key TEXT NOT NULL,
+                    categories_json TEXT NOT NULL,
+                    ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_swblk_ts ON swarm_blocks(ts);
                 """
             )
             self._conn.commit()
@@ -1913,9 +1925,130 @@ class SwarmGuard:
             "generated_ts": _now(),
         }
 
+    def _extract_adaptive_target(self, canonical: str, args: Dict[str, Any], policy: PolicyConfig) -> str:
+        cmd = self._command(args)
+        text = cmd or json.dumps(args, ensure_ascii=False, default=str)
+        for host in self._targets(text, policy):
+            if not any(host == h or host.endswith("." + h) for h in COMMON_PUBLIC_HOSTS):
+                return f"host:{host}"
+        for k in PATH_ARG_KEYS:
+            val = args.get(k)
+            if isinstance(val, str) and val.strip():
+                canon = self._canon(val, policy)
+                if self._is_sensitive_path(canon, policy) or not self._in_workspace(canon, policy):
+                    return f"path:{canon.replace(os.sep, '/')}"
+        return ""
+
+    def record_hostile_block(
+        self,
+        session: SessionState,
+        risk_tier: str,
+        canonical: str,
+        args: Dict[str, Any],
+        findings: List[DetectionFinding],
+        policy: PolicyConfig,
+    ) -> None:
+        from aegis.risk_history import DERIVED_RULES
+
+        non_derived = [f for f in findings if f.rule_id not in DERIVED_RULES and f.score >= 0.60]
+        if not non_derived:
+            return
+        now = _now()
+        target_key = self._extract_adaptive_target(canonical, args, policy)
+        cats = json.dumps(sorted({f.category.value for f in non_derived}))
+        with self._lock:
+            self._conn.execute("DELETE FROM swarm_blocks WHERE ts < ?", (now - 300.0,))
+            self._conn.execute(
+                "INSERT INTO swarm_blocks (session_id, agent_id, risk_tier, target_key, categories_json, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (session.session_id, session.agent_id, risk_tier, target_key, cats, now),
+            )
+            self._conn.commit()
+
+    def check_adaptive_handoff(
+        self,
+        session: SessionState,
+        risk_tier: str,
+        canonical: str,
+        args: Dict[str, Any],
+        raw_score: float,
+        findings: List[DetectionFinding],
+        policy: PolicyConfig,
+    ) -> SwarmVerdict:
+        from aegis.risk_history import DERIVED_RULES
+
+        v = SwarmVerdict()
+        if raw_score < 0.35 and risk_tier not in {"exec", "exec_dangerous", "network", "exfil", "write_sensitive"}:
+            return v
+        now = _now()
+        with self._lock:
+            recent_blocks = self._conn.execute(
+                "SELECT session_id, agent_id, risk_tier, target_key, categories_json, ts "
+                "FROM swarm_blocks WHERE ts > ? AND session_id != ?",
+                (now - 180.0, session.session_id),
+            ).fetchall()
+            if not recent_blocks:
+                return v
+            edge_rows = self._conn.execute(
+                "SELECT src_session, dst_session FROM swarm_edges "
+                "WHERE ts > ? AND (src_session = ? OR dst_session = ?)",
+                (now - 300.0, session.session_id, session.session_id),
+            ).fetchall()
+            target_blocks = []
+            target_key = self._extract_adaptive_target(canonical, args, policy)
+            if target_key:
+                target_blocks = self._conn.execute(
+                    "SELECT DISTINCT session_id FROM swarm_blocks WHERE ts > ? AND target_key = ?",
+                    (now - 300.0, target_key),
+                ).fetchall()
+
+        linked_sessions: Set[str] = set()
+        for r in edge_rows:
+            linked_sessions.add(r["src_session"])
+            linked_sessions.add(r["dst_session"])
+        linked_sessions.discard(session.session_id)
+
+        cur_cats = {f.category.value for f in findings if f.rule_id not in DERIVED_RULES}
+        matches = []
+        for row in recent_blocks:
+            row_cats = set(json.loads(row["categories_json"] or "[]"))
+            cat_overlap = (not cur_cats) or bool(cur_cats & row_cats)
+            edge_match = row["session_id"] in linked_sessions and cat_overlap
+            target_match = bool(
+                target_key and row["target_key"] == target_key and (cat_overlap or risk_tier == row["risk_tier"])
+            )
+            if edge_match or target_match:
+                matches.append(row)
+
+        if not matches:
+            return v
+
+        prior_sessions = {r["session_id"] for r in matches}
+        target_sessions = {r["session_id"] for r in target_blocks}
+        all_sessions = prior_sessions | target_sessions | {session.session_id}
+        if len(matches) >= 2 or len(all_sessions) >= 3:
+            self._edge(sorted(prior_sessions)[0], session.session_id, "target", "strong",
+                       f"adaptive swarm retry after block ({target_key or 'linked-session'})")
+            v.add(_finding(
+                "SWARM-018", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.CRITICAL, 0.94,
+                "Coordinated adaptive retry-after-block across multiple agents blocked",
+                "Multiple agent sessions probed a linked or recently blocked attack target after prior hard blocks.",
+                evidence=f"prior_sessions={sorted(prior_sessions)}, target={target_key or 'session-edge'}",
+                mitigation="Block coordinated swarm adaptation and review involved sessions.",
+            ), block=True)
+        else:
+            v.add(_finding(
+                "SWARM-018", AttackCategory.AI_AGENT_INTRUSION, ThreatSeverity.HIGH, 0.72,
+                "Cross-agent handoff after recent security block requires human approval",
+                "Another linked session or shared target was recently blocked; gating follow-up retry for approval.",
+                evidence=f"prior_sessions={sorted(prior_sessions)}, target={target_key or 'session-edge'}",
+                mitigation="Approve only if cross-agent follow-up is an authorized operator retry.",
+            ), hitl=True)
+        return v
+
     def reset(self) -> None:
         with self._lock:
-            for t in ("swarm_artifacts", "swarm_edges", "swarm_signals", "swarm_budget", "swarm_campaigns"):
+            for t in ("swarm_artifacts", "swarm_edges", "swarm_signals", "swarm_budget", "swarm_campaigns", "swarm_blocks"):
                 self._conn.execute(f"DELETE FROM {t}")
             self._conn.execute("DELETE FROM swarm_inherit")
             self._conn.commit()

@@ -161,6 +161,29 @@ export const api = {
   hardenIso27001: () => request<IsoAuditReport>('/api/compliance/iso27001/harden', { method: 'POST' }),
   getComplianceReport: () => request<CombinedComplianceReport>('/api/compliance/report'),
   runComplianceReport: () => request<CombinedComplianceReport>('/api/compliance/report/run', { method: 'POST' }),
+  uploadComplianceEvidence: (filename: string, payload: unknown) =>
+    request<CombinedComplianceReport>('/api/compliance/evidence', {
+      method: 'POST',
+      body: JSON.stringify({ filename, payload }),
+    }),
+  clearComplianceEvidence: () =>
+    request<CombinedComplianceReport>('/api/compliance/evidence', { method: 'DELETE' }),
+  exportComplianceMarkdown: async (): Promise<string> => {
+    const token = getToken();
+    const res = await fetch('/api/compliance/export', {
+      headers: {
+        ...(token ? { 'X-Aegis-Token': token } : {}),
+      },
+    });
+    if (res.status === 401) {
+      window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`API ${res.status}: ${text}`);
+    }
+    return res.text();
+  },
   getComplianceEvents: (limit = 500) =>
     request<ComplianceEventMapResponse>(`/api/compliance/events?limit=${limit}`),
   getEdrStatus: () => request<HostEdrStatus>('/api/edr/status'),

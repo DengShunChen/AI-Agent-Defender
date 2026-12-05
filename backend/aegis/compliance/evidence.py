@@ -276,6 +276,28 @@ def parse_victim(path: Path, *, _raw: Optional[bytes] = None) -> Evidence:
     return Evidence(sources=[source], rows=_aggregate(rows), fp_hard_blocks=fps)
 
 
+MAX_EVIDENCE_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def parse_evidence_bytes(raw: bytes, label: str = "uploaded.json") -> Evidence:
+    """Parse an in-memory JSON upload (metrics or victim report) with strict schema gating."""
+    if len(raw) > MAX_EVIDENCE_UPLOAD_BYTES:
+        raise ValueError(f"Evidence file exceeds {MAX_EVIDENCE_UPLOAD_BYTES // (1024 * 1024)} MiB limit")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Evidence JSON root must be an object")
+    safe_label = Path(label).name or "uploaded.json"
+    if "interception_track" in data:
+        ev = parse_victim(Path(safe_label), _raw=raw)
+    elif any(k in data for k in ("swarm", "prompt_benchmark", "adaptive")):
+        ev = parse_metrics(Path(safe_label), _raw=raw)
+    else:
+        raise ValueError("Not a recognized AegisAgent sandbox metrics or victim report JSON")
+    scenarios = load_intent()["scenarios"]
+    ev.unmapped_scenarios = sorted({r.scenario for r in ev.rows if r.scenario not in scenarios})
+    return ev
+
+
 def load_evidence(paths: Iterable[Path]) -> Optional[Evidence]:
     """Merge evidence files. Kind is detected from content (metrics vs victim report)."""
     merged: Optional[Evidence] = None

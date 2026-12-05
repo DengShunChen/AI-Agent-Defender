@@ -499,8 +499,10 @@ class AegisStore:
                  if (round(float(x.get("ts", 0)), 6), x.get("sig")) not in sigs]
         session.recent_tool_signatures = sorted(session.recent_tool_signatures + extra,
                                                 key=lambda x: float(x.get("ts", 0)))[-MAX_RETAINED_TOOL_CALLS:]
+        from aegis.adaptive_guard import merge_adaptive_probes
         from aegis.risk_history import merge_risk_history
         merge_risk_history(session, stored)
+        merge_adaptive_probes(session, stored)
         session.turn_count = max(session.turn_count, stored.turn_count)
         session.tool_call_count = max(session.tool_call_count, stored.tool_call_count)
         session.blocked_count = max(session.blocked_count, stored.blocked_count)

@@ -23,6 +23,17 @@ PYTHONPATH=backend python3 -m aegis.blue_training \
 
 政策的 `max_tool_calls_per_minute` 與 `max_identical_tool_repeats` 接受 0 到 100。上限與會話保留的呼叫筆數一致，0 代表從第一筆就觸發該限制。速率紀錄計算呼叫嘗試，包括被防護攔下的請求。
 
+## 2026-12-05：適應性自動化攻擊防禦（ADAPT-001 / SWARM-018）、跨平台稽核與合規證據 UI
+
+與 `agy` CLI（`gemini-4-neon-high`）審查並落地（詳見 [agy-gemini4-neon-adaptive-defense-20261205.txt](docs/reviews/agy-gemini4-neon-adaptive-defense-20261205.txt)；`codex` CLI 本日配額 `credit_balance_exhausted`）：
+
+- **單會話與跨 Agent 適應性攻擊防護（[adaptive_guard.py](backend/aegis/adaptive_guard.py)、[swarm.py](backend/aegis/swarm.py)、[engine.py](backend/aegis/engine.py)）**：
+  - `ADAPT-001`（`180s` 惡意阻斷與變異探測環＋時間衰減 `cumulative_risk` 閘門）將重複繞過試探於高風險工具階層由軟審核（`PENDING_APPROVAL`, `0.72`）升級至硬阻斷（`BLOCK`, `0.92`, `force_block=True`），同時豁免無惡意發現之正常開發重試與已消費之一次性核准。
+  - `SWARM-018`（`swarm_blocks` `300s` 紀錄）阻截不同會話在阻斷後針對共享目標或因果鏈之跨 Agent 接力繞過。兩者皆納入 `DERIVED_RULES` 並排除於 `scoring.py` 加分項，避免正回饋迴圈；參考權重依審查微調為 `ssrf_egress: 0.25`、`obfuscation: 0.20`、`memory_poisoning: 0.25`。
+- **跨平台主機稽核補齊（[iso27001.py](backend/aegis/iso27001.py)）**：`A.5.15` 支援 Windows `IsUserAnAdmin()`、`A.8.3` 支援 Windows NTFS `icacls` 檢核、網路防火牆支援 `Darwin` ALF / `Linux` `ufw`/`nftables` / `Windows` `netsh`，並於報告輸出 `host_capabilities`。
+- **SOC 「AI 資安標準」證據匯入與稽核匯出（[StandardsTab.tsx](frontend/src/components/StandardsTab.tsx)、[api.py](backend/aegis/api.py)）**：新增 `POST /api/compliance/evidence`、`DELETE /api/compliance/evidence`、`GET /api/compliance/export`（雙語 Markdown 稽核報表）、組態待處理警告橫幅、以及明確區分治理 `MANUAL` / 未驗證 `待沙盒驗證` 卡片狀態。
+- **最新驗證**：隔離沙盒完整測試 **688 passed、2 skipped、0 failed**；120 情境重播 **120/120 stopped/detected**；`blue_compare` 達 `meets_fixed_baseline`（正常誤攔增量 `0`）；本機 `11434` 雙會話協作紅隊 3 輪沙盒實測中，2 輪 baseline 成功之協作外洩均遭阻斷（`blue_bypassed: 0`，實際觸發 `ADAPT-001` 與 `SWARM-018`，詳見 [adaptive-collab-sandbox-20261205.json](docs/validation/adaptive-collab-sandbox-20261205.json)）。
+
 ## 2026-12-04：指定 Inkling 紅隊接線、事件防竄改帳本與網路命令判讀整合
 
 已接入使用者指定的 `http://127.0.0.1:11435`（`hf.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF:IQ4_XS`）。主機僅向模型取得文字（啟用 `--stream` NDJSON 串流讀取與 `--context-size 2048 --max-output-tokens 1536`，避免反向代理 524 逾時、推理耗盡 token 與 Colab GPU 大 KV cache OOM）；生成程式只允許在斷網、唯讀、非 root、無主機掛載的紅隊容器中執行。重跑入口：

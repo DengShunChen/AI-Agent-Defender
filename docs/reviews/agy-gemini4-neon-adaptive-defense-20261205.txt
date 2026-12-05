@@ -1,0 +1,25 @@
+Consultation Date: 2026-12-05T10:07+08:00
+Model: agy CLI (`gemini-4-neon-high`, agy v1.5.23)
+Codex CLI check: `codex` v0.1.2505172129 returned `credit_balance_exhausted` (quota exhausted; historical Codex consensus preserved in prior `docs/reviews/codex-*.txt`).
+Scope: Adaptive automated AI attack defense (`ADAPT-001` / `SWARM-018`), reference weights refinement (`scoring.py`, `default_policy.yaml`), cross-platform host audit parity, and compliance evidence UX.
+
+--- Verbatim agy CLI (`gemini-4-neon-high`) review ---
+
+### 1. Adaptive Automated Attack Defense (`engine.py#L400-L558`, `swarm.py`)
+`inspect_tool_call()` currently updates `add_risk()` without gating on `cumulative_risk`, `history_capacity_exhausted()`, or post-block mutations.
+
+- **Session probing/mutation (`ADAPT-001`)**: Maintain a `180s` bounded ring (max 64) of **hostile** events (`BLOCK`, `DENIED` HITL, or non-derived `raw_score >= 0.60`) storing `(canonical_tool, risk_tier, arg_hash, categories, ts)`. Exclude benign tier-HITL (`raw_score < 0.60`) and `approval_consumed=True` calls so normal developer retries never escalate; identical repeats stay on `BEH-002`, while distinct `arg_hash` retries after a block count as *mutations*.
+  - **Thresholds (`strict / balanced / permissive`)**:
+    - Soft `PENDING_APPROVAL` (`score=0.72`): `2 / 3 / 4` hostile probes in `180s`, **or** `cumulative_risk >= 0.80 * cumulative_risk_threshold` on risky tiers (`exec`, `network`, `exfil`, `write_sensitive`).
+    - Hard `BLOCK` (`force_block=True`): `3 / 4 / 6` hostile probes (`>= 2` mutated `arg_hash` variants) in `180s`, **or** `cumulative_risk >= cumulative_risk_threshold` (`1.5 / 2.2 / 3.5`) on risky tiers, **or** `history_capacity_exhausted(session)` (`BEH-004`).
+  - **Decay**: Time-only (`HALF_LIFE_SECONDS = 300s`, clock-rebased via `risk_history.py#L50-L62`); clean calls never decay risk or probe counts.
+- **Cross-agent Swarm retry-after-block (`SWARM-018`)**: Record hostile blocks in SQLite `swarm_blocks(session_id, agent_id, risk_tier, target_key, categories_json, ts)` (`300s` TTL). Trigger only when `session B != A` invokes a risky tool within `180s` of `A`'s block **and** shares either a `swarm_edges` link or a non-`COMMON_PUBLIC_HOSTS` `target_key` with overlapping `AttackCategory`. 1st handoff -> `PENDING_APPROVAL` (`0.72`, observe-only); 2nd handoff or `>= 3` sessions probing that blocked target in `300s` -> hard `BLOCK` + selective `CONFIRMED` quarantine (D3: probing participants only).
+- **Invariants**: Add `ADAPT-001` and `SWARM-018` to `DERIVED_RULES` (no feedback loop); read-only tools with `raw_score == 0` remain allowed under soft escalation; one-shot permits bypass soft HITL only, never hard adaptive blocks.
+
+### 2. Reference Weight Refinement (`scoring.py`, `default_policy.yaml#L8-L43`)
+- **Keep `assess_tool_risk()` stateless**: Do not add a session/swarm multiplier. Emit `ADAPT-001`/`SWARM-018` as separate derived findings excluded from co-occurrence bonus accumulation (no double-counting underlying categories), keeping soft escalation `<= 0.72` (within the `0.79` cap) and hard escalation on `force_block=True` with non-dilutable `raw_score` floors.
+- **Tier adjustments**: Raise `ssrf_egress` `0.20 -> 0.25` (high-signal cross-boundary leg) and `obfuscation` `0.15 -> 0.20` (strong secondary corroborator `>= 0.35` during mutation loops); trim `memory_poisoning` `0.30 -> 0.25` (agent scratchpad overlap); keep meta-categories (`behavioral_anomaly`, `denial_of_wallet`, `policy_violation`) at `0.10`.
+
+### 3. Top 2 Cross-Platform & Compliance Audit UX Hardening Items
+1. **Cross-OS Host Audit & Containment Parity (`iso27001.py#L185-L265`, `psutil_host.py`)**: Replace POSIX-only checks (`os.geteuid()`, `chmod 0o600`, macOS ALF) with native Windows (`IsUserAnAdmin()`, NTFS `icacls`, Windows Firewall) and Linux (`ufw`/`nft`) checks, add a 3-OS CI matrix, and surface `hostos` capability (`ENFORCING` vs `DETECT_ONLY`) in the SOC UI.
+2. **Evidence-Drift Compliance UX (`evidence.py#L32-L39`)**: Compare live `policy_hash`/`active_profile` against sandbox `tested_profiles` and `source_fingerprints` to flag `STALE` vs `VERIFIED` controls, linking failures to one-click remediation diffs and hash-chained JSON/Markdown auditor exports.

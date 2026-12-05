@@ -221,6 +221,15 @@ class RiskEvidenceEvent(BaseModel):
     timestamp: float = Field(ge=0.0, allow_inf_nan=False)
 
 
+class AdaptiveProbeEvent(BaseModel):
+    event_id: str
+    canonical_tool: str
+    risk_tier: str
+    arg_hash: str
+    categories: List[str] = Field(default_factory=list)
+    timestamp: float = Field(ge=0.0, allow_inf_nan=False)
+
+
 class SessionState(BaseModel):
     session_id: str
     agent_id: str = "default-agent"
@@ -236,6 +245,7 @@ class SessionState(BaseModel):
     risk_history_updated_at: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     risk_history_overflow_at: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
     risk_evidence_events: List[RiskEvidenceEvent] = Field(default_factory=list)
+    adaptive_probes: List[AdaptiveProbeEvent] = Field(default_factory=list)
     turn_count: int = 0
     tool_call_count: int = 0
     blocked_count: int = 0

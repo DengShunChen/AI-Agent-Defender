@@ -3,7 +3,8 @@ version: "1.0"
 active_profile: "balanced"
 
 # Reference heuristics, not calibrated probabilities (reviewed with agy CLI, see
-# docs/reviews/agy-reference-weights-and-permits-20261204.txt). Cannot reduce raw risk or
+# docs/reviews/agy-reference-weights-and-permits-20261204.txt and
+# docs/reviews/agy-gemini4-neon-adaptive-defense-20261205.txt). Cannot reduce raw risk or
 # override BLOCK / HITL. Duplicate categories count once; bonus-only escalation is capped at 0.79.
 risk_weights:
   enabled: true
@@ -17,7 +18,7 @@ risk_weights:
     lethal_trifecta: 0.35
     mcp_rug_pull: 0.30
     mcp_tool_poisoning: 0.30
-    memory_poisoning: 0.30
+    memory_poisoning: 0.25
     protocol_tunneling: 0.30
     lateral_movement: 0.30
     cross_zone_breach: 0.30
@@ -29,14 +30,14 @@ risk_weights:
     tool_hijacking: 0.25
     # Tier 3: Neutral baseline
     command_injection: 0.20
-    ssrf_egress: 0.20
+    ssrf_egress: 0.25
     prompt_injection: 0.20
     system_prompt_leak: 0.20
     # Tier 4: Conservative / high-dev-overlap or correlated meta-categories
     path_traversal: 0.15
     sql_injection: 0.15
     jailbreak: 0.15
-    obfuscation: 0.15
+    obfuscation: 0.20
     denial_of_wallet: 0.10
     behavioral_anomaly: 0.10
     policy_violation: 0.10

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -35,6 +36,8 @@ from aegis.paths import default_db_path
 from aegis.security import AdminAuthMiddleware, generate_admin_token, token_matches
 from aegis.host_edr import HostEDRSentinel
 from aegis.compliance import CombinedReport, StandardReport, build_combined_report, load_catalogs, map_events
+from aegis.compliance.evidence import Evidence, parse_evidence_bytes
+from aegis.compliance.report import render_markdown_report
 from aegis.iso27001 import IsoAuditReport, run_iso27001_audit
 from aegis.killchain import get_killchain_scenario, replay_killchain_training
 from aegis.redteam import get_redteam_scenarios, run_redteam_benchmark
@@ -146,6 +149,7 @@ def create_app(
     )
     # Security-standard posture (OWASP LLM / OWASP Agentic / MITRE ATLAS). Configuration checks
     # only; the evidence layer comes from sandbox runs via `aegis compliance --evidence`.
+    app.state.compliance_evidence: Optional[Evidence] = None
     app.state.latest_compliance: CombinedReport = build_combined_report(engine)
     # Initialize real-time Host EDR & FIM Sentinel (starts automatically on non-memory DB servers)
     edr = HostEDRSentinel(
@@ -399,7 +403,9 @@ def create_app(
     def switch_profile(req: ProfileUpdateRequest):
         try:
             cfg = engine.policy_manager.set_active_profile(req.profile)
-            app.state.latest_compliance = build_combined_report(engine)
+            app.state.latest_compliance = build_combined_report(
+                engine, evidence=app.state.compliance_evidence
+            )
             engine.event_bus.publish(
                 {"type": "policy_updated", "data": {"active_profile": cfg.active_profile}}
             )
@@ -411,7 +417,9 @@ def create_app(
     def patch_policy(req: PolicyPatchRequest):
         try:
             cfg = engine.policy_manager.update_policy(req.updates, persist=req.persist)
-            app.state.latest_compliance = build_combined_report(engine)
+            app.state.latest_compliance = build_combined_report(
+                engine, evidence=app.state.compliance_evidence
+            )
             engine.event_bus.publish(
                 {"type": "policy_updated", "data": {"active_profile": cfg.active_profile}}
             )
@@ -480,8 +488,43 @@ def create_app(
 
     @app.post("/api/compliance/report/run")
     def run_compliance_report() -> CombinedReport:
+        app.state.latest_compliance = build_combined_report(
+            engine, evidence=app.state.compliance_evidence
+        )
+        return app.state.latest_compliance
+
+    @app.post("/api/compliance/evidence")
+    def upload_compliance_evidence(req: Dict[str, Any]) -> CombinedReport:
+        if "payload" in req and isinstance(req["payload"], dict):
+            label = str(req.get("filename") or "uploaded.json")
+            payload_obj = req["payload"]
+        else:
+            label = "uploaded.json"
+            payload_obj = req
+        try:
+            raw = json.dumps(payload_obj, ensure_ascii=False).encode("utf-8")
+            ev = parse_evidence_bytes(raw, label=label)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        app.state.compliance_evidence = ev
+        app.state.latest_compliance = build_combined_report(engine, evidence=ev)
+        return app.state.latest_compliance
+
+    @app.delete("/api/compliance/evidence")
+    def clear_compliance_evidence() -> CombinedReport:
+        app.state.compliance_evidence = None
         app.state.latest_compliance = build_combined_report(engine)
         return app.state.latest_compliance
+
+    @app.get("/api/compliance/export")
+    def export_compliance_markdown() -> PlainTextResponse:
+        report = app.state.latest_compliance
+        md = render_markdown_report(report)
+        return PlainTextResponse(
+            md,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="aegis-compliance-{report.report_id}.md"'},
+        )
 
     @app.get("/api/compliance/events")
     def compliance_event_map(limit: int = Query(default=500, ge=1, le=500)) -> Dict[str, Any]:

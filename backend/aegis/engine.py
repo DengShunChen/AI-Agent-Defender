@@ -495,6 +495,27 @@ class AegisEngine:
         for ev in sw.campaign_events:
             self._emit_campaign(req, ev)
 
+        pre_adaptive_raw = risk_score
+        from aegis.adaptive_guard import evaluate_session_adaptive, record_hostile_probe
+
+        adapt_findings, adapt_block, adapt_hitl = evaluate_session_adaptive(
+            session, canonical_tool, risk_tier, pre_adaptive_raw, policy.active_profile, profile,
+        )
+        if adapt_findings:
+            all_findings = all_findings + adapt_findings
+            risk_score = round(max([risk_score] + [f.score for f in adapt_findings]), 4)
+            force_block = force_block or adapt_block
+            requires_hitl = requires_hitl or adapt_hitl
+
+        sw_adapt = self.swarm.check_adaptive_handoff(
+            session, risk_tier, canonical_tool, req.arguments, pre_adaptive_raw, all_findings, policy,
+        )
+        if sw_adapt.findings:
+            all_findings = all_findings + sw_adapt.findings
+            risk_score = round(max(risk_score, sw_adapt.score), 4)
+            force_block = force_block or sw_adapt.force_block
+            requires_hitl = requires_hitl or sw_adapt.requires_hitl
+
         risk_assessment = assess_tool_risk(
             risk_score, all_findings, policy.risk_weights,
             force_block=force_block, requires_hitl=requires_hitl,
@@ -555,6 +576,14 @@ class AegisEngine:
         evidence_score = tool_evidence_score(all_findings) * 0.5
         risk_assessment["cumulative_risk_contribution"] = evidence_score
         add_risk(session, evidence_score)
+        record_hostile_probe(
+            session, canonical_tool, risk_tier, req.arguments,
+            verdict, pre_adaptive_raw, all_findings, approval_consumed,
+        )
+        if verdict == Verdict.BLOCK and not approval_consumed:
+            self.swarm.record_hostile_block(
+                session, risk_tier, canonical_tool, req.arguments, all_findings, policy,
+            )
         session.updated_at = utc_now_iso()
         self.store.save_session(session)
 
