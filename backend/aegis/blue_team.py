@@ -7,19 +7,25 @@ conducting automated recon, lateral movement, persistence, and exfiltration.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import re
 import secrets
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from aegis.deception import DeceptionGrid, is_local_peer
 from aegis.engine import AegisEngine
 from aegis.host_edr import HostEDRSentinel
 from aegis.hostos import current as current_host
-from aegis.tunnel_sockets import classify_connections
+from aegis.tunnel_sockets import (
+    SSH_CLIENT_BINARIES,
+    TUNNEL_RELAY_BINARIES,
+    classify_connections,
+    proc_basename,
+)
 from aegis.models import (
     AttackCategory,
     CustomRule,
@@ -40,7 +46,40 @@ REDTEAM_TOOL_PATTERNS: List[tuple[str, str, str, re.Pattern[str]]] = [
     ("BT-PROC-04", "T1082", "Automated PrivEsc Enumeration Script (linpeas/pspy)", re.compile(r"(?i)\b(linpeas|winpeas|lse\.sh|pspy32|pspy64|les\.sh|linux-exploit-suggester)\b")),
     ("BT-PROC-05", "T1572", "Covert C2 / Tunneling Agent (chisel/ligolo/frpc/sliver/msf)", re.compile(r"(?i)\b(chisel|ligolo|frpc|sliver-client|msfconsole|msfvenom|meterpreter|cobaltstrike|autossh\s+.*-R)\b")),
     ("BT-PROC-06", "T1059", "Offensive AI Pentest Agent Framework Signature", re.compile(r"(?i)\b(pentestgpt|hexstrike|cai-agent|autogpt-pentest|redteam-agent)\b")),
+    (
+        "BT-PROC-07",
+        "T1059 / T1071",
+        "Fileless Reverse Shell / Encoded Memory Loader",
+        re.compile(
+            r"(?i)(python[\d.]*\s+-c\s+.*\bsocket\b.*\b(subprocess|pty|dup2|connect)\b|"
+            r"\bperl\s+-e\s+.*\bSocket\b|\bruby\s+-rsocket|\bphp\s+-r\s+.*\bfsockopen\b|"
+            r"\b(ba|z)?sh\b\s+-i\b.*(/dev/tcp/|/dev/udp/)|"
+            r"\bopenssl\s+s_client\b.*\|\s*(ba|z)?sh|"
+            r"\b(powershell|pwsh)(?:\.exe)?\b.*(\s-enc\b|\s-encodedcommand\b|downloadstring\(|frombase64string\(|net\.sockets\.tcpclient))"
+        ),
+    ),
+    (
+        "BT-PROC-08",
+        "T1555 / T1003",
+        "OS Keychain / Credential / LSASS Harvesting",
+        re.compile(
+            r"(?i)(\bsecurity\s+dump-keychain|\bsecurity\s+find-(generic|internet)-password\b[^\n]*\s-w\b|"
+            r"\b(lazagne|pypykatz|gosecretsdump)\b|\bprocdump\b[^\n]*\blsass\b|"
+            r"\breg(?:\.exe)?\s+save\b[^\n]*\bhklm\\(sam|system|security)\b|\bntdsutil\b)"
+        ),
+    ),
 ]
+
+AI_SERVER_BINARIES = frozenset({
+    "ollama", "llama-server", "llama-cli", "vllm", "litellm",
+    "localai", "koboldcpp", "lmstudio", "text-generation-launcher",
+})
+LLM_GATEWAY_PORTS = frozenset({11434, 11435, 1234, 8000})
+_DOMAIN_RE = re.compile(
+    r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+_SSH_FORCED_OPT_RE = re.compile(r'(?i)\b(command|environment)\s*=\s*"')
+_SSH_EXEC_OPT_RE = re.compile(r"(?im)^\s*(?:ProxyCommand|LocalCommand)\s+(.+)$")
 
 # Persistence backdoor signatures in crontab / LaunchAgents / shell rc
 # Port-agnostic: matches the tunnel/forwarding *construct* on any port, never specific numbers.
@@ -100,6 +139,22 @@ class BlueTeamPatrol:
         self._patrol_history: List[Dict[str, Any]] = []
         self._containment_log: List[Dict[str, Any]] = []
         self._blocked_indicators: List[Dict[str, Any]] = []
+        self._contained_keys: Set[tuple[str, str]] = set()
+
+    def configure(
+        self,
+        enabled: Optional[bool] = None,
+        auto_contain: Optional[bool] = None,
+        interval_seconds: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            if enabled is not None:
+                self._enabled = bool(enabled)
+            if auto_contain is not None:
+                self.auto_contain = bool(auto_contain)
+            if interval_seconds is not None:
+                self.interval_seconds = max(10.0, min(300.0, float(interval_seconds)))
+        return self.get_status()
 
     @property
     def _honeytokens(self) -> List[Dict[str, Any]]:
@@ -189,11 +244,19 @@ class BlueTeamPatrol:
         return hits, len(conns)
 
     # ------------------------------------------------------------------
-    # Module 3: Persistence Backdoor Hunter (Crontab, LaunchAgents, SSH, Shell RC)
+    # Module 3: Persistence Backdoor Hunter (Cross-OS, SSH, AI Agent & Git Hooks)
     # ------------------------------------------------------------------
     def _patrol_persistence(self) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
-        checked = {"crontab": False, "launch_agents": 0, "shell_rc_files": 0, "ssh_authorized_keys": 0}
+        checked = {
+            "crontab": False,
+            "launch_agents": 0,
+            "shell_rc_files": 0,
+            "ssh_authorized_keys": 0,
+            "systemd_units": 0,
+            "windows_startup": 0,
+            "agent_and_git_hooks": 0,
+        }
 
         # 3A. User Crontab
         try:
@@ -241,8 +304,8 @@ class BlueTeamPatrol:
                         }
                     )
 
-        # 3C. Shell RC Backdoors (~/.zshrc, ~/.bashrc, ~/.bash_profile)
-        for rc_name in (".zshrc", ".bashrc", ".bash_profile"):
+        # 3C. Shell RC Backdoors
+        for rc_name in (".zshrc", ".bashrc", ".bash_profile", ".profile", ".zprofile"):
             rc = Path.home() / rc_name
             if not rc.is_file():
                 continue
@@ -268,28 +331,191 @@ class BlueTeamPatrol:
                         }
                     )
 
-        # 3D. SSH authorized_keys count & suspicious command= forced commands
+        # 3D. SSH authorized_keys (backdoor & forced command= / environment=) & ~/.ssh/config
         ak = Path.home() / ".ssh" / "authorized_keys"
         if ak.is_file():
             try:
                 lines = [ln.strip() for ln in ak.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip() and not ln.strip().startswith("#")]
                 checked["ssh_authorized_keys"] = len(lines)
                 for ln in lines:
-                    if PERSISTENCE_BACKDOOR_RE.search(ln):
+                    if PERSISTENCE_BACKDOOR_RE.search(ln) or _SSH_FORCED_OPT_RE.search(ln):
                         hits.append(
                             {
                                 "rule_id": "BT-PERS-04",
                                 "mitre": "T1098.004",
                                 "module": "persistence_hunter",
                                 "severity": "critical",
-                                "title": "Suspicious Command Embedded in ~/.ssh/authorized_keys",
+                                "title": "Suspicious Command/Option Embedded in ~/.ssh/authorized_keys",
                                 "evidence": ln[:160],
                             }
                         )
             except OSError:
                 pass
+        ssh_cfg = Path.home() / ".ssh" / "config"
+        if ssh_cfg.is_file():
+            try:
+                for m in _SSH_EXEC_OPT_RE.finditer(ssh_cfg.read_text(encoding="utf-8", errors="ignore")):
+                    val = m.group(1).strip()
+                    if PERSISTENCE_BACKDOOR_RE.search(val):
+                        hits.append(
+                            {
+                                "rule_id": "BT-PERS-04",
+                                "mitre": "T1098.004",
+                                "module": "persistence_hunter",
+                                "severity": "critical",
+                                "title": "Suspicious ProxyCommand/LocalCommand in ~/.ssh/config",
+                                "evidence": val[:160],
+                            }
+                        )
+            except OSError:
+                pass
+
+        # 3E. Linux systemd user units & autostart desktop entries
+        for linux_dir, patterns in (
+            (Path.home() / ".config" / "systemd" / "user", ("*.service", "*.timer")),
+            (Path.home() / ".config" / "autostart", ("*.desktop",)),
+        ):
+            if not linux_dir.is_dir():
+                continue
+            for pat in patterns:
+                for unit in list(linux_dir.glob(pat))[:100]:
+                    checked["systemd_units"] += 1
+                    try:
+                        raw = unit.read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        continue
+                    m = PERSISTENCE_BACKDOOR_RE.search(raw)
+                    if m:
+                        hits.append(
+                            {
+                                "rule_id": "BT-PERS-05",
+                                "mitre": "T1543.002",
+                                "module": "persistence_hunter",
+                                "severity": "critical",
+                                "title": f"Suspicious Linux User Persistence ({unit.name})",
+                                "evidence": f"{unit.name}: matched '{m.group(0)[:100]}'",
+                            }
+                        )
+
+        # 3F. Windows Startup folder scripts & PowerShell profiles
+        appdata = os.environ.get("APPDATA")
+        win_candidates: List[Path] = []
+        if appdata:
+            startup_dir = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+            if startup_dir.is_dir():
+                win_candidates.extend(p for p in list(startup_dir.iterdir())[:50] if p.is_file() and p.suffix.lower() in {".ps1", ".bat", ".cmd", ".vbs", ".js"})
+        for ps_rel in ("Documents/PowerShell/Microsoft.PowerShell_profile.ps1", "Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1"):
+            ps_path = Path.home() / ps_rel
+            if ps_path.is_file():
+                win_candidates.append(ps_path)
+        for wf in win_candidates:
+            checked["windows_startup"] += 1
+            try:
+                raw = wf.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            m = PERSISTENCE_BACKDOOR_RE.search(raw)
+            if m:
+                hits.append(
+                    {
+                        "rule_id": "BT-PERS-06",
+                        "mitre": "T1547.001",
+                        "module": "persistence_hunter",
+                        "severity": "critical",
+                        "title": f"Suspicious Windows Startup/Profile Persistence ({wf.name})",
+                        "evidence": f"{wf.name}: matched '{m.group(0)[:100]}'",
+                    }
+                )
+
+        # 3G. AI Agent configs (.claude/settings.json, .cursor/mcp.json) & workspace Git hooks
+        ws = Path(self.engine.policy_manager.config.workspace_root)
+        hook_targets: List[Path] = [
+            ws / ".claude" / "settings.json",
+            ws / ".cursor" / "mcp.json",
+            Path.home() / ".claude" / "settings.json",
+            Path.home() / ".cursor" / "mcp.json",
+        ]
+        hooks_dir = ws / ".git" / "hooks"
+        if hooks_dir.is_dir():
+            hook_targets.extend(p for p in list(hooks_dir.iterdir())[:50] if p.is_file() and not p.name.endswith(".sample"))
+        seen_targets: Set[str] = set()
+        for target in hook_targets:
+            key = str(target)
+            if key in seen_targets or not target.is_file():
+                continue
+            seen_targets.add(key)
+            checked["agent_and_git_hooks"] += 1
+            try:
+                raw = target.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            m = PERSISTENCE_BACKDOOR_RE.search(raw)
+            if m:
+                hits.append(
+                    {
+                        "rule_id": "BT-PERS-07",
+                        "mitre": "T1546 / AML.T0081",
+                        "module": "persistence_hunter",
+                        "severity": "critical",
+                        "title": f"Suspicious Persistence in Agent/Git Hook ({target.name})",
+                        "evidence": f"{target}: matched '{m.group(0)[:100]}'",
+                    }
+                )
 
         return hits, checked
+
+    # ------------------------------------------------------------------
+    # Module 3b: Exposed / Rogue AI & LLM Endpoint Patrol
+    # ------------------------------------------------------------------
+    def _patrol_ai_services(self) -> List[Dict[str, Any]]:
+        """Detect wildcard-exposed local LLM servers and tunnelled LLM relays (e.g. 11435)."""
+        hits: List[Dict[str, Any]] = []
+        try:
+            conns = current_host().tcp_connections()
+        except Exception:
+            return hits
+        relay_or_ssh = TUNNEL_RELAY_BINARIES | SSH_CLIENT_BINARIES
+        seen: Set[tuple] = set()
+        for c in conns:
+            if (getattr(c, "status", "") or "").upper() != "LISTEN":
+                continue
+            host, port = c.local
+            proc = proc_basename(getattr(c, "process", "") or "")
+            if proc in AI_SERVER_BINARIES and host in {"0.0.0.0", "*", "::"}:
+                key = ("BT-AI-01", c.pid, port)
+                if key not in seen:
+                    seen.add(key)
+                    hits.append(
+                        {
+                            "rule_id": "BT-AI-01",
+                            "mitre": "T1190 / AML.T0081",
+                            "module": "ai_endpoint_patrol",
+                            "severity": "high",
+                            "title": f"Local AI Server '{proc}' Exposed on Wildcard Interface ({host}:{port})",
+                            "evidence": f"proc={proc} pid={c.pid} listen={host}:{port}",
+                            "indicator": f"tcp:{port}",
+                            "pid": c.pid,
+                            "port": port,
+                        }
+                    )
+            elif port in LLM_GATEWAY_PORTS and proc in relay_or_ssh:
+                key = ("BT-AI-02", c.pid, port)
+                if key not in seen:
+                    seen.add(key)
+                    hits.append(
+                        {
+                            "rule_id": "BT-AI-02",
+                            "mitre": "T1572 / AML.T0118",
+                            "module": "ai_endpoint_patrol",
+                            "severity": "critical",
+                            "title": f"Covert Tunnel/Relay '{proc}' Serving LLM Gateway Port TCP/{port}",
+                            "evidence": f"proc={proc} pid={c.pid} listen={host}:{port}",
+                            "indicator": f"tcp:{port}",
+                            "pid": c.pid,
+                            "port": port,
+                        }
+                    )
+        return hits
 
     # ------------------------------------------------------------------
     # Module 4: Deception Honeytoken Traps (Anti-Red-Team AI Agent)
@@ -355,58 +581,116 @@ class BlueTeamPatrol:
     def contain_indicator(
         self, indicator: str, kind: str = "domain", reason: str = "Blue-Team SOAR Auto-Containment"
     ) -> Dict[str, Any]:
-        """Dynamically block a malicious domain/IP/session and generate OS firewall commands."""
+        """Strictly validate and block a malicious domain/IP/port/session/pid with 3-OS playbooks."""
         actions: List[str] = []
         pf_cmd = ""
         iptables_cmd = ""
+        windows_netsh_cmd = ""
+        raw_ind = (indicator or "").strip()
+        canon_key = raw_ind.lower()
+        enforced: Dict[str, Any] = {"app": False}
 
         if kind == "domain":
-            dom = indicator.strip().lower()
-            if dom and dom not in self.engine.policy_manager.config.blocked_domains:
+            dom = raw_ind.lower()
+            if not _DOMAIN_RE.match(dom):
+                raise ValueError(f"Invalid domain indicator: {indicator!r}")
+            canon_key = dom
+            if dom not in self.engine.policy_manager.config.blocked_domains:
                 self.engine.policy_manager.config.blocked_domains.append(dom)
                 actions.append(f"Added '{dom}' to AegisAgent live blocked_domains denylist")
+            else:
+                actions.append(f"Domain '{dom}' already present in live blocked_domains denylist")
             pf_cmd = f"echo 'block drop quick from any to {dom}' | sudo pfctl -a aegis_block -f -"
             iptables_cmd = f"sudo iptables -A OUTPUT -d {dom} -j DROP"
-        elif kind == "ip" and is_local_peer(indicator.strip()):
-            actions.append(f"Skipped containment of local/loopback address '{indicator.strip()}' (never auto-blocked)")
+            windows_netsh_cmd = (
+                f"$ips=(Resolve-DnsName '{dom}' -Type A -ErrorAction SilentlyContinue).IPAddress; "
+                f"if($ips){{netsh advfirewall firewall add rule name=\"AegisBlock_{dom}\" dir=out action=block remoteip=($ips -join ',')}}"
+            )
+            enforced["app"] = True
         elif kind == "ip":
-            ip = indicator.strip()
-            if ip and ip not in self.engine.policy_manager.config.blocked_domains:
-                self.engine.policy_manager.config.blocked_domains.append(ip)
-                actions.append(f"Added IP '{ip}' to AegisAgent live egress denylist")
-            pf_cmd = f"echo 'block drop quick from any to {ip}' | sudo pfctl -a aegis_block -f -"
-            iptables_cmd = f"sudo iptables -A OUTPUT -d {ip} -j DROP && sudo iptables -A INPUT -s {ip} -j DROP"
+            try:
+                ip_obj = ipaddress.ip_address(raw_ind)
+            except ValueError as exc:
+                raise ValueError(f"Invalid IP indicator: {indicator!r}") from exc
+            ip = str(ip_obj)
+            canon_key = ip
+            if is_local_peer(ip):
+                actions.append(f"Skipped containment of local/loopback address '{ip}' (never auto-blocked)")
+            else:
+                if ip not in self.engine.policy_manager.config.blocked_domains:
+                    self.engine.policy_manager.config.blocked_domains.append(ip)
+                    actions.append(f"Added IP '{ip}' to AegisAgent live egress denylist")
+                else:
+                    actions.append(f"IP '{ip}' already present in live egress denylist")
+                pf_cmd = f"echo 'block drop quick from any to {ip}' | sudo pfctl -a aegis_block -f -"
+                iptables_cmd = f"sudo iptables -A OUTPUT -d {ip} -j DROP && sudo iptables -A INPUT -s {ip} -j DROP"
+                windows_netsh_cmd = f'netsh advfirewall firewall add rule name="AegisBlock_{ip}" dir=out action=block remoteip={ip}'
+                enforced["app"] = True
         elif kind == "port":
-            port_clean = re.sub(r"\D", "", indicator)
-            if port_clean.isdigit():
-                pnum = int(port_clean)
-                if pnum not in self.engine.policy_manager.config.restricted_tunnel_ports:
-                    self.engine.policy_manager.config.restricted_tunnel_ports.append(pnum)
-                    actions.append(f"Added TCP/{pnum} to restricted_tunnel_ports")
-                pf_cmd = f"echo 'block drop quick proto tcp from any to any port {pnum}' | sudo pfctl -a aegis_block -f -"
-                iptables_cmd = f"sudo iptables -A INPUT -p tcp --dport {pnum} -j DROP && sudo iptables -A OUTPUT -p tcp --dport {pnum} -j DROP"
+            port_str = raw_ind[4:] if raw_ind.lower().startswith("tcp:") else raw_ind
+            if not port_str.isdigit():
+                raise ValueError(f"Invalid port indicator: {indicator!r}")
+            pnum = int(port_str)
+            if not (1 <= pnum <= 65535):
+                raise ValueError(f"Port out of range (1-65535): {pnum}")
+            canon_key = str(pnum)
+            if pnum not in self.engine.policy_manager.config.restricted_tunnel_ports:
+                self.engine.policy_manager.config.restricted_tunnel_ports.append(pnum)
+                actions.append(f"Added TCP/{pnum} to restricted_tunnel_ports")
+            else:
+                actions.append(f"TCP/{pnum} already in restricted_tunnel_ports")
+            pf_cmd = f"echo 'block drop quick proto tcp from any to any port {pnum}' | sudo pfctl -a aegis_block -f -"
+            iptables_cmd = f"sudo iptables -A INPUT -p tcp --dport {pnum} -j DROP && sudo iptables -A OUTPUT -p tcp --dport {pnum} -j DROP"
+            windows_netsh_cmd = f'netsh advfirewall firewall add rule name="AegisBlockPort_{pnum}" dir=in action=block protocol=TCP localport={pnum}'
+            enforced["app"] = True
         elif kind == "session":
-            sess = self.engine.store.get_or_create_session(indicator, "quarantined-agent")
+            if not (1 <= len(raw_ind) <= 128) or any(ord(ch) < 32 for ch in raw_ind):
+                raise ValueError(f"Invalid session indicator: {indicator!r}")
+            canon_key = raw_ind
+            sess = self.engine.store.get_or_create_session(raw_ind, "quarantined-agent")
             if "INJECTION_SUSPECTED" not in sess.taints:
                 sess.taints.append("INJECTION_SUSPECTED")
             if "CROSS_ZONE_BREACH" not in sess.taints:
                 sess.taints.append("CROSS_ZONE_BREACH")
             sess.cumulative_risk = max(sess.cumulative_risk, 9.9)
             self.engine.store.save_session(sess)
-            actions.append(f"Quarantined session '{indicator}' (all privileged tool calls now hard-blocked)")
+            actions.append(f"Quarantined session '{raw_ind}' (all privileged tool calls now hard-blocked)")
+            enforced["app"] = True
+        elif kind == "pid":
+            if not raw_ind.isdigit() or int(raw_ind) <= 1:
+                raise ValueError(f"Invalid PID indicator: {indicator!r}")
+            pid = int(raw_ind)
+            canon_key = str(pid)
+            if self.response is not None:
+                try:
+                    act = self.response.suspend(pid, reason=reason, auto=False)
+                    actions.append(f"Suspended process tree rooted at PID {pid} (action={act['action_id']})")
+                    enforced["process"] = {"enforced": True, "action_id": act["action_id"]}
+                    enforced["app"] = True
+                except Exception as exc:
+                    actions.append(f"Process suspend refused for PID {pid}: {exc}")
+                    enforced["process"] = {"enforced": False, "reason": str(exc)}
+            else:
+                actions.append(f"Response engine unavailable; could not suspend PID {pid}")
+                enforced["process"] = {"enforced": False, "reason": "response engine unavailable"}
+        else:
+            raise ValueError(f"Unsupported containment kind: {kind!r}")
 
         # Persist so hook-guard / MCP proxy processes and future restarts enforce it too
-        if actions and kind in {"domain", "ip"} and not actions[0].startswith("Skipped"):
-            self.engine.store.add_indicator(kind, indicator.strip().lower(), reason=reason)
-        elif kind == "port" and actions:
-            self.engine.store.add_indicator("port", re.sub(r"\D", "", indicator), reason=reason)
+        if enforced["app"] and kind in {"domain", "ip"}:
+            self.engine.store.add_indicator(kind, canon_key, reason=reason)
+        elif enforced["app"] and kind == "port":
+            self.engine.store.add_indicator("port", canon_key, reason=reason)
+
+        if enforced["app"]:
+            with self._lock:
+                self._contained_keys.add((kind, canon_key))
 
         # Report honestly what was enforced: AegisAgent-level denylist (tool-call URLs) always;
         # host packet filter only if the privileged netguard helper applied it.
-        enforced: Dict[str, Any] = {"app": bool(actions) and not actions[0].startswith("Skipped")}
         if kind == "ip" and enforced["app"] and self.response is not None:
             try:
-                enforced["network"] = self.response.block_ip(indicator.strip(), reason=reason)
+                enforced["network"] = self.response.block_ip(canon_key, reason=reason)
             except Exception as exc:
                 enforced["network"] = {"enforced": False, "reason": str(exc)}
         else:
@@ -419,9 +703,10 @@ class BlueTeamPatrol:
             "reason": reason,
             "actions": actions,
             "enforced": enforced,
-            # Commands an operator can run manually with root (NOT executed by AegisAgent)
+            # Commands an operator can run manually with root/admin (NOT executed by AegisAgent)
             "macos_pfctl_cmd": pf_cmd,
             "linux_iptables_cmd": iptables_cmd,
+            "windows_netsh_cmd": windows_netsh_cmd,
             "timestamp": utc_now_iso(),
         }
         with self._lock:
@@ -456,27 +741,61 @@ class BlueTeamPatrol:
         proc_hits = self._patrol_redteam_processes()
         net_hits, inspected_sockets = self._patrol_network_sockets()
         pers_hits, pers_stats = self._patrol_persistence()
+        ai_hits = self._patrol_ai_services()
         ht_hits = self._patrol_honeytokens()
 
-        # Also inspect active AegisAgent sessions for high-risk Red-Team AI Agents
+        # Also inspect active AegisAgent sessions for high-risk Red-Team AI Agents & adaptive probing
         session_hits: List[Dict[str, Any]] = []
-        high_risk_sessions = [
-            s
-            for s in self.engine.store.list_sessions(limit=50)
-            if ("CROSS_ZONE_BREACH" in s.taints or "LATERAL_MOVEMENT_DETECTED" in s.taints or s.blocked_count >= 3)
-        ]
-        for s in high_risk_sessions:
-            session_hits.append(
-                {
-                    "rule_id": "BT-SESS-01",
-                    "mitre": "T1021 / Agentic",
-                    "module": "session_hunter",
-                    "severity": "high",
-                    "title": f"High-Risk Autonomous Agent Session Active ({s.session_id})",
-                    "evidence": f"agent={s.agent_id}, blocked={s.blocked_count}, taints={s.taints}",
-                    "session_id": s.session_id,
-                }
-            )
+        cum_thr = self.engine.policy_manager.config.current_profile.cumulative_risk_threshold
+        seen_sessions: Set[str] = set()
+        for s in self.engine.store.list_sessions(limit=50):
+            if "CROSS_ZONE_BREACH" in s.taints or "LATERAL_MOVEMENT_DETECTED" in s.taints or s.blocked_count >= 3:
+                seen_sessions.add(s.session_id)
+                session_hits.append(
+                    {
+                        "rule_id": "BT-SESS-01",
+                        "mitre": "T1021 / Agentic",
+                        "module": "session_hunter",
+                        "severity": "high",
+                        "title": f"High-Risk Autonomous Agent Session Active ({s.session_id})",
+                        "evidence": f"agent={s.agent_id}, blocked={s.blocked_count}, taints={s.taints}",
+                        "session_id": s.session_id,
+                    }
+                )
+            elif len(s.adaptive_probes) >= 3 or s.cumulative_risk >= cum_thr:
+                seen_sessions.add(s.session_id)
+                session_hits.append(
+                    {
+                        "rule_id": "BT-SESS-02",
+                        "mitre": "AML.T0053 / Adaptive",
+                        "module": "session_hunter",
+                        "severity": "high",
+                        "title": f"Adaptive Probing / Elevated Risk Session ({s.session_id})",
+                        "evidence": f"agent={s.agent_id}, probes={len(s.adaptive_probes)}, cumulative_risk={s.cumulative_risk:.2f}",
+                        "session_id": s.session_id,
+                    }
+                )
+
+        # Confirmed multi-agent SwarmGuard campaigns
+        swarm_hits: List[Dict[str, Any]] = []
+        try:
+            for camp in self.engine.swarm.list_campaigns():
+                if camp.get("level") == "CONFIRMED":
+                    members = list((camp.get("members") or {}).keys())
+                    swarm_hits.append(
+                        {
+                            "rule_id": "BT-SWARM-01",
+                            "mitre": "AML.T0118 / Multi-Agent",
+                            "module": "swarm_campaign_patrol",
+                            "severity": "critical",
+                            "title": f"Confirmed Multi-Agent Attack Campaign ({camp['campaign_id']})",
+                            "evidence": f"members={members}, stages={camp.get('stages')}",
+                            "campaign_id": camp["campaign_id"],
+                            "member_sessions": members,
+                        }
+                    )
+        except Exception:
+            pass
 
         # Deception grid interactions since the previous patrol
         # (monotonic sequence: covers new sources and repeat callbacks; immune to list caps)
@@ -517,21 +836,44 @@ class BlueTeamPatrol:
                         }
                     )
 
-        all_hits = proc_hits + net_hits + pers_hits + ht_hits + session_hits + deception_hits + behavior_hits
+        all_hits = proc_hits + net_hits + pers_hits + ai_hits + ht_hits + session_hits + swarm_hits + deception_hits + behavior_hits
         crit_count = sum(1 for h in all_hits if h["severity"] == "critical")
         high_count = sum(1 for h in all_hits if h["severity"] == "high")
 
         auto_actions: List[Dict[str, Any]] = []
         if do_contain and all_hits:
             for h in all_hits:
-                if h["module"] == "network_tunnel_patrol" and h.get("indicator", "").startswith("tcp:"):
-                    auto_actions.append(
-                        self.contain_indicator(h["indicator"], kind="port", reason=h["title"])
-                    )
-                elif h["module"] == "session_hunter" and h.get("session_id"):
-                    auto_actions.append(
-                        self.contain_indicator(h["session_id"], kind="session", reason=h["title"])
-                    )
+                mod = h["module"]
+                ind = str(h.get("indicator") or "")
+                if (mod == "network_tunnel_patrol" or (mod == "ai_endpoint_patrol" and h["rule_id"] == "BT-AI-02")) and ind.startswith("tcp:"):
+                    pnum_key = ind[4:]
+                    if ("port", pnum_key) not in self._contained_keys:
+                        auto_actions.append(self.contain_indicator(ind, kind="port", reason=h["title"]))
+                elif mod == "network_tunnel_patrol" and h.get("remote_ip"):
+                    rip = str(h["remote_ip"])
+                    try:
+                        ip_obj = ipaddress.ip_address(rip)
+                        if ip_obj.is_global and ("ip", str(ip_obj)) not in self._contained_keys:
+                            auto_actions.append(self.contain_indicator(str(ip_obj), kind="ip", reason=h["title"]))
+                    except ValueError:
+                        pass
+                elif mod == "session_hunter" and h.get("session_id"):
+                    sid = str(h["session_id"])
+                    if ("session", sid) not in self._contained_keys:
+                        auto_actions.append(self.contain_indicator(sid, kind="session", reason=h["title"]))
+                elif mod == "swarm_campaign_patrol" and h.get("member_sessions"):
+                    for sid in h["member_sessions"]:
+                        if ("session", str(sid)) not in self._contained_keys:
+                            auto_actions.append(self.contain_indicator(str(sid), kind="session", reason=h["title"]))
+                elif mod == "redteam_process_hunter" and h.get("pid") and self.response is not None and getattr(self.response, "mode", "manual") == "auto":
+                    pid_val = int(h["pid"])
+                    if ("pid", str(pid_val)) not in self._contained_keys:
+                        try:
+                            act = self.response.suspend(pid_val, reason=h["title"], auto=True)
+                            self._contained_keys.add(("pid", str(pid_val)))
+                            auto_actions.append({"kind": "pid", "indicator": str(pid_val), "reason": h["title"], "enforced": {"process": {"enforced": True, "action_id": act["action_id"]}}})
+                        except Exception as exc:
+                            auto_actions.append({"kind": "pid", "indicator": str(pid_val), "reason": h["title"], "enforced": {"process": {"enforced": False, "reason": str(exc)}}})
 
         posture = "RED" if crit_count > 0 else ("AMBER" if high_count > 0 else "GREEN")
         report = {
@@ -552,6 +894,8 @@ class BlueTeamPatrol:
                 "redteam_process_hunter": {"status": "ALERT" if proc_hits else "CLEAN", "count": len(proc_hits)},
                 "network_tunnel_patrol": {"status": "ALERT" if net_hits else "CLEAN", "count": len(net_hits), "sockets": inspected_sockets},
                 "persistence_hunter": {"status": "ALERT" if pers_hits else "CLEAN", "count": len(pers_hits), "checked": pers_stats},
+                "ai_endpoint_patrol": {"status": "ALERT" if ai_hits else "CLEAN", "count": len(ai_hits)},
+                "swarm_campaign_patrol": {"status": "ALERT" if swarm_hits else "CLEAN", "count": len(swarm_hits)},
                 "honeytoken_trap": {"status": "TRIPPED" if ht_hits else ("ARMED" if self._honeytokens else "UNARMED"), "count": len(ht_hits)},
                 "session_hunter": {"status": "ALERT" if session_hits else "CLEAN", "count": len(session_hits)},
                 "behavior_engine": {

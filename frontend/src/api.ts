@@ -190,8 +190,11 @@ export const api = {
   scanEdrNow: () => request<HostEdrStatus>('/api/edr/scan', { method: 'POST' }),
   configEdr: (patch: { enabled?: boolean; mode?: 'monitor' | 'enforce' }) =>
     request<HostEdrStatus>('/api/edr/config', { method: 'POST', body: JSON.stringify(patch) }),
+  rebaselineEdrFim: () => request<HostEdrStatus>('/api/edr/fim/rebaseline', { method: 'POST' }),
   getHookSnippet: () => request<HookSnippetResponse>('/api/edr/hook-snippet'),
   getBlueTeamStatus: () => request<BlueTeamStatus>('/api/blueteam/status'),
+  updateBlueTeamConfig: (patch: { enabled?: boolean; auto_contain?: boolean; interval_seconds?: number }) =>
+    request<BlueTeamStatus>('/api/blueteam/config', { method: 'POST', body: JSON.stringify(patch) }),
   runBlueTeamPatrol: (autoContain = true) =>
     request<BlueTeamPatrolReport>(`/api/blueteam/patrol?auto_contain=${autoContain}`, { method: 'POST' }),
   deployHoneytokens: () =>

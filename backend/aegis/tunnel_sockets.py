@@ -19,6 +19,8 @@ TUNNEL_RELAY_BINARIES = frozenset({
     "chisel", "frpc", "frps", "ligolo", "ligolo-ng", "ligolo-agent", "ligolo-proxy",
     "ngrok", "cloudflared", "sshuttle", "gost", "rathole", "bore", "iodine", "iodined",
     "dnscat", "dnscat2", "ptunnel", "ptunnel-ng", "hans", "stunnel", "revsocks", "microsocks",
+    "sliver", "sliver-client", "sliver-server", "merlin", "wstunnel", "udp2raw", "kcptun",
+    "npc", "nps", "earthworm", "iox", "websocat", "corkscrew", "proxytunnel", "sslh",
 })
 
 SSH_CLIENT_BINARIES = frozenset({"ssh", "autossh", "sftp", "scp", "sshpass", "dbclient", "plink"})
@@ -66,6 +68,8 @@ def classify_tcp_conn(
             "indicator": indicator,
             "pid": conn.pid,
             "process": proc,
+            "local_host": local[0],
+            "remote_ip": remote[0] if remote else None,
             "port": local[1] if status == "LISTEN" else (remote[1] if remote else local[1]),
             "status": status,
         })

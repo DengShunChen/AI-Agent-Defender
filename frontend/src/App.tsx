@@ -499,6 +499,7 @@ export default function App() {
             onDeployHoneypot={handleDeployHoneypot}
             onSimulateRedAgent={handleSimulateRedAgent}
             onContain={handleContainIndicator}
+            onUpdateConfig={(patch) => runBlueTeamAction(() => api.updateBlueTeamConfig(patch))}
             onDeployDeception={(dir) => runBlueTeamAction(() => api.deployDeception(dir))}
             onRemoveDeception={(dir) =>
               runBlueTeamAction(async () => {
@@ -543,6 +544,15 @@ export default function App() {
             busy={runningEdr}
             onScanNow={handleScanEdrNow}
             onChangeMode={handleChangeEdrMode}
+            onRebaselineFim={async () => {
+              setRunningEdr(true);
+              try {
+                const res = await api.rebaselineEdrFim();
+                setEdrStatus(res);
+              } finally {
+                setRunningEdr(false);
+              }
+            }}
           />
         )}
         {tab === 'standards' && (

@@ -57,6 +57,12 @@ class EdrConfigRequest(BaseModel):
     mode: Optional[str] = None
 
 
+class BlueTeamConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    auto_contain: Optional[bool] = None
+    interval_seconds: Optional[float] = None
+
+
 class ContainIndicatorRequest(BaseModel):
     indicator: str
     kind: str = "domain"  # domain | ip | port | session
@@ -554,6 +560,10 @@ def create_app(
             raise HTTPException(status_code=400, detail="mode must be 'monitor' or 'enforce'")
         return edr.configure(enabled=req.enabled, mode=req.mode)
 
+    @app.post("/api/edr/fim/rebaseline")
+    def rebaseline_edr_fim() -> Dict[str, Any]:
+        return edr.rebaseline_fim()
+
     @app.get("/api/edr/hook-snippet")
     def get_hook_snippet() -> Dict[str, Any]:
         aegis_bin = str(Path(os.sys.executable).parent / "aegis")
@@ -622,11 +632,22 @@ def create_app(
         deception.stop()
         return deception.status()
 
+    @app.post("/api/blueteam/config")
+    def update_blueteam_config(req: BlueTeamConfigRequest) -> Dict[str, Any]:
+        return blueteam.configure(
+            enabled=req.enabled,
+            auto_contain=req.auto_contain,
+            interval_seconds=req.interval_seconds,
+        )
+
     @app.post("/api/blueteam/contain")
     def contain_blueteam_indicator(req: ContainIndicatorRequest) -> Dict[str, Any]:
-        if req.kind not in {"domain", "ip", "port", "session"}:
-            raise HTTPException(status_code=400, detail="kind must be domain, ip, port, or session")
-        return blueteam.contain_indicator(req.indicator, kind=req.kind, reason=req.reason)
+        if req.kind not in {"domain", "ip", "port", "session", "pid"}:
+            raise HTTPException(status_code=400, detail="kind must be domain, ip, port, session, or pid")
+        try:
+            return blueteam.contain_indicator(req.indicator, kind=req.kind, reason=req.reason)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/blueteam/simulate-red-agent")
     def simulate_red_agent_counter() -> Dict[str, Any]:

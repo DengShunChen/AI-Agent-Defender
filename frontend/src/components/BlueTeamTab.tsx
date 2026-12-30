@@ -26,6 +26,7 @@ interface Props {
   onDeployHoneypot: () => void;
   onSimulateRedAgent: () => void;
   onContain: (indicator: string, kind: string, reason: string) => Promise<void>;
+  onUpdateConfig: (patch: { enabled?: boolean; auto_contain?: boolean; interval_seconds?: number }) => void;
   onDeployDeception: (targetDir?: string) => void;
   onRemoveDeception: (targetDir?: string) => void;
   onStartDeception: () => void;
@@ -49,6 +50,7 @@ export const BlueTeamTab: React.FC<Props> = ({
   onDeployHoneypot,
   onSimulateRedAgent,
   onContain,
+  onUpdateConfig,
   onDeployDeception,
   onRemoveDeception,
   onStartDeception,
@@ -63,7 +65,7 @@ export const BlueTeamTab: React.FC<Props> = ({
   onResumeAction,
 }) => {
   const [indicator, setIndicator] = useState('');
-  const [kind, setKind] = useState<'domain' | 'ip' | 'port' | 'session'>('ip');
+  const [kind, setKind] = useState<'domain' | 'ip' | 'port' | 'session' | 'pid'>('ip');
   const [reason, setReason] = useState('Red-Team AI Agent C2 / Pivot Node');
 
   const rep = status?.latest_report || null;
@@ -134,11 +136,59 @@ export const BlueTeamTab: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 5 Active Patrol Modules */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+      {/* Patrol Policy Control Bar */}
+      <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-slate-400 font-semibold">
+            {lang === 'zh' ? '主動巡查排程策略：' : 'Active Patrol Policy:'}
+          </span>
+          <button
+            onClick={() => onUpdateConfig({ enabled: !(status?.enabled ?? true) })}
+            disabled={busy}
+            className={`px-2.5 py-1 rounded-md font-mono font-semibold border transition cursor-pointer ${
+              (status?.enabled ?? true)
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                : 'bg-slate-800 text-slate-400 border-slate-700'
+            }`}
+          >
+            {lang === 'zh' ? '定時巡查' : 'Patrol'}: {(status?.enabled ?? true) ? 'ON' : 'OFF'}
+          </button>
+          <button
+            onClick={() => onUpdateConfig({ auto_contain: !(status?.auto_contain ?? true) })}
+            disabled={busy}
+            className={`px-2.5 py-1 rounded-md font-mono font-semibold border transition cursor-pointer ${
+              (status?.auto_contain ?? true)
+                ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                : 'bg-slate-800 text-slate-400 border-slate-700'
+            }`}
+          >
+            {lang === 'zh' ? '自動圍堵' : 'Auto-Contain'}: {(status?.auto_contain ?? true) ? 'ON' : 'OFF'}
+          </button>
+        </div>
+        <div className="flex items-center gap-2 font-mono">
+          <span className="text-slate-400">{lang === 'zh' ? '巡查週期：' : 'Interval:'}</span>
+          {[10, 30, 60].map((sec) => (
+            <button
+              key={sec}
+              onClick={() => onUpdateConfig({ interval_seconds: sec })}
+              disabled={busy}
+              className={`px-2 py-0.5 rounded border transition cursor-pointer ${
+                Math.round(status?.interval_seconds ?? 30) === sec
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 font-bold'
+                  : 'bg-[#070b14] text-slate-400 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              {sec}s
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 6 Active Patrol Modules */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
         <ModuleCard
           title={lang === 'zh' ? '紅隊 AI 攻擊工具獵捕' : 'Red-Team Tool Hunter'}
-          sub="nmap / nuclei / sqlmap / impacket / chisel"
+          sub="nmap / nuclei / sqlmap / fileless / LSASS"
           status={rep?.modules?.redteam_process_hunter?.status || 'READY'}
           metric={`${rep?.modules?.redteam_process_hunter?.count ?? 0} hits`}
         />
@@ -149,10 +199,21 @@ export const BlueTeamTab: React.FC<Props> = ({
           metric={`${rep?.summary?.inspected_sockets ?? 0} sockets`}
         />
         <ModuleCard
-          title={lang === 'zh' ? '持久化後門巡查' : 'Persistence Hunter'}
-          sub={`Cron · ${rep?.summary?.persistence_checked?.launch_agents ?? 0} LaunchAgents · RC · SSH`}
+          title={lang === 'zh' ? '跨平台持久化後門巡查' : 'Persistence Hunter'}
+          sub={`Cron · LA · systemd · PS · Hooks (${rep?.summary?.persistence_checked?.agent_and_git_hooks ?? 0})`}
           status={rep?.modules?.persistence_hunter?.status || 'READY'}
           metric={`${rep?.modules?.persistence_hunter?.count ?? 0} hits`}
+        />
+        <ModuleCard
+          title={lang === 'zh' ? 'AI 端點與協作戰役' : 'AI Endpoints & Swarm'}
+          sub={lang === 'zh' ? '暴露 LLM · 隧道中繼 · 確認戰役' : 'Exposed LLM · relay · campaigns'}
+          status={
+            rep?.modules?.ai_endpoint_patrol?.status === 'ALERT' ||
+            rep?.modules?.swarm_campaign_patrol?.status === 'ALERT'
+              ? 'ALERT'
+              : 'CLEAN'
+          }
+          metric={`${(rep?.modules?.ai_endpoint_patrol?.count ?? 0) + (rep?.modules?.swarm_campaign_patrol?.count ?? 0)} hits`}
         />
         <ModuleCard
           title={lang === 'zh' ? '誘餌蜜罐陷阱' : 'Deception Honeytokens'}
@@ -264,7 +325,30 @@ export const BlueTeamTab: React.FC<Props> = ({
                       </span>
                       <SeverityBadge severity={f.severity} />
                     </div>
-                    <span className="text-[10px] font-mono text-slate-500">{f.module}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-mono text-slate-500">{f.module}</span>
+                      {(() => {
+                        const target = f.session_id
+                          ? { kind: 'session', value: f.session_id }
+                          : f.remote_ip
+                          ? { kind: 'ip', value: f.remote_ip }
+                          : f.indicator?.startsWith('tcp:')
+                          ? { kind: 'port', value: f.indicator.slice(4) }
+                          : f.pid
+                          ? { kind: 'pid', value: String(f.pid) }
+                          : null;
+                        if (!target) return null;
+                        return (
+                          <button
+                            onClick={() => void onContain(target.value, target.kind, f.title)}
+                            disabled={busy}
+                            className="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-500/40 transition disabled:opacity-50 cursor-pointer"
+                          >
+                            {lang === 'zh' ? '立即圍堵' : 'Contain'}
+                          </button>
+                        );
+                      })()}
+                    </div>
                   </div>
                   <div className="text-xs font-semibold text-slate-100">{f.title}</div>
                   <pre className="text-[10px] font-mono bg-slate-900 text-amber-200 p-2 rounded overflow-x-auto whitespace-pre-wrap break-all">
@@ -327,13 +411,14 @@ export const BlueTeamTab: React.FC<Props> = ({
             <div className="grid grid-cols-3 gap-2">
               <select
                 value={kind}
-                onChange={(e) => setKind(e.target.value as 'domain' | 'ip' | 'port' | 'session')}
+                onChange={(e) => setKind(e.target.value as 'domain' | 'ip' | 'port' | 'session' | 'pid')}
                 className="bg-[#0d1322] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200"
               >
                 <option value="ip">IP</option>
                 <option value="domain">Domain</option>
                 <option value="port">TCP Port</option>
                 <option value="session">Session ID</option>
+                <option value="pid">PID (Suspend)</option>
               </select>
               <input
                 value={indicator}
@@ -385,6 +470,11 @@ export const BlueTeamTab: React.FC<Props> = ({
                   {c.linux_iptables_cmd && (
                     <pre className="text-[10px] font-mono bg-slate-900 text-emerald-200 p-1.5 rounded overflow-x-auto">
                       # Linux iptables{'\n'}{c.linux_iptables_cmd}
+                    </pre>
+                  )}
+                  {c.windows_netsh_cmd && (
+                    <pre className="text-[10px] font-mono bg-slate-900 text-amber-200 p-1.5 rounded overflow-x-auto">
+                      # Windows Firewall (netsh){'\n'}{c.windows_netsh_cmd}
                     </pre>
                   )}
                 </div>
