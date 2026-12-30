@@ -23,6 +23,21 @@ PYTHONPATH=backend python3 -m aegis.blue_training \
 
 政策的 `max_tool_calls_per_minute` 與 `max_identical_tool_repeats` 接受 0 到 100。上限與會話保留的呼叫筆數一致，0 代表從第一筆就觸發該限制。速率紀錄計算呼叫嘗試，包括被防護攔下的請求。
 
+## 2026-12-30：強化主動巡查、偵測與閉環 SOAR 主動防禦
+
+- **Host EDR 自豁免漏洞修補與 FIM 擴充（`aegis/host_edr.py`）**：
+  - 移除原本以 `"aegis"` / `"pytest"` 子字串直接跳過程序掃描的盲區，改為僅豁免自身 PID 血緣或錨定且不含殼層串接／反向轉發（`; | &&`、`` ` ``、`$(`、`-R`、`/dev/tcp/`）的乾淨啟動指令，防止攻擊者以 `# aegis` 註解逃避巡查。
+  - FIM 監控範圍擴充至 `.git/hooks/{pre-commit,post-checkout,post-merge}` 與使用者／工作區 `.claude/settings.json`、`.cursor/mcp.json`；新增檔案建立偵測 **`FIM-002`** 與 **`POST /api/edr/fim/rebaseline`** 基線重置介面。
+- **偵測與跨平台主動巡查模組擴充（`aegis/tunnel_sockets.py`、`aegis/blue_team.py`）**：
+  - 新增 C2／隧道中繼執行檔偵測（`sliver`、`merlin`、`wstunnel`、`udp2raw`、`kcptun`、`npc`/`nps`、`websocat`、`sslh` 等），並回傳 `local_host` 與 `remote_ip`。
+  - 紅隊程序獵捕新增 **`BT-PROC-07`**（無檔反向 Shell／PowerShell 編碼載入器）與 **`BT-PROC-08`**（macOS Keychain / LSASS / NTDS 憑證傾印）。
+  - 持久化巡查擴充至 SSH `authorized_keys` 強制指令與 `~/.ssh/config` `ProxyCommand`/`LocalCommand`（`BT-PERS-04`）、Linux `systemd` user / autostart（**`BT-PERS-05`**）、Windows 啟動資料夾與 PowerShell Profile（**`BT-PERS-06`**）、AI Agent 設定與 Git Hooks（**`BT-PERS-07`**）。
+  - 新增 **`ai_endpoint_patrol`**（偵測暴露於 `0.0.0.0`/`*`/`::` 的本地 LLM 伺服器 `BT-AI-01` 與透過隧道／SSH 轉發的 LLM 閘道埠如 `11435` `BT-AI-02`）、**`BT-SESS-02`**（高風險／適應性探測會話）與 **`BT-SWARM-01`**（`CONFIRMED` 多代理協作戰役巡查）。
+- **嚴格驗證與閉環 SOAR 防禦（`aegis/blue_team.py`、`aegis/api.py`、`BlueTeamTab.tsx`、`HostEdrTab.tsx`）**：
+  - `contain_indicator()` 針對 `ip`、`domain`、`port`、`session`、`pid` 實施嚴格格式驗證（阻擋命令注入字串，無效輸入回傳 HTTP `400`），支援 **`kind="pid"`** 暫停惡意程序樹，並同時產出 macOS `pfctl`、Linux `iptables` 與 Windows `netsh` 防火牆劇本。
+  - 自動巡查 `run_patrol(auto_contain=True)` 具備去重防洗版機制（`_contained_keys`），自動圍堵隧道埠、對外公網 C2 IP（`ip.is_global`）、高風險／適應性會話與已確認戰役成員，並在 `response.mode == "auto"` 時自動暫停紅隊工具程序。
+  - 新增 **`POST /api/blueteam/config`** 與 SOC 主控台排程／自動圍堵開關、週期切換（`10s / 30s / 60s`）、6 大主動巡查模組卡、發現項目「立即圍堵」按鈕與 Host EDR「重置 FIM 基線」按鈕。
+
 ## 2026-12-05：適應性自動化攻擊防禦（ADAPT-001 / SWARM-018）、跨平台稽核與合規證據 UI
 
 與 `agy` CLI（`gemini-4-neon-high`）審查並落地（詳見 [agy-gemini4-neon-adaptive-defense-20261205.txt](docs/reviews/agy-gemini4-neon-adaptive-defense-20261205.txt)；`codex` CLI 本日配額 `credit_balance_exhausted`）：

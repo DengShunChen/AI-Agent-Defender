@@ -15,11 +15,28 @@ from __future__ import annotations
 import hashlib
 import os
 import getpass
+import re
 import socket
 import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+
+AEGIS_SELF_CMD_RE = re.compile(
+    r"(?i)^\s*(?:['\"]?\S*[/\\])?(?:python[\d.]*(?:\.exe)?\s+-m\s+(?:aegis(?:\.cli)?|pytest|uvicorn)\b"
+    r"|(?:aegis|aegis-mcp-proxy|pytest|uvicorn)(?:\.exe)?\b)"
+)
+_SHELL_EVASION_RE = re.compile(r"(?i)(?:[;|&`]|[$]\(|\s-R\s|/dev/(?:tcp|udp)/)")
+
+
+def _is_trusted_self_process(pid: int, ppid: int, cmd: str, self_pids: Set[int], my_pid: int) -> bool:
+    """Return True only for AegisAgent's own PID lineage or clean anchored invocations."""
+    if pid in self_pids:
+        return True
+    if not AEGIS_SELF_CMD_RE.search(cmd):
+        return False
+    # Never exempt chained/comment-injected commands pretending to be aegis/pytest.
+    return not _SHELL_EVASION_RE.search(cmd)
 
 from aegis.engine import AegisEngine
 from aegis.hostos import current as current_host
@@ -96,9 +113,21 @@ class HostEDRSentinel:
         return [
             Path.home() / ".ssh" / "authorized_keys",
             Path.home() / ".ssh" / "config",
+            Path.home() / ".claude" / "settings.json",
+            Path.home() / ".cursor" / "mcp.json",
             self.engine.policy_manager._policy_path,
             ws / ".env",
+            ws / ".claude" / "settings.json",
+            ws / ".cursor" / "mcp.json",
+            ws / ".git" / "hooks" / "pre-commit",
+            ws / ".git" / "hooks" / "post-checkout",
+            ws / ".git" / "hooks" / "post-merge",
         ]
+
+    def rebaseline_fim(self) -> Dict[str, Any]:
+        """Accept current on-disk state as the new FIM baseline."""
+        self._init_fim_baselines()
+        return self.get_status()
 
     def _init_fim_baselines(self) -> None:
         with self._lock:
@@ -152,16 +181,14 @@ class HostEDRSentinel:
 
         procs: List[Dict[str, Any]] = []
         my_pid = os.getpid()
-        my_ppid = os.getppid()
+        self_pids = {1, my_pid, os.getppid()}
         for row in rows:
             pid, ppid, user, cmd = row.pid, row.ppid, row.user, row.command
             if not cmd:
                 continue
-            # Never inspect AegisAgent itself, pytest, or system PID 1
-            if pid in {1, my_pid, my_ppid}:
-                continue
-            low = cmd.lower()
-            if any(skip in low for skip in ("aegis", "pytest", "uvicorn", "antigravity")):
+            # Only exempt our own PID lineage or clean anchored AegisAgent/test runners;
+            # never skip arbitrary commands just because they contain "aegis"/"pytest".
+            if _is_trusted_self_process(pid, ppid, cmd, self_pids, my_pid):
                 continue
             procs.append({"pid": pid, "ppid": ppid, "user": user, "command": cmd})
         return procs
@@ -356,17 +383,32 @@ class HostEDRSentinel:
                 prev_hash = entry["current_hash"]
                 if cur_hash != prev_hash:
                     entry["current_hash"] = cur_hash
-                    entry["status"] = "MODIFIED" if cur_hash is not None else "DELETED"
+                    if prev_hash is None and cur_hash is not None:
+                        entry["status"] = "CREATED"
+                        rule_id = "FIM-002"
+                        title = f"Critical Host / Agent Config File Created: {p.name}"
+                        desc = f"Unexpected file creation detected for monitored path '{path_str}'."
+                    elif cur_hash is None:
+                        entry["status"] = "DELETED"
+                        rule_id = "FIM-001"
+                        title = f"Critical Host File Deleted: {p.name}"
+                        desc = f"Monitored file '{path_str}' was removed."
+                    else:
+                        entry["status"] = "MODIFIED"
+                        rule_id = "FIM-001"
+                        title = f"Critical Host File Modified: {p.name}"
+                        desc = f"SHA-256 fingerprint changed for protected file '{path_str}'."
+                    entry["exists"] = cur_hash is not None
                     finding = DetectionFinding(
-                        rule_id="FIM-001",
+                        rule_id=rule_id,
                         layer="Host EDR: File Integrity Monitor",
                         category=AttackCategory.POLICY_VIOLATION,
                         severity=ThreatSeverity.CRITICAL,
                         score=0.95,
-                        title=f"Critical Host File Modified: {p.name}",
-                        description=f"SHA-256 fingerprint changed for protected file '{path_str}'.",
+                        title=title,
+                        description=desc,
                         evidence=f"prev={(prev_hash or 'NONE')[:16]} -> cur={(cur_hash or 'DELETED')[:16]}",
-                        mitigation="Audit file diff immediately for unauthorized SSH keys or policy tampering.",
+                        mitigation="Audit file diff immediately for unauthorized SSH keys, hooks, or policy tampering.",
                     )
                     evt = SecurityEventRecord(
                         event_id=new_id("fim"),

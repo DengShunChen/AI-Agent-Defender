@@ -20,6 +20,7 @@ interface Props {
   busy: boolean;
   onScanNow: () => void;
   onChangeMode: (mode: 'monitor' | 'enforce') => void;
+  onRebaselineFim: () => void;
 }
 
 export const HostEdrTab: React.FC<Props> = ({
@@ -29,6 +30,7 @@ export const HostEdrTab: React.FC<Props> = ({
   busy,
   onScanNow,
   onChangeMode,
+  onRebaselineFim,
 }) => {
   const [copied, setCopied] = useState(false);
 
@@ -84,6 +86,15 @@ export const HostEdrTab: React.FC<Props> = ({
               ENFORCE (SIGTERM)
             </button>
           </div>
+
+          <button
+            onClick={onRebaselineFim}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50 cursor-pointer"
+          >
+            <FileLock2 className="w-3.5 h-3.5" />
+            {lang === 'zh' ? '重置 FIM 基線' : 'Re-baseline FIM'}
+          </button>
 
           <button
             onClick={onScanNow}

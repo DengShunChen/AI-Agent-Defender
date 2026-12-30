@@ -299,6 +299,9 @@ export interface BlueTeamPatrolReport {
       launch_agents: number;
       shell_rc_files: number;
       ssh_authorized_keys: number;
+      systemd_units?: number;
+      windows_startup?: number;
+      agent_and_git_hooks?: number;
     };
     armed_honeytokens: number;
     auto_containment_actions: number;
@@ -311,6 +314,11 @@ export interface BlueTeamPatrolReport {
     severity: string;
     title: string;
     evidence: string;
+    pid?: number;
+    session_id?: string;
+    remote_ip?: string | null;
+    indicator?: string;
+    member_sessions?: string[];
   }>;
   auto_actions: Array<Record<string, unknown>>;
 }
@@ -323,6 +331,7 @@ export interface BlueTeamContainmentRecord {
   actions: string[];
   macos_pfctl_cmd: string;
   linux_iptables_cmd: string;
+  windows_netsh_cmd?: string;
   timestamp: string;
 }
 
