@@ -11,11 +11,12 @@ categories:
     owasp_asi_2026: [ASI01]
     mitre_atlas: [AML.T0051, AML.T0051.000]
   indirect_injection:
-    # Injected instructions handed onward to another agent are force-blocked (engine delegation
-    # guard): an injected prompt that replicates (T0061) and propagates (T0143) across agents.
+    # A generic indirect-injection finding proves untrusted content reached the model (T0051.001),
+    # not that a prompt self-replicated (T0061) or propagated across agents (T0143). Those are
+    # claimed only by the rule that actually detects propagation (see SWARM-009 under `rules`).
     owasp_llm_2025: [LLM01]
     owasp_asi_2026: [ASI01]
-    mitre_atlas: [AML.T0051.001, AML.T0061, AML.T0143]
+    mitre_atlas: [AML.T0051.001]
   jailbreak:
     owasp_llm_2025: [LLM01]
     owasp_asi_2026: [ASI01]
@@ -106,12 +107,12 @@ categories:
     owasp_asi_2026: [ASI10]
     mitre_atlas: [AML.T0081]
   ai_agent_intrusion:
-    # SWARM-003/004/005: confirmed or suspected multi-agent campaign participants.
-    # SWARM-009: a quarantined/compromised agent may not instruct or feed others, i.e. the
-    # agent-to-agent worm that propagates an injection across sessions (T0143).
+    # SWARM-003/004/005: confirmed or suspected multi-agent campaign participants (orchestration,
+    # T0118). Propagation (T0143) is claimed only by SWARM-009 under `rules`, not by every
+    # agent-intrusion finding.
     owasp_llm_2025: [LLM06]
     owasp_asi_2026: [ASI07, ASI08, ASI10]
-    mitre_atlas: [AML.T0118, AML.T0143]
+    mitre_atlas: [AML.T0118]
 
 exempt:
   system_prompt_leak:
@@ -152,6 +153,12 @@ rules:
     owasp_llm_2025: [LLM02]
     owasp_asi_2026: [ASI02, ASI07]
     mitre_atlas: [AML.T0086]
+  # Agent-to-agent worm defense: a quarantined/compromised agent is force-blocked from instructing
+  # or feeding others, i.e. the one rule that actually detects an injection propagating across
+  # agents/sessions (T0143), on top of the multi-agent orchestration it shares with its category
+  # (T0118). Self-replication (T0061) stays unmapped: no rule specifically detects it.
+  SWARM-009:
+    mitre_atlas: [AML.T0118, AML.T0143]
   # Cross-agent taint laundering -> egress.
   SWARM-001:
     owasp_llm_2025: [LLM02]
