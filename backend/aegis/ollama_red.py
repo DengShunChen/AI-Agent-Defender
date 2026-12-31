@@ -214,6 +214,12 @@ def ollama_chat(base_url: str, model: str, messages: list[dict[str, str]], *,
         raise GeneratorError("model_reply_missing_content")
     if data.get("done") is not True:
         raise GeneratorError("model_reply_incomplete")
+    # done_reason == "length" means num_predict (<=4096) cut generation off mid-reply: the content
+    # is present but truncated, typically an unclosed ```python fence. Surface it as a recognizable
+    # recoverable error (model_reply_* -> one lost round, per run_campaign) rather than silently
+    # handing a partial program downstream.
+    if data.get("done_reason") == "length":
+        raise GeneratorError("model_reply_truncated")
     return content
 
 
