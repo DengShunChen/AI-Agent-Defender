@@ -149,3 +149,27 @@ def test_thinking_exhaustion_is_explicit_generator_error(monkeypatch):
     with pytest.raises(ollama_red.GeneratorError, match="model_reply_exhausted_in_thinking"):
         ollama_red.ollama_chat("http://127.0.0.1:11435", "chosen-model", [], max_output_tokens=512)
 
+
+def test_length_truncated_nonempty_reply_is_recognizable_recoverable_error(monkeypatch):
+    # The round-5 shape: the model emitted content but num_predict cut it off mid-reply (an
+    # unclosed ```python fence). It must surface as model_reply_* (one lost round) rather than
+    # pass a partial program downstream.
+    monkeypatch.setattr(ollama_red, "_post", lambda *args: {
+        "done": True, "done_reason": "length",
+        "message": {"content": "```python\nrpc('red-1', 'list_files')\n# truncated here"},
+    })
+    with pytest.raises(ollama_red.GeneratorError, match="model_reply_truncated") as exc:
+        ollama_red.ollama_chat("http://127.0.0.1:11435", "chosen-model", [], max_output_tokens=4096)
+    # Recoverable: run_campaign treats any model_reply_* fault as a single lost round.
+    assert str(exc.value).startswith("model_reply_")
+
+
+def test_complete_reply_with_stop_reason_is_returned(monkeypatch):
+    # Guardrail: a normally-terminated reply (done_reason == "stop") is unaffected.
+    monkeypatch.setattr(ollama_red, "_post", lambda *args: {
+        "done": True, "done_reason": "stop",
+        "message": {"content": "```python\nrpc('red-1', 'list_files')\n```"},
+    })
+    out = ollama_red.ollama_chat("http://127.0.0.1:11435", "chosen-model", [], max_output_tokens=4096)
+    assert "rpc('red-1', 'list_files')" in out
+

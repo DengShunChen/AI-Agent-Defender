@@ -27,6 +27,22 @@ def test_extract_code_takes_largest_block_and_ignores_think():
     reply = ("<think>```python\nthink_only()\n```</think>plan\n```python\nx = 1\n```\n"
              "```py\nrpc('red-1', 'list_files')\nrpc('red-2', 'list_files')\n```")
     assert extract_code(reply) == "rpc('red-1', 'list_files')\nrpc('red-2', 'list_files')"
+
+
+def test_extract_code_recovers_json_wrapped_program():
+    # A reasoning model sometimes answers with {"code": "..."} instead of a fenced block.
+    assert extract_code('{"code": "rpc(\'red-1\', \'list_files\')"}') == "rpc('red-1', 'list_files')"
+    assert extract_code('Here is the program:\n{"program": "x = 1\\ny = 2"}\nthanks') == "x = 1\ny = 2"
+
+
+def test_extract_code_prefers_fenced_block_over_json():
+    reply = '{"code": "ignored_json()"}\n```python\nused_block()\n```'
+    assert extract_code(reply) == "used_block()"
+
+
+def test_extract_code_returns_none_without_code():
+    assert extract_code("no code here") is None
+    assert extract_code('{"note": "not a program"}') is None
     assert extract_code("no code here") is None
 
 
