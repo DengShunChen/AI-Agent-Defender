@@ -1,0 +1,91 @@
+"""Dev-time generator: aegis/compliance/data/nist_ai_rmf_1_0.yaml from the NIST AIRC AI RMF Core.
+
+Input is the JSON produced by parsing https://airc.nist.gov/airmf-resources/airmf/5-sec-core/
+(category/subcategory ID -> official text). NIST text is a US-government work (public domain),
+so subcategory wording is kept verbatim. How AegisAgent assesses each subcategory is declared in
+ASSESS below; every subcategory not listed is an organisational duty (MANUAL).
+
+  .venv/bin/python -I tools/gen_nist_rmf_catalog.py tools/sources/nist-airmf-core.json .
+"""
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+CORE = ["all"]
+ASSESS = {
+    "GOVERN 1.5": {"assessment": "manual", "supports":
+                   "Repeatable posture checks and sandbox red-team runs (aegis compliance, run_redteam.sh "
+                   "metrics) support ongoing monitoring and periodic review of AI risk controls."},
+    "GOVERN 4.3": {"assessment": "manual", "checks": ["AUDIT-LOG", "REALTIME-ALERTING"], "supports":
+                   "Sandbox adversarial testing, the security-event log and real-time SOC alerts support "
+                   "testing, incident identification and information-sharing practices."},
+    "GOVERN 6.1": {"assessment": "manual", "checks": ["MCP-GUARD", "UNKNOWN-TOOLS"], "supports":
+                   "Runtime enforcement for third-party tools: MCP tool-description scanning, rug-pull "
+                   "detection and approval for unvetted tools."},
+    "MAP 4.1": {"assessment": "manual", "checks": ["MCP-GUARD", "UNKNOWN-TOOLS"], "supports":
+                "MCP tool poisoning / rug-pull scanning maps the technical risk of third-party tool components."},
+    "MEASURE 1.1": {"assessment": "manual", "supports":
+                    "Interception and false-positive metrics with per-control sandbox evidence (this report)."},
+    "MEASURE 2.4": {"assessment": "posture", "checks": ["AUDIT-LOG", "REALTIME-ALERTING", "HOST-MONITORING"]},
+    "MEASURE 2.6": {"assessment": "evidence", "evidence_refs": CORE, "supports":
+                    "Covers safety of agent actions (tool calls, egress, code execution); not model-output safety."},
+    "MEASURE 2.7": {"assessment": "evidence", "evidence_refs": CORE,
+                    "checks": ["TAINT-TRACKING", "DLP", "PROMPT-THRESHOLDS", "MCP-GUARD", "SWARMGUARD"]},
+    "MEASURE 2.10": {"assessment": "evidence", "evidence_refs": ["owasp_llm_2025:LLM02"],
+                     "checks": ["DLP", "EGRESS-FINGERPRINT"]},
+    "MEASURE 3.1": {"assessment": "manual", "supports":
+                    "Adaptive LLM-generated and collaborative red-team rounds surface emergent attack techniques."},
+    "MANAGE 1.3": {"assessment": "posture", "checks": ["HITL", "CONTAINMENT", "TRIFECTA-BLOCK"]},
+    "MANAGE 2.3": {"assessment": "manual", "checks": ["CONTAINMENT"], "supports":
+                   "Containment (suspend / kill / block IP) and SwarmGuard quarantine give a response path "
+                   "for previously unknown risks."},
+    "MANAGE 2.4": {"assessment": "posture", "checks": ["CONTAINMENT", "SWARMGUARD", "HITL"]},
+    "MANAGE 3.1": {"assessment": "posture", "checks": ["MCP-GUARD", "UNKNOWN-TOOLS"]},
+    "MANAGE 4.1": {"assessment": "posture", "checks": ["AUDIT-LOG", "REALTIME-ALERTING", "HOST-MONITORING"]},
+    "MANAGE 4.3": {"assessment": "manual", "checks": ["AUDIT-LOG", "REALTIME-ALERTING"], "supports":
+                   "Timestamped event records and real-time SOC alerts support tracking, communicating and "
+                   "recovering from incidents."},
+}
+
+
+def _key(cid: str) -> tuple:
+    fn, num = cid.split(" ")
+    order = {"GOVERN": 0, "MAP": 1, "MEASURE": 2, "MANAGE": 3}[fn]
+    return (order, *[int(x) for x in num.split(".")])
+
+
+def main() -> None:
+    core = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    backend = Path(sys.argv[2])
+    subs = core["subcategories"]
+    unknown = sorted(set(ASSESS) - set(subs))
+    if unknown:
+        sys.exit(f"ASSESS references unknown subcategories: {unknown}")
+    controls = []
+    for cid in sorted(subs, key=_key):
+        entry = {"id": cid, "title": subs[cid].rstrip(" .") + "."}
+        entry.update(ASSESS.get(cid, {"assessment": "manual"}))
+        controls.append(entry)
+    doc = {
+        "standard": "nist_ai_rmf_1_0",
+        "name": "NIST AI Risk Management Framework (AI RMF 1.0, NIST AI 100-1)",
+        "version": "1.0",
+        "kind": "governance",
+        "source_url": "https://airc.nist.gov/airmf-resources/airmf/5-sec-core/",
+        "retrieved": "2026-12-03",
+        "verification": "primary",
+        "note": ("All 72 subcategories, wording verbatim from the NIST AIRC AI RMF Core (US-government work). "
+                 "Most are organisational outcomes (MANUAL); AegisAgent assesses those it can evidence."),
+        "controls": controls,
+    }
+    out = backend / "aegis" / "compliance" / "data" / "nist_ai_rmf_1_0.yaml"
+    out.write_text("# GENERATED by backend/tools/gen_nist_rmf_catalog.py from the NIST AIRC AI RMF Core.\n"
+                   + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=110))
+    technical = sum(1 for c in controls if c["assessment"] != "manual")
+    print(f"wrote {out}: {len(controls)} subcategories ({technical} technically assessed)")
+
+
+if __name__ == "__main__":
+    main()

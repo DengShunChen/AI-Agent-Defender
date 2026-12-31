@@ -1,0 +1,109 @@
+# ISO/IEC 42001:2023 - Artificial intelligence management system, Annex A reference controls (38).
+# The standard is copyrighted and paywalled: only control IDs are stored, with SHORT TITLES WRITTEN BY
+# AegisAgent (paraphrases, not ISO wording). IDs were cross-checked against an open control mapping and
+# several implementation guides; verify against a licensed copy of the standard.
+standard: iso_iec_42001_2023
+name: "ISO/IEC 42001:2023 AI management system (Annex A)"
+version: "2023"
+kind: governance
+source_url: https://www.iso.org/standard/42001
+retrieved: "2026-12-03"
+verification: >-
+  secondary: control IDs cross-checked against https://opensecurityarchitecture.org/frameworks/iso-42001-2023/controls
+  (37 IDs) and implementation guides for A.7.6; the standard text is paywalled. Titles are AegisAgent paraphrases.
+controls:
+  # A.2 Policies related to AI
+  - {id: A.2.2, title: Documented AI policy, title_zh: AI 政策文件化, assessment: manual}
+  - {id: A.2.3, title: AI policy aligned with other organisational policies, title_zh: AI 政策與其他政策一致, assessment: manual}
+  - {id: A.2.4, title: Periodic review of the AI policy, title_zh: AI 政策定期審查, assessment: manual}
+  # A.3 Internal organisation
+  - {id: A.3.2, title: Defined AI roles and responsibilities, title_zh: AI 角色與職責, assessment: manual}
+  - {id: A.3.3, title: Way to raise concerns about AI systems, title_zh: AI 疑慮通報機制, assessment: manual}
+  # A.4 Resources for AI systems
+  - {id: A.4.2, title: Inventory of resources used by AI systems, title_zh: AI 系統資源文件化, assessment: manual}
+  - {id: A.4.3, title: Inventory of data resources, title_zh: 資料資源文件化, assessment: manual}
+  - id: A.4.4
+    title: Inventory of tooling resources
+    title_zh: 工具資源文件化
+    assessment: manual
+    supports: The policy's tool_rules form a machine-readable inventory of agent tools and their risk tiers.
+  - {id: A.4.5, title: Inventory of system and computing resources, title_zh: 系統與運算資源文件化, assessment: manual}
+  - {id: A.4.6, title: Inventory of human resources and competences, title_zh: 人力資源與職能文件化, assessment: manual}
+  # A.5 Assessing impacts of AI systems
+  - {id: A.5.2, title: Process for assessing AI system impacts, title_zh: AI 影響評估流程, assessment: manual}
+  - {id: A.5.3, title: Records of AI impact assessments, title_zh: AI 影響評估紀錄, assessment: manual}
+  - {id: A.5.4, title: Impact on individuals and groups assessed, title_zh: 對個人與群體之影響評估, assessment: manual}
+  - {id: A.5.5, title: Societal impact assessed, title_zh: 社會影響評估, assessment: manual}
+  # A.6 AI system life cycle
+  - {id: A.6.1.2, title: Objectives for responsible AI development, title_zh: 負責任開發目標, assessment: manual}
+  - {id: A.6.1.3, title: Processes for responsible design and development, title_zh: 負責任設計與開發流程, assessment: manual}
+  - {id: A.6.2.2, title: Requirements and specification of the AI system, title_zh: AI 系統需求與規格, assessment: manual}
+  - {id: A.6.2.3, title: Design and development records, title_zh: 設計與開發紀錄, assessment: manual}
+  - id: A.6.2.4
+    title: Verification and validation of the AI system
+    title_zh: AI 系統驗證與確認
+    assessment: evidence
+    evidence_refs: ["all"]
+    supports: Sandbox adversarial testing of the deployed defenses (security V&V; not model-accuracy validation).
+  - {id: A.6.2.5, title: Deployment of the AI system, title_zh: AI 系統部署, assessment: manual}
+  - id: A.6.2.6
+    title: Operation and monitoring of the AI system
+    title_zh: AI 系統運作與監控
+    assessment: posture
+    checks: [AUDIT-LOG, REALTIME-ALERTING, HOST-MONITORING, SWARMGUARD]
+  - id: A.6.2.7
+    title: Technical documentation of the AI system
+    title_zh: AI 系統技術文件
+    assessment: manual
+    supports: This compliance report and the policy file document the deployed security controls.
+  - id: A.6.2.8
+    title: Event logging for the AI system
+    title_zh: AI 系統事件日誌紀錄
+    assessment: posture
+    checks: [AUDIT-LOG, LOG-CONTENT, LOG-UTC, LOG-RETENTION, LOG-INTEGRITY, LOG-ACCESS]
+  # A.7 Data for AI systems
+  - {id: A.7.2, title: Data for developing and enhancing the AI system, title_zh: 開發與強化用資料, assessment: manual}
+  - {id: A.7.3, title: Acquisition of data, title_zh: 資料取得, assessment: manual}
+  - {id: A.7.4, title: Data quality, title_zh: 資料品質, assessment: manual}
+  - id: A.7.5
+    title: Data provenance
+    title_zh: 資料來源追溯
+    assessment: manual
+    supports: Runtime taint provenance records which untrusted or confidential source each session's data came from.
+  - {id: A.7.6, title: Data preparation, title_zh: 資料準備, assessment: manual}
+  # A.8 Information for interested parties
+  - {id: A.8.2, title: Documentation and information for users, title_zh: 使用者文件與資訊, assessment: manual}
+  - id: A.8.3
+    title: External reporting
+    title_zh: 對外報告
+    assessment: manual
+    supports: Compliance and red-team reports (JSON) can be exported for external reporting.
+  - id: A.8.4
+    title: Communicating incidents
+    title_zh: 事故溝通
+    assessment: manual
+    checks: [AUDIT-LOG, REALTIME-ALERTING]
+    supports: Timestamped security events and real-time SOC alerts provide the incident record to communicate.
+  - {id: A.8.5, title: Information for interested parties, title_zh: 利害關係人資訊, assessment: manual}
+  # A.9 Use of AI systems
+  - id: A.9.2
+    title: Processes for responsible use of AI systems
+    title_zh: 負責任使用流程
+    assessment: manual
+    checks: [HITL, UNKNOWN-TOOLS]
+    supports: Runtime guardrails enforce the organisation's responsible-use rules for agent actions.
+  - {id: A.9.3, title: Objectives for responsible use, title_zh: 負責任使用目標, assessment: manual}
+  - id: A.9.4
+    title: Use within the intended purpose
+    title_zh: 依預期用途使用
+    assessment: manual
+    checks: [UNKNOWN-TOOLS, PATH-INSPECTION, SHELL-INSPECTION]
+    supports: Tool rules and path/shell inspection confine agents to their intended tools and workspace.
+  # A.10 Third-party and customer relationships
+  - {id: A.10.2, title: Allocation of responsibilities with third parties, title_zh: 與第三方之責任分配, assessment: manual}
+  - id: A.10.3
+    title: Suppliers
+    title_zh: 供應者管理
+    assessment: posture
+    checks: [MCP-GUARD, UNKNOWN-TOOLS]
+  - {id: A.10.4, title: Customers, title_zh: 客戶, assessment: manual}

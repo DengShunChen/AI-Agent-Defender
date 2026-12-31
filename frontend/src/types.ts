@@ -512,6 +512,9 @@ export interface ComplianceControlResult {
   title_zh?: string | null;
   parent?: string | null;
   source_url: string;
+  version?: string | null;
+  assessment?: 'mapped' | 'posture' | 'evidence' | 'manual';
+  supports?: string | null;
   status: 'PASS' | 'WARN' | 'FAIL' | 'UNTESTED' | 'NOT_APPLICABLE' | 'MANUAL';
   posture_status?: string | null;
   posture_checks: string[];
@@ -528,12 +531,14 @@ export interface StandardComplianceReport {
   kind: string;
   source_url: string;
   retrieved: string;
+  verification?: string;
   source_sha256?: string | null;
   generated: string;
   summary: {
     total_controls: number;
     counts: Record<string, number>;
     technical_controls: number;
+    manual_controls?: number;
     pass_pct_of_technical: number | null;
     evidence_supplied: boolean;
     basis: string;

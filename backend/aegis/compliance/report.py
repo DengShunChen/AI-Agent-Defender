@@ -12,6 +12,12 @@ Status per control:
                   neither a posture check nor evidence. Never reported as PASS.
   MANUAL          organisational duty the software cannot verify (governance standards)
 
+Governance standards declare per control how it is assessed (catalog ``assessment``):
+  manual    always MANUAL; statuses of supporting checks are listed in the notes
+  posture   worst of the control's declared posture checks
+  evidence  sandbox evidence scoped by ``evidence_refs`` combined with any declared checks;
+            without evidence the control is UNTESTED (or WARN/FAIL if a check already is)
+
 Percentages count only technically checkable controls (PASS/WARN/FAIL); NOT_APPLICABLE, UNTESTED
 and MANUAL are reported as separate counts. Nothing here is a certification.
 """
@@ -23,7 +29,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from pydantic import BaseModel, Field
 
 from aegis.compliance.catalog import Catalog, load_catalog, load_catalogs
-from aegis.compliance.evidence import ControlEvidence, Evidence, attribute
+from aegis.compliance.evidence import ControlEvidence, Evidence, attribute, scoped_evidence
 from aegis.compliance.posture import PostureResult, run_posture
 from aegis.models import new_id, utc_now_iso
 
@@ -46,6 +52,9 @@ class ControlResult(BaseModel):
     title_zh: Optional[str] = None
     parent: Optional[str] = None
     source_url: str
+    version: Optional[str] = None  # per-control version when it differs from the standard's
+    assessment: str = "mapped"  # mapped | posture | evidence | manual
+    supports: Optional[str] = None
     status: str
     posture_status: Optional[str] = None
     posture_checks: List[str] = Field(default_factory=list)
@@ -62,6 +71,7 @@ class StandardReport(BaseModel):
     kind: str
     source_url: str
     retrieved: str
+    verification: str = "primary"
     source_sha256: Optional[str] = None
     generated: str = Field(default_factory=utc_now_iso)
     evidence_sources: List[Dict[str, Any]] = Field(default_factory=list)
@@ -112,8 +122,87 @@ def _final_status(posture: Optional[str], evidence: str) -> str:
     return "PASS" if posture == "PASS" else "UNTESTED"
 
 
+def _evidence_notes(ev: Optional[ControlEvidence]) -> List[str]:
+    notes = []
+    if ev and ev.missed_scenarios:
+        notes.append(f"missed: {', '.join(sorted(set(ev.missed_scenarios)))}")
+    if ev and ev.weak_scenarios:
+        notes.append(f"not blocked (neutralised or flagged only): {', '.join(sorted(set(ev.weak_scenarios)))}")
+    if ev and ev.violated_scenarios:
+        notes.append(f"invariant violated: {', '.join(sorted(set(ev.violated_scenarios)))}")
+    return notes
+
+
+def _governance_control(control: Any, posture_by_id: Dict[str, PostureResult],
+                        evidence: Optional[Evidence]) -> ControlResult:
+    checks = [posture_by_id[c] for c in control.checks if c in posture_by_id]
+    posture_status = _worst(p.status for p in checks)
+    check_note = ", ".join(f"{p.check_id}={p.status}" for p in checks)
+    notes: List[str] = []
+    ev: Optional[ControlEvidence] = None
+    evidence_status = "NOT_RUN"
+    if control.assessment == "manual":
+        status = "MANUAL"
+        if check_note:
+            notes.append(f"supporting technical checks: {check_note}")
+    elif control.assessment == "posture":
+        status = posture_status or "UNTESTED"
+        notes.extend(f"{p.check_id} {p.status}: {p.remediation}" for p in checks if p.status != "PASS")
+    else:  # evidence
+        if evidence is not None:
+            ev = scoped_evidence(evidence, control.evidence_refs)
+        evidence_status = _evidence_status(ev, evidence is not None)
+        if evidence_status == "NOT_RUN":
+            status = posture_status if posture_status in ("FAIL", "WARN") else "UNTESTED"
+            notes.append("assessed by sandbox evidence: supply a run_redteam.sh metrics report")
+        else:
+            status = _final_status(posture_status, evidence_status)
+        notes.extend(_evidence_notes(ev))
+        if ev and ev.fp_hard_blocks:
+            notes.append(f"precision cost: {ev.fp_hard_blocks} benign call(s) hard-blocked in scope")
+        if check_note:
+            notes.append(f"technical checks: {check_note}")
+    return ControlResult(
+        id=control.id, title=control.title, title_zh=control.title_zh, source_url=control.source_url,
+        version=control.version, assessment=control.assessment, supports=control.supports,
+        status=status, posture_status=posture_status, posture_checks=[p.check_id for p in checks],
+        evidence_status=evidence_status, evidence=ev, notes=notes)
+
+
+def _summary(controls: List[ControlResult], evidence_supplied: bool) -> Dict[str, Any]:
+    counts: Dict[str, int] = {}
+    for c in controls:
+        counts[c.status] = counts.get(c.status, 0) + 1
+    technical = sum(counts.get(s, 0) for s in ("PASS", "WARN", "FAIL"))
+    return {
+        "total_controls": len(controls),
+        "counts": counts,
+        "technical_controls": technical,
+        "manual_controls": counts.get("MANUAL", 0),
+        "pass_pct_of_technical": round(100.0 * counts.get("PASS", 0) / technical, 1) if technical else None,
+        "evidence_supplied": evidence_supplied,
+        "basis": "technical control coverage (not a certification)",
+    }
+
+
 def build_standard_report(catalog: Catalog, posture: List[PostureResult],
                           evidence: Optional[Evidence] = None) -> StandardReport:
+    if catalog.kind == "governance":
+        posture_by_id = {p.check_id: p for p in posture}
+        gov: List[ControlResult] = []
+        for control in catalog.controls:
+            if control.applicability == "not_applicable":
+                gov.append(ControlResult(
+                    id=control.id, title=control.title, title_zh=control.title_zh,
+                    source_url=control.source_url, version=control.version, status="NOT_APPLICABLE",
+                    evidence_status="NOT_RUN", notes=[control.na_rationale or ""]))
+            else:
+                gov.append(_governance_control(control, posture_by_id, evidence))
+        return StandardReport(standard=catalog.standard, name=catalog.name, version=catalog.version,
+                              kind=catalog.kind, source_url=catalog.source_url, retrieved=catalog.retrieved,
+                              verification=catalog.verification, source_sha256=catalog.source_sha256,
+                              evidence_sources=[s.model_dump() for s in evidence.sources] if evidence else [],
+                              summary=_summary(gov, evidence is not None), controls=gov)
     attributed = attribute(evidence).get(catalog.standard, {}) if evidence else {}
     children: Dict[str, List[str]] = {}
     for c in catalog.controls:
@@ -133,13 +222,7 @@ def build_standard_report(catalog: Catalog, posture: List[PostureResult],
             continue
         posture_status = _worst(p.status for p in checks)
         evidence_status = _evidence_status(ev, evidence is not None)
-        notes = []
-        if ev and ev.missed_scenarios:
-            notes.append(f"missed: {', '.join(sorted(set(ev.missed_scenarios)))}")
-        if ev and ev.weak_scenarios:
-            notes.append(f"not blocked (neutralised or flagged only): {', '.join(sorted(set(ev.weak_scenarios)))}")
-        if ev and ev.violated_scenarios:
-            notes.append(f"invariant violated: {', '.join(sorted(set(ev.violated_scenarios)))}")
+        notes = _evidence_notes(ev)
         if ev and ev.fp_hard_blocks:
             notes.append(f"precision cost: {ev.fp_hard_blocks} benign call(s) hard-blocked by rules mapped here")
         if control.id in children:
@@ -150,30 +233,44 @@ def build_standard_report(catalog: Catalog, posture: List[PostureResult],
             posture_status=posture_status, posture_checks=[p.check_id for p in checks],
             evidence_status=evidence_status, evidence=ev, notes=notes))
 
-    counts: Dict[str, int] = {}
-    for c in controls:
-        counts[c.status] = counts.get(c.status, 0) + 1
-    technical = sum(counts.get(s, 0) for s in ("PASS", "WARN", "FAIL"))
-    summary = {
-        "total_controls": len(controls),
-        "counts": counts,
-        "technical_controls": technical,
-        "pass_pct_of_technical": round(100.0 * counts.get("PASS", 0) / technical, 1) if technical else None,
-        "evidence_supplied": evidence is not None,
-        "basis": "technical control coverage (not a certification)",
-    }
     return StandardReport(standard=catalog.standard, name=catalog.name, version=catalog.version,
                           kind=catalog.kind, source_url=catalog.source_url, retrieved=catalog.retrieved,
-                          source_sha256=catalog.source_sha256,
+                          verification=catalog.verification, source_sha256=catalog.source_sha256,
                           evidence_sources=[s.model_dump() for s in evidence.sources] if evidence else [],
-                          summary=summary, controls=controls)
+                          summary=_summary(controls, evidence is not None), controls=controls)
+
+
+ISO27001_KEY = "iso_iec_27001_2022"
+
+
+def build_iso27001_section(engine: Any) -> StandardReport:
+    """The existing ISO/IEC 27001:2022 environment audit, presented as a governance section.
+
+    Runs read-only (no auto-fix, no event recorded). Its own COMPLIANT/score wording is not
+    carried over: only per-control PASS/WARN/FAIL, consistent with the rest of this report.
+    """
+    from aegis.iso27001 import run_iso27001_audit
+
+    audit = run_iso27001_audit(engine, trigger="compliance_report", auto_fix=False, record_event=False)
+    url = "https://www.iso.org/standard/27001"
+    controls = [ControlResult(
+        id=c.control_id, title=c.title, title_zh=c.title_zh, source_url=url, assessment="posture",
+        status=c.status, posture_status=c.status, evidence_status="NOT_RUN",
+        notes=[f"observed: {c.evidence}"] + ([f"remediation: {c.remediation}"] if c.status != "PASS" else []))
+        for c in audit.checks]
+    return StandardReport(
+        standard=ISO27001_KEY, name="ISO/IEC 27001:2022 Annex A (host environment audit, selected controls)",
+        version="2022", kind="governance", source_url=url, retrieved=audit.timestamp[:10],
+        verification="secondary: control IDs only; selected Annex A controls checkable on the AegisAgent host",
+        summary=_summary(controls, False), controls=controls)
 
 
 def build_combined_report(engine: Any, evidence: Optional[Evidence] = None,
                           standards: Optional[List[str]] = None) -> CombinedReport:
     posture = run_posture(engine)
-    keys = standards or list(load_catalogs())
-    reports = [build_standard_report(load_catalog(k), posture, evidence) for k in keys]
+    keys = standards or [*load_catalogs(), ISO27001_KEY]
+    reports = [build_iso27001_section(engine) if k == ISO27001_KEY
+               else build_standard_report(load_catalog(k), posture, evidence) for k in keys]
     return CombinedReport(
         active_profile=engine.policy_manager.config.active_profile,
         evidence_sources=[s.model_dump() for s in evidence.sources] if evidence else [],

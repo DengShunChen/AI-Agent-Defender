@@ -2,6 +2,18 @@
 
 **AegisAgent** 是一套專為防禦 **AI Agent 攻擊（OWASP Agentic AI Security & 企業跨網段自主攻擊鏈）** 所設計的完整執行期安全閘道、工具防火牆、污點追蹤引擎、MCP 代理與即時 SOC 戰情控制台。
 
+## 2026-12-03：藍隊強化——防竄改事件日誌、留存歸檔與污點感知未知工具閘門
+
+- **防竄改安全事件日誌（`aegis/storage/ledger.py`）**：每筆事件寫入時，於同一 SQLite `IMMEDIATE` 交易追加一筆 `event_ledger` 紀錄，內容為「前一筆 MAC + 事件列實際儲存內容之 SHA-256」的 **HMAC-SHA256 雜湊鏈**；金鑰獨立存放於 `<db>.ledger.key`（0600，預設位於受自我保護的 `~/.aegis`）。可偵測：竄改事件（`modified`）、刪除事件（`deleted`）、繞過帳本插入偽造事件（`unledgered`）、改寫或重排帳本（`chain_broken`，未持有金鑰重算純 SHA-256 鏈亦無效）。升級時既有事件一次性封存入鏈。
+- **EventLogGuard（`aegis/audit_log.py`）**：伺服器背景每 60 秒驗證一次，發現竄改即產生 `event_log_tamper`（`BLOCK`、`defense_tampering`）SOC 告警，同一竄改特徵只告警一次。`GET /api/events/integrity` 立即驗證並回傳帳本頭（可匯出至外部系統以補足「持有金鑰者／截斷最新紀錄」此鏈本身無法偵測之範圍）。
+- **留存與歸檔政策（policy `event_log`）**：預設 `retention_days: 365`（法規基準至少 6 個月＝183 天：資通安全管理法附表十、EU AI Act Art. 26(6)），逾期事件先歸檔為 gzip JSONL（`<db>.archive/`，SHA-256 記入帳本）再移除；`DELETE /api/events` 清除亦先歸檔並記錄為授權清除，不再無痕抹除證據。`POST /api/events/retention/run` 可手動執行。
+- **污點感知未知工具閘門（profile `unknown_tool_after_untrusted`）**：`balanced` 仍允許無規則工具以維持開發效率，但工作階段一旦讀入外部不可信內容或出現疑似注入，無規則工具改為需人工核准（`PENDING_APPROVAL`）；已知工具不受影響，`permissive` 維持允許。
+- **常見記憶／筆記工具補上規則**：`read_memory`／`search_memory`／`get_note` 等歸為 `memory_read`（read），`upsert_note` 等併入 `memory_write`（套用記憶投毒檢查與 `MEMORY_STORE` 污點匯點）；代理委派工具（`Task`／`SendMessage`）沿用 SwarmGuard 內容檢查，不受未知工具閘門影響。
+- **指標修正**：swarm 套件中 7 筆精確度／效能不變式不再被計為攻擊，攔截率改以 113 筆真正攻擊計算。由 114/120 變為 113/113 是計數修正，並非防禦提升。
+- **自我保護路徑修正**：自訂 `AEGIS_DB_PATH` 經由符號連結設定時（例如 macOS `/var` → `/private/var`），原始與解析後兩種寫法都受 `SELF-001` 保護，涵蓋資料庫、帳本金鑰與歸檔；政策自訂的 `archive_dir` 亦同。
+- **沙盒實測（`balanced`）**：swarm 套件 **113/113 攻擊攔截**（98 硬阻擋、15 人工核准、0 僅偵測、0 漏攔），不變式 7/7；Adaptive 6/6（三種設定檔）；提示層 40/40、良性誤報 0/6。良性軌跡核准提示維持 5（與強化前相同）；`paced_benign` 硬阻擋 64→65，增加的 1 筆為 `mcp__notes__upsert_note` 於讀入不可信內容後寫入記憶，與既有 `save_memory` 同一記憶投毒防護規則（TAINT-003）。沙盒內完整測試 557 passed。
+- **組態檢查改為實測**：`LOG-INTEGRITY` 實際驗證雜湊鏈（竄改即 `FAIL`），`LOG-RETENTION` 依設定判定（< 183 天 `FAIL`、0＝永久保存無排程 `WARN`）。
+
 ## 2026-12-03：AI 資安標準技術控制對照（OWASP LLM 2025／OWASP Agentic 2026／MITRE ATLAS）
 
 新增 `aegis/compliance/` 資料驅動對照與組態檢查模組，提供 CLI（`aegis compliance`）、管理端 API（`/api/compliance/standards`、`/api/compliance/report`、`/api/compliance/report/run`、`/api/compliance/events`、`/api/compliance/{standard}`）與 SOC 主控台「AI 資安標準」分頁：
@@ -15,6 +27,8 @@
   - **OWASP LLM Top 10 (2025)**：技術控制通過率 `55.6%`（`PASS 5 / WARN 4 / FAIL 0 / N/A 1`；`WARN` 來自預設允許未知工具與輸出層採脫敏交付之項目）。
   - **OWASP Agentic Top 10 (2026)**：技術控制通過率 `80.0%`（`PASS 8 / WARN 2 / FAIL 0`）。
   - **MITRE ATLAS (2026.11)**：技術控制通過率 `82.6%`（`PASS 38 / WARN 8 / FAIL 0 / UNTESTED 2`）。
+
+- **治理／法規標準（`kind: governance`）**：**NIST AI RMF 1.0**（72 子類別，NIST 原文）、**NIST AI 600-1 生成式 AI 剖面**（12 項風險）、**ISO/IEC 42001:2023 附錄 A**（38 項控制，標題為自行改寫）、**EU AI Act**（相關條文）、**資通安全管理法**與《通報及應變辦法》《責任等級分級辦法》附表十（每項附各自修正日期與全國法規資料庫連結），以及既有 **ISO/IEC 27001:2022** 主機環境稽核。每項控制宣告評估方式：`posture`（組態檢查）、`evidence`（沙盒證據，依 `evidence_refs` 限定範圍）或 `manual`（組織義務，標示 `MANUAL`、不計入通過率，並列出可佐證之技術檢查）。來源非一手取得者（ISO 42001、EU AI Act）於報告標示 `verification: secondary`。
 
 ```bash
 deploy/sandbox/run_redteam.sh compliance  # 於斷網容器產生沙盒 metrics 並輸出完整標準涵蓋度報告

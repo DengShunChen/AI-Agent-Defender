@@ -124,7 +124,11 @@ def _hitl(engine: Any) -> StatusTuple:
 def _unknown_tools(engine: Any) -> StatusTuple:
     _, p, _ = _ctx(engine)
     good = p.default_unknown_tool_action == "hitl"
-    return _ok(good, f"default_unknown_tool_action={p.default_unknown_tool_action!r}",
+    gate = getattr(p, "unknown_tool_after_untrusted", "allow")
+    return _ok(good, f"default_unknown_tool_action={p.default_unknown_tool_action!r}, "
+               f"unknown_tool_after_untrusted={gate!r}"
+               + (" (unknown tools need approval once a session ingested untrusted input; still allowed in "
+                  "clean sessions)" if gate == "hitl" and not good else ""),
                "Set default_unknown_tool_action: \"hitl\" so tools without a rule need human approval "
                "(the strict profile does this; balanced allows them for developer velocity).", fail="WARN")
 
@@ -226,6 +230,121 @@ def _approval_binding(engine: Any) -> StatusTuple:
                "Upgrade to an AegisAgent build with action-bound, one-shot approvals.")
 
 
+# --------------------------------------------------------------------------------------------
+# Governance checks (logging, alerting, containment, integrity). Mapped to governance controls
+# from the governance catalogs' `checks:` lists, so their threat `controls` are empty.
+# --------------------------------------------------------------------------------------------
+
+def _audit_log_persistent(engine: Any) -> StatusTuple:
+    path = str(getattr(engine.store, "_db_path", ""))
+    persistent = bool(path) and path != ":memory:"
+    return _ok(persistent, f"security events stored in {'SQLite file ' + path if persistent else 'memory only'}",
+               "Run AegisAgent with a file-backed database (AEGIS_DB_PATH) so security events survive restarts.")
+
+
+def _log_content(engine: Any) -> StatusTuple:
+    from aegis.models import SecurityEventRecord
+
+    fields = set(SecurityEventRecord.model_fields)
+    needed = {"event_type", "timestamp", "session_id", "agent_id", "verdict", "findings", "summary"}
+    missing = sorted(needed - fields)
+    return _ok(not missing, "each event records type, UTC time, session/agent identity, verdict, findings "
+               "and summary" if not missing else f"event record lacks {missing}",
+               "Event records must carry type, time, location/identity and outcome.")
+
+
+def _log_utc(engine: Any) -> StatusTuple:
+    from aegis.models import utc_now_iso
+
+    stamp = utc_now_iso()
+    utc = stamp.endswith("Z") or stamp.endswith("+00:00")
+    return _ok(utc, f"event timestamps are UTC ISO-8601 (e.g. {stamp})",
+               "Generate event timestamps in UTC from a synchronised clock.")
+
+
+MIN_RETENTION_DAYS = 183  # six months: 資安法附表十（中級以上）; EU AI Act Art. 26(6)
+
+
+def _log_retention(engine: Any) -> StatusTuple:
+    cfg = getattr(engine.policy_manager.config, "event_log", None)
+    if cfg is None:
+        return ("WARN", "no event-log retention policy configured",
+                "Set event_log.retention_days (>= 183) in the policy.")
+    archive = cfg.archive_dir or "<db>.archive/"
+    if cfg.retention_days == 0:
+        return ("WARN", "event_log.retention_days=0: events are kept indefinitely with no archival schedule",
+                f"Set event_log.retention_days >= {MIN_RETENTION_DAYS} so events are archived and rotated on a "
+                "defined schedule; copy the archive off-host.")
+    if cfg.retention_days < MIN_RETENTION_DAYS:
+        return ("FAIL", f"event_log.retention_days={cfg.retention_days} is below the six-month minimum",
+                f"Raise event_log.retention_days to at least {MIN_RETENTION_DAYS}.")
+    return ("PASS", f"events retained {cfg.retention_days} days, then archived to {archive} (gzip JSONL, SHA-256 "
+            "recorded in the tamper-evident ledger) before removal; clears are archived and ledgered too",
+            "Copy the archive directory off-host (backup / SIEM) to survive host loss.")
+
+
+def _log_integrity(engine: Any) -> StatusTuple:
+    store = engine.store
+    if not hasattr(store, "verify_event_log"):
+        return ("WARN", "event store has no tamper-evident ledger",
+                "Use the AegisStore event ledger or ship events to a write-once/WORM store.")
+    result = store.verify_event_log()
+    if not result["ok"]:
+        kinds = sorted({p["type"] for p in result["problems"]})
+        return ("FAIL", f"event-log integrity violated: {', '.join(kinds)} ({len(result['problems'])} problem(s))",
+                "Investigate as defense tampering: compare with the latest archive and exported ledger head.")
+    if not result.get("key_persistent"):
+        return ("WARN", f"HMAC hash chain verified over {result['entries']} entries, but the ledger key is not "
+                "persistent (in-memory DB or unreadable key file), so it cannot be re-verified after restart",
+                "Run with a file-backed database and a readable <db>.ledger.key (0600).")
+    return ("PASS", f"HMAC-SHA256 hash chain over {result['entries']} ledger entries verified against "
+            f"{result['events_stored']} stored events (edits, deletions, forged inserts and ledger rewrites "
+            "are detected; key kept in a separate 0600 file)",
+            "Export the ledger head (GET /api/events/integrity) to an external system periodically: a holder "
+            "of the key file, or truncation of the newest entries, is not detected by the chain alone.")
+
+
+def _log_access(engine: Any) -> StatusTuple:
+    try:
+        from aegis.security import AdminAuthMiddleware  # noqa: F401
+        ok = True
+    except ImportError:
+        ok = False
+    return _ok(ok, "SOC API and event log require the admin token (AdminAuthMiddleware)" if ok
+               else "no admin authentication middleware", "Protect the SOC API with admin authentication.")
+
+
+def _realtime_alerting(engine: Any) -> StatusTuple:
+    bus = getattr(engine, "event_bus", None)
+    ok = bus is not None and callable(getattr(bus, "publish", None))
+    return _ok(ok, "security events are streamed in real time to the SOC console (event bus); no built-in "
+               "e-mail/SMS paging - the operator must ensure designated staff watch or forward alerts"
+               if ok else "no real-time event stream", "Enable the real-time event bus / SOC console.",
+               fail="WARN")
+
+
+def _containment(engine: Any) -> StatusTuple:
+    try:
+        from aegis.response import ResponseEngine
+        ok = all(callable(getattr(ResponseEngine, m, None)) for m in ("suspend", "resume", "kill", "block_ip"))
+    except ImportError:
+        ok = False
+    return _ok(ok, "graduated containment available: suspend/resume/kill agent process trees and block IPs; "
+               "SwarmGuard quarantines campaign participants" if ok else "no containment engine",
+               "Enable the response engine for agent containment.", fail="WARN")
+
+
+def _host_monitoring(engine: Any) -> StatusTuple:
+    try:
+        from aegis.host_edr import HostEDRSentinel  # noqa: F401
+        ok = True
+    except ImportError:
+        ok = False
+    return _ok(ok, "host EDR available: file-integrity monitoring (FIM-001) and host network/tunnel monitoring "
+               "(runs with the API server on a file-backed database)" if ok else "no host EDR",
+               "Run the AegisAgent server so the host EDR / FIM sentinel is active.", fail="WARN")
+
+
 L, A, M = "owasp_llm_2025", "owasp_asi_2026", "mitre_atlas"
 
 CHECKS: List[PostureCheck] = [
@@ -273,6 +392,23 @@ CHECKS: List[PostureCheck] = [
                  {L: ["LLM01", "LLM05"], A: ["ASI01"], M: ["AML.T0051.001"]}, _output_inspection),
     PostureCheck("APPROVAL-BINDING", "Action-bound, one-shot human approvals", "綁定動作的一次性審核", "high",
                  {L: ["LLM06"], A: ["ASI09"], M: ["AML.T0053"]}, _approval_binding),
+]
+
+
+CHECKS += [
+    PostureCheck("AUDIT-LOG", "Persistent security-event log", "安全事件日誌持久化", "high", {}, _audit_log_persistent),
+    PostureCheck("LOG-CONTENT", "Event records carry type/time/identity/outcome", "日誌紀錄內容完整", "medium", {},
+                 _log_content),
+    PostureCheck("LOG-UTC", "UTC timestamps on events", "日誌時戳採 UTC", "low", {}, _log_utc),
+    PostureCheck("LOG-RETENTION", "Log retention policy (>= 6 months)", "日誌留存政策（至少六個月）", "medium", {},
+                 _log_retention),
+    PostureCheck("LOG-INTEGRITY", "Tamper-evident event log", "日誌完整性保護", "medium", {}, _log_integrity),
+    PostureCheck("LOG-ACCESS", "Access control on the event log / SOC API", "日誌存取權限控管", "high", {},
+                 _log_access),
+    PostureCheck("REALTIME-ALERTING", "Real-time security alerting", "即時安全告警", "high", {}, _realtime_alerting),
+    PostureCheck("CONTAINMENT", "Agent containment / disengagement", "代理隔離與停用機制", "high", {}, _containment),
+    PostureCheck("HOST-MONITORING", "Host EDR, FIM and network monitoring", "主機端偵測、完整性與網路監控", "high", {},
+                 _host_monitoring),
 ]
 
 

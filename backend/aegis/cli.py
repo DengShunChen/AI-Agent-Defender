@@ -26,6 +26,8 @@ from aegis.models import (
 )
 from aegis.blue_team import BlueTeamPatrol
 from aegis.host_edr import HostEDRSentinel
+from aegis.compliance.catalog import CATALOG_FILES
+from aegis.compliance.report import ISO27001_KEY
 from aegis.iso27001 import run_iso27001_audit
 from aegis.killchain import replay_killchain_training
 from aegis.redteam import run_redteam_benchmark
@@ -338,7 +340,7 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
 
 @main.command("compliance")
 @click.option("--standard", "standards", multiple=True,
-              type=click.Choice(["owasp_llm_2025", "owasp_asi_2026", "mitre_atlas"]),
+              type=click.Choice([*CATALOG_FILES, ISO27001_KEY]),
               help="Standard(s) to report on (default: all).")
 @click.option("--evidence", "evidence_paths", multiple=True, type=click.Path(exists=True, path_type=Path),
               help="Sandbox evidence file(s): run_redteam.sh metrics JSON and/or victim report.json.")
@@ -348,9 +350,10 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
 @click.option("--save-report", type=click.Path(path_type=Path), default=None, help="Save JSON report to path.")
 def compliance(standards: tuple, evidence_paths: tuple, profile: str | None, json_out: bool,
                save_report: Path | None) -> None:
-    """Security-standard checks: OWASP LLM Top 10 2025, OWASP Agentic Top 10 2026, MITRE ATLAS.
+    """Security-standard checks: OWASP LLM Top 10 2025, OWASP Agentic Top 10 2026, MITRE ATLAS,
+    NIST AI RMF 1.0 + GenAI profile (AI 600-1), ISO/IEC 42001, EU AI Act, 資通安全管理法, ISO/IEC 27001.
 
-    Maps detections to controls, audits the deployed configuration, and (with --evidence from a
+    Organisational duties are reported as MANUAL. Maps detections to controls, audits the deployed configuration, and (with --evidence from a
     sandbox run) shows which controls are demonstrated by test results. Not a certification.
     """
     from aegis.compliance import build_combined_report, load_evidence
@@ -399,8 +402,10 @@ def compliance(standards: tuple, evidence_paths: tuple, profile: str | None, jso
         console.print(
             f"  {std.standard}: technical PASS {std.summary['pass_pct_of_technical']}% "
             f"(PASS {counts.get('PASS', 0)} / WARN {counts.get('WARN', 0)} / FAIL {counts.get('FAIL', 0)}) | "
-            f"UNTESTED {counts.get('UNTESTED', 0)} | N/A {counts.get('NOT_APPLICABLE', 0)} | "
-            f"source {std.source_url} (retrieved {std.retrieved})")
+            f"UNTESTED {counts.get('UNTESTED', 0)} | MANUAL {counts.get('MANUAL', 0)} | "
+            f"N/A {counts.get('NOT_APPLICABLE', 0)} | source {std.source_url} (retrieved {std.retrieved})")
+        if std.verification != "primary":
+            console.print(f"  [yellow]source verification: {std.verification}[/yellow]")
 
     if report.evidence_sources:
         for src in report.evidence_sources:

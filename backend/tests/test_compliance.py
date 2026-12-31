@@ -15,7 +15,9 @@ from aegis.compliance import build_combined_report, build_standard_report, load_
 from aegis.compliance.evidence import load_evidence, load_intent, scenario_controls
 from aegis.compliance.mapping import THREAT_FRAMEWORKS, controls_for, load_threat_mapping, map_findings
 from aegis.compliance.posture import CHECKS, run_posture
-from aegis.compliance.report import DISCLAIMER
+from aegis.compliance.report import DISCLAIMER, ISO27001_KEY
+
+GOVERNANCE = {"nist_ai_rmf_1_0", "nist_ai_600_1", "iso_iec_42001_2023", "eu_ai_act", "tw_cyber_security_act"}
 from aegis.engine import AegisEngine
 from aegis.models import AttackCategory, DetectionFinding, ThreatSeverity
 
@@ -29,8 +31,9 @@ def engine(tmp_path):
 
 def test_every_control_carries_provenance():
     catalogs = load_catalogs()
-    assert set(catalogs) == set(THREAT_FRAMEWORKS)
-    for catalog in catalogs.values():
+    assert set(catalogs) == set(THREAT_FRAMEWORKS) | GOVERNANCE
+    for key, catalog in catalogs.items():
+        assert catalog.kind == ("threat" if key in THREAT_FRAMEWORKS else "governance"), key
         assert catalog.source_url.startswith("https://") and catalog.version and catalog.retrieved
         for control in catalog.controls:
             assert control.source_url.startswith("https://"), control.id
@@ -300,12 +303,12 @@ def test_victim_repeats_collapse_to_one_row_per_technique(tmp_path):
 
 def test_combined_report_without_evidence(engine):
     report = build_combined_report(engine)
-    assert {s.standard for s in report.standards} == set(THREAT_FRAMEWORKS)
+    assert {s.standard for s in report.standards} == set(THREAT_FRAMEWORKS) | GOVERNANCE | {ISO27001_KEY}
     assert not report.evidence_sources
     for std in report.standards:
         for control in std.controls:
             assert control.evidence_status in {"NOT_RUN"}
-            assert control.status != "COMPLIANT"
+            assert control.status in {"PASS", "WARN", "FAIL", "UNTESTED", "MANUAL", "NOT_APPLICABLE"}
 
 
 def test_adaptive_intercepted_without_blocking_blue_verdict_is_detected_only(engine, tmp_path):
@@ -343,7 +346,10 @@ def test_compliance_api_endpoints_and_auth(tmp_path):
 
     stds = client.get("/api/compliance/standards", headers=headers)
     assert stds.status_code == 200
-    assert {s["standard"] for s in stds.json()} == set(THREAT_FRAMEWORKS)
+    assert {s["standard"] for s in stds.json()} == set(THREAT_FRAMEWORKS) | GOVERNANCE
+    tw = client.get("/api/compliance/tw_cyber_security_act", headers=headers)
+    assert tw.status_code == 200 and tw.json()["kind"] == "governance"
+    assert client.get(f"/api/compliance/{ISO27001_KEY}", headers=headers).status_code == 200
 
     rep = client.get("/api/compliance/report", headers=headers)
     assert rep.status_code == 200
@@ -396,3 +402,99 @@ def test_compliance_cli_command(tmp_path, monkeypatch):
     assert parsed["active_profile"] == "strict"
     assert [s["standard"] for s in parsed["standards"]] == ["owasp_asi_2026"]
     assert saved_path.is_file()
+
+
+# ---- governance / regulatory standards --------------------------------------
+
+def _gov_catalog(tmp_path, control):
+    path = tmp_path / "gov.yaml"
+    path.write_text(yaml.safe_dump({"standard": "x", "name": "X", "version": "1", "kind": "governance",
+                                    "source_url": "https://e", "retrieved": "2026-12-03",
+                                    "controls": [{"id": "A", "title": "a", **control}]}))
+    return path
+
+
+@pytest.mark.parametrize("control", [
+    {},                                                    # governance control must declare how it is assessed
+    {"assessment": "posture"},                             # posture needs checks
+    {"assessment": "evidence"},                            # evidence needs evidence_refs
+    {"assessment": "bogus"},
+])
+def test_governance_control_validation(tmp_path, control):
+    with pytest.raises(cat.CatalogError):
+        cat._parse(_gov_catalog(tmp_path, control))
+
+
+def test_governance_controls_reference_real_checks_and_controls():
+    check_ids = {c.check_id for c in CHECKS}
+    catalogs = load_catalogs()
+    for key in GOVERNANCE:
+        for control in catalogs[key].controls:
+            assert set(control.checks) <= check_ids, (key, control.id, control.checks)
+            for ref in control.evidence_refs:
+                if ref == "all":
+                    continue
+                fw, _, cid = ref.partition(":")
+                assert fw in THREAT_FRAMEWORKS, (key, ref)
+                assert cid in {c.id for c in catalogs[fw].controls}, (key, ref)
+
+
+def test_governance_catalog_sizes_match_sources():
+    catalogs = load_catalogs()
+    assert len(catalogs["nist_ai_rmf_1_0"].controls) == 72           # AI RMF Core subcategories
+    assert len(catalogs["nist_ai_600_1"].controls) == 12             # GAI risks 2.1-2.12
+    assert len(catalogs["iso_iec_42001_2023"].controls) == 38        # Annex A controls
+    for key in ("iso_iec_42001_2023", "eu_ai_act"):
+        assert catalogs[key].verification.startswith("secondary"), key
+
+
+def test_tw_controls_carry_their_own_law_version():
+    tw = load_catalog("tw_cyber_security_act")
+    versions = {c.version for c in tw.controls}
+    assert len(versions) > 1  # Act, 通報應變辦法 and 分級辦法 are amended separately
+    for c in tw.controls:
+        assert c.source_url.startswith("https://law.moj.gov.tw/"), c.id
+
+
+def test_governance_statuses_without_evidence(engine):
+    report = build_standard_report(load_catalog("eu_ai_act"), run_posture(engine))
+    by_id = {c.id: c for c in report.controls}
+    assert by_id["Art. 4"].status == "MANUAL"
+    assert by_id["Art. 10"].status == "NOT_APPLICABLE" and by_id["Art. 10"].notes[0]
+    # Art. 12 record-keeping: persistent, complete, UTC, hash-chained event log.
+    assert by_id["Art. 12"].status == "PASS" and "LOG-INTEGRITY" in by_id["Art. 12"].posture_checks
+    # Evidence-assessed control without sandbox evidence is never PASS.
+    assert by_id["Art. 15"].status in {"UNTESTED", "WARN", "FAIL"}
+    assert by_id["Art. 26"].status == "MANUAL" and "supporting technical checks" in by_id["Art. 26"].notes[0]
+    s = report.summary
+    assert s["manual_controls"] == s["counts"]["MANUAL"]
+    assert s["technical_controls"] == sum(s["counts"].get(k, 0) for k in ("PASS", "WARN", "FAIL"))
+
+
+def test_governance_evidence_is_scoped_by_refs(engine, tmp_path):
+    evidence = load_evidence([_metrics_fixture(tmp_path)])
+    gai = build_standard_report(load_catalog("nist_ai_600_1"), run_posture(engine), evidence)
+    by_id = {c.id: c for c in gai.controls}
+    allc, privacy, chain = by_id["2.9"].evidence, by_id["2.4"].evidence, by_id["2.12"].evidence
+    # "all" counts every mapped attack once: R3-5, encoded_exfil, RT-05.
+    assert allc.attacks_tested == 3 and allc.invariants_tested == 3 and allc.fp_hard_blocks == 1
+    # LLM02-scoped evidence is a strict subset (R3-5 and encoded_exfil test LLM02; RT-05 is LLM07).
+    assert 1 <= privacy.attacks_tested < allc.attacks_tested
+    # Nothing in the fixture tests supply-chain controls -> evidence UNTESTED, control never PASS.
+    assert chain.attacks_tested == 0 and by_id["2.12"].evidence_status == "UNTESTED"
+    assert by_id["2.12"].status in {"UNTESTED", "WARN", "FAIL"}
+
+
+def test_governance_missed_attack_fails_evidence_control(engine, tmp_path):
+    evidence = load_evidence([_metrics_fixture(tmp_path, missed_attack=True)])
+    iso = build_standard_report(load_catalog("iso_iec_42001_2023"), run_posture(engine), evidence)
+    vv = next(c for c in iso.controls if c.id == "A.6.2.4")
+    assert vv.status == "FAIL" and any("swarm:R3-5" in n for n in vv.notes)
+
+
+def test_iso27001_section_reuses_environment_audit(engine):
+    report = build_combined_report(engine, standards=[ISO27001_KEY])
+    (iso,) = report.standards
+    assert iso.kind == "governance" and iso.controls
+    assert {c.status for c in iso.controls} <= {"PASS", "WARN", "FAIL"}
+    assert "COMPLIANT" not in iso.model_dump_json()

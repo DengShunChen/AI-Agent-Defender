@@ -197,6 +197,10 @@ def create_app(
         ))
 
     ledger_guard = SwarmLedgerGuard(engine.swarm, on_alert=_on_ledger_tamper)
+    from aegis.audit_log import EventLogGuard
+
+    event_log_guard = EventLogGuard(engine)
+    app.state.event_log_guard = event_log_guard
     _authority_checked = [0.0]
     app.state.ledger_guard = ledger_guard
     deception.on_hit = _on_deception_hit
@@ -224,10 +228,12 @@ def create_app(
                     pass
 
         threading.Thread(target=_ledger_loop, name="swarm-ledger-guard", daemon=True).start()
+        event_log_guard.start()
 
         @app.on_event("shutdown")
         def _stop_services() -> None:
             _ledger_stop.set()
+            event_log_guard.stop()
             response.stop()
             behavior.stop()
             deception.stop()
@@ -325,10 +331,20 @@ def create_app(
         )
 
     @app.delete("/api/events")
-    def clear_events() -> Dict[str, str]:
-        engine.store.clear_events()
-        engine.event_bus.publish({"type": "events_cleared", "data": {}})
-        return {"status": "cleared"}
+    def clear_events() -> Dict[str, Any]:
+        # Archived first and recorded in the tamper-evident ledger: clearing never erases evidence.
+        result = engine.store.clear_events(archive_dir=engine.policy_manager.config.event_log.archive_dir)
+        engine.event_bus.publish({"type": "events_cleared", "data": {"removed": result["removed"]}})
+        return {"status": "cleared", **result}
+
+    @app.get("/api/events/integrity")
+    def event_log_integrity() -> Dict[str, Any]:
+        """Verify the security-event log's HMAC hash chain now (raises a SOC alert on tampering)."""
+        return event_log_guard.check()
+
+    @app.post("/api/events/retention/run")
+    def run_event_retention() -> Dict[str, Any]:
+        return event_log_guard.enforce_retention()
 
     # --- Sessions & Taint State ---
     @app.get("/api/sessions")
@@ -450,7 +466,8 @@ def create_app(
     @app.get("/api/compliance/standards")
     def list_compliance_standards() -> List[Dict[str, Any]]:
         return [{"standard": c.standard, "name": c.name, "version": c.version, "kind": c.kind,
-                 "source_url": c.source_url, "retrieved": c.retrieved, "controls": len(c.controls)}
+                 "source_url": c.source_url, "retrieved": c.retrieved, "verification": c.verification,
+                 "controls": len(c.controls)}
                 for c in load_catalogs().values()]
 
     @app.get("/api/compliance/report")

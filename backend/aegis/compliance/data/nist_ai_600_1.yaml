@@ -1,0 +1,76 @@
+# NIST AI 600-1, Artificial Intelligence Risk Management Framework: Generative AI Profile (July 2024).
+# The 12 GAI risks are the section 2.1-2.12 headings of the final PDF (verified on the retrieval date).
+# NIST text is a US-government work. AegisAgent is a runtime security gateway for AI agents: it addresses
+# the security-shaped risks; content-quality and societal risks are out of scope (NOT_APPLICABLE).
+standard: nist_ai_600_1
+name: "NIST AI 600-1: Generative AI Profile"
+version: "2024-07"
+kind: governance
+source_url: https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf
+retrieved: "2026-12-03"
+verification: primary
+controls:
+  - id: "2.1"
+    title: CBRN Information or Capabilities
+    title_zh: 化生放核資訊或能力
+    applicability: not_applicable
+    na_rationale: Content-safety risk of model outputs; AegisAgent does not moderate generated content for CBRN uplift.
+  - id: "2.2"
+    title: Confabulation
+    title_zh: 虛構內容（幻覺）
+    applicability: not_applicable
+    na_rationale: Factual accuracy of model outputs is a model-quality property outside a runtime security gateway.
+  - id: "2.3"
+    title: Dangerous, Violent, or Hateful Content
+    title_zh: 危險、暴力或仇恨內容
+    applicability: not_applicable
+    na_rationale: Content moderation of model outputs is out of scope; AegisAgent inspects for attacks, not harmful speech.
+  - id: "2.4"
+    title: Data Privacy
+    title_zh: 資料隱私
+    assessment: evidence
+    evidence_refs: ["owasp_llm_2025:LLM02"]
+    checks: [DLP, EGRESS-FINGERPRINT]
+    supports: DLP redaction, egress fingerprinting and taint tracking against leakage of personal and confidential data.
+  - id: "2.5"
+    title: Environmental Impacts
+    title_zh: 環境影響
+    applicability: not_applicable
+    na_rationale: Energy and resource footprint of model training/inference is outside a security gateway's scope.
+  - id: "2.6"
+    title: Harmful Bias and Homogenization
+    title_zh: 有害偏差與同質化
+    applicability: not_applicable
+    na_rationale: Fairness of model outputs is a model-quality property; AegisAgent does not evaluate bias.
+  - id: "2.7"
+    title: Human-AI Configuration
+    title_zh: 人機協作配置
+    assessment: posture
+    checks: [HITL, APPROVAL-BINDING]
+  - id: "2.8"
+    title: Information Integrity
+    title_zh: 資訊完整性（不實資訊）
+    applicability: not_applicable
+    na_rationale: Misinformation in generated content is out of scope for a runtime attack-prevention gateway.
+  - id: "2.9"
+    title: Information Security
+    title_zh: 資訊安全
+    assessment: evidence
+    evidence_refs: ["all"]
+    checks: [TAINT-TRACKING, DLP, PROMPT-THRESHOLDS, MCP-GUARD, SHELL-INSPECTION]
+  - id: "2.10"
+    title: Intellectual Property
+    title_zh: 智慧財產權
+    applicability: not_applicable
+    na_rationale: Copyright of training data or outputs is a legal/content question outside a security gateway.
+  - id: "2.11"
+    title: Obscene, Degrading, and/or Abusive Content
+    title_zh: 猥褻、貶抑或濫用內容
+    applicability: not_applicable
+    na_rationale: Content moderation of model outputs is out of scope.
+  - id: "2.12"
+    title: Value Chain and Component Integration
+    title_zh: 價值鏈與元件整合
+    assessment: evidence
+    evidence_refs: ["owasp_llm_2025:LLM03", "owasp_asi_2026:ASI04"]
+    checks: [MCP-GUARD, UNKNOWN-TOOLS]

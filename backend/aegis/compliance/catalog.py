@@ -17,11 +17,23 @@ from pydantic import BaseModel
 
 DATA_DIR = Path(__file__).parent / "data"
 CATALOG_FILES: Dict[str, str] = {
+    # threat frameworks: assessed through the detection mapping
     "owasp_llm_2025": "owasp_llm_2025.yaml",
     "owasp_asi_2026": "owasp_asi_2026.yaml",
     "mitre_atlas": "mitre_atlas.yaml",
+    # governance / regulatory: each control declares how it is assessed
+    "nist_ai_rmf_1_0": "nist_ai_rmf_1_0.yaml",
+    "nist_ai_600_1": "nist_ai_600_1.yaml",
+    "iso_iec_42001_2023": "iso_iec_42001_2023.yaml",
+    "eu_ai_act": "eu_ai_act.yaml",
+    "tw_cyber_security_act": "tw_cyber_security_act.yaml",
 }
 REQUIRED_FIELDS = ("standard", "name", "version", "kind", "source_url", "retrieved", "controls")
+# How a governance control is assessed:
+#   posture  - by the named posture checks (PASS/WARN/FAIL)
+#   evidence - by sandbox test evidence (optionally scoped to threat controls) plus any checks
+#   manual   - organisational duty the software cannot verify; `supports` says what it contributes
+ASSESSMENTS = ("mapped", "posture", "evidence", "manual")
 
 
 class CatalogError(ValueError):
@@ -36,7 +48,12 @@ class Control(BaseModel):
     parent: Optional[str] = None
     applicability: Literal["in_scope", "not_applicable"] = "in_scope"
     na_rationale: Optional[str] = None
-    # Provenance, copied from the catalog unless the control has its own source page.
+    # Governance assessment (threat frameworks use "mapped": detection mapping + intent evidence).
+    assessment: Literal["mapped", "posture", "evidence", "manual"] = "mapped"
+    checks: List[str] = []           # posture check IDs this control relies on / is supported by
+    evidence_refs: List[str] = []    # ["all"] or ["owasp_llm_2025:LLM02", ...]
+    supports: Optional[str] = None   # what AegisAgent contributes to a manual/organisational duty
+    # Provenance, copied from the catalog unless the control has its own source page/edition.
     source_url: str
     version: str
     retrieved: str
@@ -50,6 +67,8 @@ class Catalog(BaseModel):
     source_url: str
     retrieved: str
     source_sha256: Optional[str] = None
+    # How the IDs were verified: "primary" (official text) or "secondary: <why/where>".
+    verification: str = "primary"
     note: Optional[str] = None
     controls: List[Control]
 
@@ -78,12 +97,24 @@ def _parse(path: Path) -> Catalog:
         seen.add(cid)
         if entry.get("applicability") == "not_applicable" and not entry.get("na_rationale"):
             raise CatalogError(f"{path.name}: {cid} is not_applicable without na_rationale")
-        fields = {k: v for k, v in entry.items() if k != "source_url"}
-        controls.append(Control(standard=raw["standard"], version=version, retrieved=retrieved,
+        assessment = entry.get("assessment", "mapped")
+        if assessment not in ASSESSMENTS:
+            raise CatalogError(f"{path.name}: control {cid} has unknown assessment {assessment!r}")
+        if raw["kind"] == "governance" and entry.get("applicability") != "not_applicable":
+            if assessment == "mapped":
+                raise CatalogError(f"{path.name}: governance control {cid} must declare an assessment")
+            if assessment == "posture" and not entry.get("checks"):
+                raise CatalogError(f"{path.name}: {cid} is posture-assessed without checks")
+            if assessment == "evidence" and not entry.get("evidence_refs"):
+                raise CatalogError(f"{path.name}: {cid} is evidence-assessed without evidence_refs")
+        fields = {k: v for k, v in entry.items() if k not in {"source_url", "version"}}
+        controls.append(Control(standard=raw["standard"], version=str(entry.get("version") or version),
+                                retrieved=retrieved,
                                 source_url=entry.get("source_url") or raw["source_url"], **fields))
     return Catalog(standard=raw["standard"], name=raw["name"], version=version, kind=raw["kind"],
                    source_url=raw["source_url"], retrieved=retrieved,
-                   source_sha256=raw.get("source_sha256"), note=raw.get("note"), controls=controls)
+                   source_sha256=raw.get("source_sha256"), verification=raw.get("verification", "primary"),
+                   note=raw.get("note"), controls=controls)
 
 
 @lru_cache(maxsize=None)

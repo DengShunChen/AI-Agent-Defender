@@ -42,21 +42,34 @@ def deception_registry_path() -> Path:
     return ensure_aegis_home() / "deception.json"
 
 
-def protected_paths() -> List[str]:
-    """Absolute paths that agents must never modify (self-protection of the defense itself)."""
+def _spellings(path: str | Path) -> List[str]:
+    """A path as configured and with symlinks resolved. Matching is textual, so guarding only the
+    resolved form lets the other spelling through (macOS: /var/... vs /private/var/...)."""
+    raw = Path(os.path.abspath(Path(path).expanduser()))
+    return list(dict.fromkeys([str(raw), str(raw.resolve())]))
+
+
+def protected_paths(archive_dir: Optional[str] = None) -> List[str]:
+    """Absolute paths that agents must never modify (self-protection of the defense itself).
+
+    The database entry also covers its siblings by prefix: ``<db>.ledger.key``, ``<db>.archive/``,
+    ``<db>-wal``. ``archive_dir`` is the policy's custom event archive, if any.
+    """
     home = Path.home()
     paths = [
-        str(aegis_home()),
+        *_spellings(aegis_home()),
         str(DEFAULT_POLICY_FILE),
         str(home / ".claude" / "settings.json"),
         str(home / ".claude" / "settings.local.json"),
     ]
     db = os.environ.get("AEGIS_DB_PATH", "").strip()
     if db and db != ":memory:":
-        paths.append(str(Path(db).expanduser().resolve()))
+        paths.extend(_spellings(db))
     policy = os.environ.get("AEGIS_POLICY_PATH", "").strip()
     if policy:
-        paths.append(str(Path(policy).expanduser().resolve()))
+        paths.extend(_spellings(policy))
+    if archive_dir:
+        paths.extend(_spellings(archive_dir))
     return paths
 
 

@@ -1,0 +1,225 @@
+# 資通安全管理法 (Cyber Security Management Act, Taiwan) and its subsidiary regulations, read from the
+# official 全國法規資料庫 (law.moj.gov.tw) on the retrieval date. Each control records its own source and
+# amendment date. Statutes are not copyright-protected (著作權法第9條), so Chinese titles follow the
+# official wording. Which duties apply depends on whether the operator is a 公務機關, a 特定非公務機關
+# (incl. 關鍵基礎設施提供者) and its 資通安全責任等級; AegisAgent supports these duties, it does not
+# determine applicability. 附表一至附表八 (duties by responsibility level) are listed as one item and
+# are not itemised here.
+standard: tw_cyber_security_act
+name: "資通安全管理法（含通報應變及演練辦法、責任等級分級辦法附表十）"
+version: "資通安全管理法 2025-09-24 修正"
+kind: governance
+source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030297
+retrieved: "2026-12-03"
+verification: primary
+controls:
+  # ---------------- 資通安全管理法（民國114年09月24日修正） ----------------
+  - id: ACT-7
+    title: Responsibility level approved and its requirements met
+    title_zh: 第7條 資通安全責任等級之核定與要求
+    assessment: manual
+  - id: ACT-10
+    title: Security of outsourced systems and services
+    title_zh: 第10條 委外辦理資通系統或服務之資安管理與監督
+    assessment: manual
+  - id: ACT-11-27
+    title: Restriction on products that endanger national cyber security
+    title_zh: 第11條／第27條 不得（得限制）下載、安裝或使用危害國家資通安全產品
+    assessment: manual
+  - id: ACT-12-23
+    title: Chief Information Security Officer appointed
+    title_zh: 第12條（公務機關）／第23條（特定非公務機關）置資通安全長
+    assessment: manual
+  - id: ACT-13-21
+    title: Security maintenance plan established and implemented
+    title_zh: 第13條（公務機關）／第21條（特定非公務機關）訂定、修正及實施資通安全維護計畫
+    assessment: manual
+    supports: This report documents the AI-agent security controls and their test evidence for the plan's implementation records.
+  - id: ACT-17-24
+    title: Incident reporting and response mechanism
+    title_zh: 第17條（公務機關）／第24條（特定非公務機關）資通安全事件通報及應變機制
+    assessment: manual
+    checks: [AUDIT-LOG, REALTIME-ALERTING, CONTAINMENT]
+    supports: >-
+      Detects AI-agent security incidents in real time, keeps timestamped event records and can contain agents.
+      Reporting to the competent authority remains the operator's duty (特定非公務機關未通報：第29條處新臺幣
+      三十萬元以上一千萬元以下罰鍰).
+  - id: ACT-18
+    title: Dedicated security personnel
+    title_zh: 第18條（公務機關）／第20、21條（特定非公務機關）設置資通安全專職人員
+    assessment: manual
+  - id: ACT-33
+    title: Incidents involving personal data also handled under the Personal Data Protection Act
+    title_zh: 第33條 涉及個人資料外洩時另依個人資料保護法辦理
+    assessment: manual
+    checks: [DLP, EGRESS-FINGERPRINT]
+    supports: DLP detects personal data (e.g. national ID numbers) in agent outputs and egress, which identifies PDPA-relevant incidents.
+
+  # ---------------- 資通安全事件通報應變及演練辦法（民國115年01月05日修正） ----------------
+  - id: INC-3
+    title: Required content of an incident report
+    title_zh: 通報應變及演練辦法第3條 通報內容（發生機關、時間、狀況、等級評估、因應措施等）
+    source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030305
+    version: "2026-01-05 修正"
+    assessment: manual
+    checks: [LOG-CONTENT, LOG-UTC]
+    supports: Each security event records time (UTC), affected session/agent, description, severity score and the action taken.
+  - id: INC-4
+    title: Written incident-reporting procedure
+    title_zh: 第4條 訂定通報作業規範
+    source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030305
+    version: "2026-01-05 修正"
+    assessment: manual
+  - id: INC-5
+    title: Written incident-response procedure, incl. preservation of incident records
+    title_zh: 第5條 訂定應變作業規範（含損害控制、復原、鑑識及事件相關紀錄之保全）
+    source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030305
+    version: "2026-01-05 修正"
+    assessment: manual
+    checks: [AUDIT-LOG, LOG-INTEGRITY, CONTAINMENT]
+    supports: Persistent event records and containment support response; record integrity protection is not yet tamper-evident (see LOG-INTEGRITY).
+  - id: INC-6-11
+    title: Report within one hour of becoming aware of an incident
+    title_zh: 第6條（公務機關）／第11條（特定非公務機關）知悉資通安全事件後一小時內通報
+    source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030305
+    version: "2026-01-05 修正"
+    assessment: manual
+    checks: [REALTIME-ALERTING, LOG-UTC]
+    supports: >-
+      Real-time detection and SOC alerting with UTC timestamps make the one-hour window achievable;
+      filing the report on the authority's platform is the operator's duty.
+  - id: INC-8-13
+    title: Damage control or recovery within 72 h (level 1-2) / 36 h (major); investigation report within one month
+    title_zh: 第8條／第13條 損害控制或復原（第一、二級72小時內；重大事件36小時內），一個月內送交調查處理及改善報告
+    source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030305
+    version: "2026-01-05 修正"
+    assessment: manual
+    checks: [CONTAINMENT]
+    supports: Agent containment (suspend / kill / block IP) and SwarmGuard quarantine support fast damage control.
+  - id: INC-16
+    title: Security drills, incl. cyber attack-and-defence exercises
+    title_zh: 第16條 資通安全演練（含網路攻防演練）
+    source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030305
+    version: "2026-01-05 修正"
+    assessment: evidence
+    evidence_refs: ["all"]
+    supports: >-
+      Sandbox red/blue attack-and-defence runs against the AI-agent defenses; they evidence the exercise but do
+      not replace drills planned by the receiving or competent authority.
+
+  # ---------------- 資通安全責任等級分級辦法（民國115年01月07日修正）第11條 ----------------
+  - id: LEVEL-T1-8
+    title: Duties by responsibility level (Annex 1-8)
+    title_zh: 分級辦法第11條 依責任等級辦理附表一至附表八之事項
+    source_url: https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=A0030304
+    version: "2026-01-07 修正"
+    assessment: manual
+  # 附表十 資通系統防護基準
+  - id: T10-AC-LEASTPRIV
+    title: "Access control: least privilege"
+    title_zh: 附表十 存取控制／最小權限
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: posture
+    checks: [HITL, UNKNOWN-TOOLS, PATH-INSPECTION, SHELL-INSPECTION]
+    supports: Applied to AI agents acting on the user's behalf - tools, paths and commands limited to the assigned task.
+  - id: T10-AC-REMOTE
+    title: "Access control: remote access"
+    title_zh: 附表十 存取控制／遠端存取（含監控遠端連線）
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: manual
+    checks: [HOST-MONITORING]
+    supports: Host monitoring flags covert tunnels and SSH forwarding on any port; authorisation and encryption of remote access are system duties.
+  - id: T10-LOG-RECORD
+    title: "Logging: record events (moderate+: keep logs at least 6 months)"
+    title_zh: 附表十 事件日誌與可歸責性／記錄事件（中級以上：日誌至少保留六個月）
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: posture
+    checks: [AUDIT-LOG, LOG-RETENTION]
+  - id: T10-LOG-CONTENT
+    title: "Logging: log record content (type, time, location, user identity)"
+    title_zh: 附表十 事件日誌與可歸責性／日誌紀錄內容
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: posture
+    checks: [LOG-CONTENT]
+  - id: T10-LOG-FAILURE
+    title: "Logging: response to log-processing failures"
+    title_zh: 附表十 事件日誌與可歸責性／日誌處理失效之回應
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: manual
+  - id: T10-LOG-TIME
+    title: "Logging: timestamps traceable to UTC; clock synchronisation"
+    title_zh: 附表十 事件日誌與可歸責性／時戳及校時
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: posture
+    checks: [LOG-UTC]
+    supports: Clock synchronisation to a reference time source is an operating-system duty.
+  - id: T10-LOG-PROTECT
+    title: "Logging: protection of log information (access control; integrity by hashing at moderate+)"
+    title_zh: 附表十 事件日誌與可歸責性／日誌資訊之保護
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: posture
+    checks: [LOG-ACCESS, LOG-INTEGRITY]
+  - id: T10-BCP
+    title: Business continuity (backup and failover)
+    title_zh: 附表十 營運持續計畫（資料備份、系統備援）
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: manual
+  - id: T10-IA
+    title: Identification and authentication
+    title_zh: 附表十 識別與鑑別
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: manual
+    checks: [LOG-ACCESS]
+    supports: The SOC API requires an admin token; multi-factor authentication (high level) is not provided.
+  - id: T10-SA-TEST
+    title: "Acquisition: testing phase (high: penetration test; basic: vulnerability scan)"
+    title_zh: 附表十 系統與服務獲得／系統發展生命週期測試階段（高：滲透測試；普：弱點掃描）
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: evidence
+    evidence_refs: ["all"]
+    supports: Sandbox adversarial testing of the AI-agent attack surface; not a full system penetration test or vulnerability scan.
+  - id: T10-SA-THIRDPARTY
+    title: "Acquisition: identify third-party software, services and components"
+    title_zh: 附表十 系統與服務獲得／獲得程序（識別第三方軟體、服務、函式庫或元件）
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: posture
+    checks: [MCP-GUARD, UNKNOWN-TOOLS]
+    supports: Applies to agent tools and MCP servers.
+  - id: T10-SC
+    title: System and communications protection (encryption in transit and at rest)
+    title_zh: 附表十 系統與通訊保護
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: manual
+  - id: T10-SI-PATCH
+    title: Vulnerability remediation
+    title_zh: 附表十 系統與資訊完整性／漏洞修復
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: manual
+  - id: T10-SI-MONITOR
+    title: "Integrity: system monitoring (detect attacks and unauthorised connections; notify designated staff)"
+    title_zh: 附表十 系統與資訊完整性／資通系統監控
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: evidence
+    evidence_refs: ["all"]
+    checks: [HOST-MONITORING, REALTIME-ALERTING, SWARMGUARD, TAINT-TRACKING]
+  - id: T10-SI-INTEGRITY
+    title: "Integrity: software and information integrity (detect unauthorised changes)"
+    title_zh: 附表十 系統與資訊完整性／軟體及資訊完整性
+    source_url: https://law.moj.gov.tw/LawClass/LawGetFile.ashx?FileId=0000410775&lan=C
+    version: "2026-01-07 修正"
+    assessment: posture
+    checks: [HOST-MONITORING, SELF-PROTECTION]

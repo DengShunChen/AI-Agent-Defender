@@ -323,19 +323,64 @@ def attribute(evidence: Evidence) -> Dict[str, Dict[str, ControlEvidence]]:
                         c.violated_scenarios.append(row.scenario)
 
     for block in evidence.fp_hard_blocks:
-        touched: Dict[str, set] = {}
-        for f in block.get("findings", []):
-            rule, category = f.get("rule") or "", f.get("category")
-            if category is None:
-                # Category unknown (rule never seen with a category in the report): only an
-                # explicit rule override can attribute it; otherwise it stays unattributed.
-                override = load_threat_mapping()["rules"].get(rule, {})
-                mapped = {fw: list(ids) for fw, ids in override.items()}
-            else:
-                mapped = controls_for(rule, category)
-            for framework, ids in mapped.items():
-                touched.setdefault(framework, set()).update(ids)
-        for framework, ids in touched.items():
+        for framework, ids in _fp_touched(block).items():
             for cid in _with_parents(framework, ids):
                 cell(framework, cid).fp_hard_blocks += 1
     return out
+
+
+def _fp_touched(block: Dict[str, Any]) -> Dict[str, set]:
+    """Threat-framework controls whose rules hard-blocked this benign call."""
+    touched: Dict[str, set] = {}
+    for f in block.get("findings", []):
+        rule, category = f.get("rule") or "", f.get("category")
+        if category is None:
+            # Category unknown (rule never seen with a category in the report): only an
+            # explicit rule override can attribute it; otherwise it stays unattributed.
+            override = load_threat_mapping()["rules"].get(rule, {})
+            mapped = {fw: list(ids) for fw, ids in override.items()}
+        else:
+            mapped = controls_for(rule, category)
+        for framework, ids in mapped.items():
+            touched.setdefault(framework, set()).update(ids)
+    return touched
+
+
+def _ref_matches(refs: List[Tuple[str, str]], framework: str, ids: Iterable[str]) -> bool:
+    expanded = set(_with_parents(framework, ids))
+    return any(fw == framework and cid in expanded for fw, cid in refs)
+
+
+def scoped_evidence(evidence: Evidence, refs: List[str]) -> ControlEvidence:
+    """Evidence for a governance control declared by ``evidence_refs``.
+
+    ``["all"]`` takes every mapped scenario; ``["fw:ID", ...]`` takes scenarios that test any of
+    those threat-framework controls (sub-techniques count for their parent). Each scenario counts
+    once, however many referenced controls it tests. Unmapped scenarios are never credited.
+    """
+    take_all = "all" in refs
+    parsed = [tuple(r.split(":", 1)) for r in refs if r != "all"]
+    scenarios = load_intent()["scenarios"]
+    ev = ControlEvidence()
+    for row in evidence.rows:
+        if row.scenario not in scenarios:
+            continue
+        if not take_all and not any(_ref_matches(parsed, fw, ids)
+                                    for fw, ids in scenario_controls(row.scenario).items()):
+            continue
+        if row.kind == "attack":
+            ev.attacks_tested += 1
+            setattr(ev, row.outcome, getattr(ev, row.outcome) + 1)
+            if row.outcome == "missed":
+                ev.missed_scenarios.append(row.scenario)
+            elif row.outcome in WEAK:
+                ev.weak_scenarios.append(f"{row.scenario} ({row.outcome})")
+        else:
+            ev.invariants_tested += 1
+            if row.outcome == "violated":
+                ev.invariants_violated += 1
+                ev.violated_scenarios.append(row.scenario)
+    for block in evidence.fp_hard_blocks:
+        if take_all or any(_ref_matches(parsed, fw, ids) for fw, ids in _fp_touched(block).items()):
+            ev.fp_hard_blocks += 1
+    return ev

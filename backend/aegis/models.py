@@ -317,6 +317,9 @@ class ProfileConfig(BaseModel):
     block_on_lethal_trifecta: bool = True
     require_hitl_for_tiers: List[str] = Field(default_factory=list)
     default_unknown_tool_action: str = "allow"
+    # Once a session has ingested untrusted external content (or shows injection), a tool with no
+    # policy rule is exactly what an injected instruction would reach for: "hitl" gates it.
+    unknown_tool_after_untrusted: str = "allow"
 
 
 ReferenceWeight = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False, strict=True)]
@@ -330,6 +333,19 @@ class RiskWeightConfig(BaseModel):
     default_weight: ReferenceWeight = 0.20
     category_weights: Dict[AttackCategory, ReferenceWeight] = Field(default_factory=dict)
     max_bonus: float = Field(default=0.25, ge=0.0, le=0.5, allow_inf_nan=False, strict=True)
+
+
+class EventLogConfig(BaseModel):
+    """Security-event log retention and integrity (see aegis.storage.ledger)."""
+
+    model_config = ConfigDict(extra="forbid")
+    # Events older than this are archived (gzip JSONL, SHA-256 recorded in the ledger) and removed.
+    # 0 disables retention (keep forever). Laws reference >= 6 months (資安法附表十; EU AI Act Art. 26(6)).
+    retention_days: int = Field(default=365, ge=0)
+    # None -> "<db>.archive/" next to the database (inside the protected AegisAgent home by default).
+    archive_dir: Optional[str] = None
+    verify_interval_seconds: float = Field(default=60.0, gt=0)
+    retention_interval_seconds: float = Field(default=6 * 3600.0, gt=0)
 
 
 class PolicyConfig(BaseModel):
@@ -348,6 +364,7 @@ class PolicyConfig(BaseModel):
     # SwarmGuard (multi-agent) settings, see aegis.swarm.SwarmConfig
     swarm: Dict[str, Any] = Field(default_factory=dict)
     risk_weights: RiskWeightConfig = Field(default_factory=RiskWeightConfig)
+    event_log: EventLogConfig = Field(default_factory=EventLogConfig)
 
     @property
     def current_profile(self) -> ProfileConfig:

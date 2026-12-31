@@ -162,11 +162,18 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                         v{std.version} · retrieved {std.retrieved}
                       </div>
                     </div>
-                    <span className="text-xl font-bold font-mono text-emerald-400">
-                      {std.summary.pass_pct_of_technical !== null
-                        ? `${std.summary.pass_pct_of_technical}%`
-                        : '—'}
-                    </span>
+                    <div className="text-right">
+                      <span className="text-xl font-bold font-mono text-emerald-400">
+                        {std.summary.pass_pct_of_technical !== null
+                          ? `${std.summary.pass_pct_of_technical}%`
+                          : '—'}
+                      </span>
+                      <div className="text-[10px] font-mono text-slate-500">
+                        {lang === 'zh'
+                          ? `${counts.PASS || 0}/${std.summary.technical_controls} 技術項 · 共 ${std.summary.total_controls}`
+                          : `${counts.PASS || 0}/${std.summary.technical_controls} technical · ${std.summary.total_controls} total`}
+                      </div>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5 mt-3 text-[10px] font-mono">
@@ -184,6 +191,11 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                     {(counts.UNTESTED || 0) > 0 && (
                       <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300">
                         UNTESTED {counts.UNTESTED}
+                      </span>
+                    )}
+                    {(counts.MANUAL || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300">
+                        MANUAL {counts.MANUAL}
                       </span>
                     )}
                     {(counts.NOT_APPLICABLE || 0) > 0 && (
@@ -266,6 +278,12 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                     <span className="text-[11px] font-mono text-slate-500 ml-2">
                       {selectedStd.controls.length} controls
                     </span>
+                    {selectedStd.verification && selectedStd.verification !== 'primary' && (
+                      <div className="text-[10px] font-mono text-amber-400/90 mt-1">
+                        {lang === 'zh' ? '來源查核：' : 'Source verification: '}
+                        {selectedStd.verification}
+                      </div>
+                    )}
                   </div>
                   <a
                     href={selectedStd.source_url}
@@ -273,7 +291,10 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-400 hover:text-cyan-300"
                   >
-                    Primary Source ({selectedStd.retrieved})
+                    {selectedStd.verification && selectedStd.verification !== 'primary'
+                      ? 'Source'
+                      : 'Primary Source'}{' '}
+                    ({selectedStd.retrieved})
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 </div>
@@ -317,8 +338,14 @@ export const StandardsTab: React.FC<Props> = ({ lang, report, eventMap, busy, on
                           </div>
                         </div>
 
-                        {(c.posture_checks.length > 0 || c.notes.length > 0) && (
+                        {(c.posture_checks.length > 0 || c.notes.length > 0 || c.supports) && (
                           <div className="pl-6 space-y-1">
+                            {c.supports && (
+                              <div className="text-[11px] text-cyan-300/80">
+                                {lang === 'zh' ? 'AegisAgent 支援：' : 'AegisAgent supports: '}
+                                {c.supports}
+                              </div>
+                            )}
                             {c.posture_checks.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
                                 <span className="text-slate-500">Posture ({c.posture_status || '-'}):</span>

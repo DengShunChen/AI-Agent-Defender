@@ -1,0 +1,99 @@
+# Regulation (EU) 2024/1689 (Artificial Intelligence Act), consolidated version of 2026-07-27
+# (EUR-Lex lists amending Regulation (EU) 2026/1744). Only articles relevant to a runtime security
+# gateway for AI agents are listed. Whether an article applies to a deployment depends on the
+# customer's role (provider / deployer) and the system's classification (e.g. high-risk); AegisAgent
+# SUPPORTS those obligations, it does not determine applicability.
+# Application dates per the consolidated text as reported by the secondary source: Chapter III
+# high-risk obligations from 2027-12-02 (Annex III) / 2028-08-02 (Annex I); Art. 73 from 2026-08-02.
+standard: eu_ai_act
+name: "EU Artificial Intelligence Act (Regulation (EU) 2024/1689)"
+version: "consolidated 2026-07-27"
+kind: governance
+source_url: https://eur-lex.europa.eu/eli/reg/2024/1689/2026-07-27/eng
+retrieved: "2026-12-03"
+verification: >-
+  secondary: EUR-Lex blocks automated retrieval (AWS WAF challenge), so article numbers, titles and
+  application dates were checked on https://artificialintelligenceact.eu/ ; confirm against the
+  EUR-Lex consolidated text before relying on them.
+controls:
+  - id: Art. 4
+    title: AI literacy
+    title_zh: AI 素養
+    assessment: manual
+  - id: Art. 9
+    title: Risk management system
+    title_zh: 風險管理系統
+    assessment: manual
+    supports: Threat-framework mapping, posture checks and sandbox red-team evidence feed the risk-management file.
+  - id: Art. 10
+    title: Data and data governance
+    title_zh: 資料與資料治理
+    applicability: not_applicable
+    na_rationale: Governs training, validation and test datasets of high-risk systems; AegisAgent does not handle model training data.
+  - id: Art. 11
+    title: Technical documentation
+    title_zh: 技術文件
+    assessment: manual
+    supports: This compliance report documents the deployed security controls and their test evidence.
+  - id: Art. 12
+    title: Record-keeping
+    title_zh: 紀錄保存（自動日誌）
+    assessment: posture
+    checks: [AUDIT-LOG, LOG-CONTENT, LOG-UTC, LOG-INTEGRITY]
+  - id: Art. 13
+    title: Transparency and provision of information to deployers
+    title_zh: 對部署者之透明度與資訊提供
+    assessment: manual
+  - id: Art. 14
+    title: Human oversight
+    title_zh: 人類監督
+    assessment: posture
+    checks: [HITL, APPROVAL-BINDING, CONTAINMENT]
+  - id: Art. 15
+    title: Accuracy, robustness and cybersecurity
+    title_zh: 準確性、穩健性與網路安全
+    assessment: evidence
+    evidence_refs: ["all"]
+    checks: [TAINT-TRACKING, DLP, PROMPT-THRESHOLDS, MCP-GUARD, MEMORY-INSPECTION]
+    supports: >-
+      Covers robustness and cybersecurity against adversarial manipulation (poisoning, adversarial inputs,
+      confidentiality attacks). Accuracy of the AI system is not assessed.
+  - id: Art. 17
+    title: Quality management system
+    title_zh: 品質管理系統
+    assessment: manual
+  - id: Art. 26
+    title: Obligations of deployers of high-risk AI systems
+    title_zh: 高風險 AI 系統部署者義務
+    assessment: manual
+    checks: [HITL, AUDIT-LOG, LOG-RETENTION, REALTIME-ALERTING]
+    supports: Human-oversight gates, monitoring and automatically generated logs (deployers must keep logs at least six months).
+  - id: Art. 50
+    title: Transparency obligations for providers and deployers of certain AI systems
+    title_zh: 特定 AI 系統之透明度義務
+    applicability: not_applicable
+    na_rationale: Disclosure of AI interaction and labelling of synthetic content are outside a security gateway's function.
+  - id: Art. 53
+    title: Obligations for providers of general-purpose AI models
+    title_zh: 通用目的 AI 模型提供者義務
+    applicability: not_applicable
+    na_rationale: Applies to providers of general-purpose AI models; AegisAgent is not a GPAI model.
+  - id: Art. 55
+    title: Obligations of providers of general-purpose AI models with systemic risk
+    title_zh: 具系統性風險之通用目的 AI 模型提供者義務
+    assessment: manual
+    supports: >-
+      Applies only to GPAI providers with systemic risk; sandbox adversarial-testing evidence can support
+      their adversarial testing and cybersecurity documentation.
+  - id: Art. 72
+    title: Post-market monitoring by providers and post-market monitoring plan for high-risk AI systems
+    title_zh: 上市後監測
+    assessment: manual
+    checks: [AUDIT-LOG, REALTIME-ALERTING]
+    supports: Runtime security events and alerts are a data source for post-market monitoring.
+  - id: Art. 73
+    title: Reporting of serious incidents
+    title_zh: 嚴重事故通報
+    assessment: manual
+    checks: [AUDIT-LOG, REALTIME-ALERTING]
+    supports: Timestamped security events support establishing when an incident was detected and what happened.

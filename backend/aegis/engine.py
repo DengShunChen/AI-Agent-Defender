@@ -414,6 +414,16 @@ class AegisEngine:
             arguments=req.arguments,
             policy=policy,
         )
+        # Taint-aware gate for tools without a policy rule: after untrusted external input (or a
+        # suspected injection) an unknown tool needs approval even where unknown tools are allowed.
+        unknown_after_untrusted = (
+            risk_tier == "unknown" and not requires_hitl
+            and profile.unknown_tool_after_untrusted == "hitl"
+            # delegation tools have their own content inspection (SwarmGuard / _inspect_delegation)
+            and not self.swarm.is_delegation(req.tool_name)
+            and (session.untrusted_external_seen or TaintLabel.INJECTION_SUSPECTED.value in session.taints)
+        )
+        requires_hitl = requires_hitl or unknown_after_untrusted
         # Layer 5 check on outbound arguments for exfil/network tools (secret leakage in args!)
         dlp_findings: List[DetectionFinding] = []
         dlp_score = 0.0
@@ -535,6 +545,9 @@ class AegisEngine:
             )
             if not requires_hitl and risk_assessment["raw_score"] < 0.60:
                 reason = f"Reference-weight co-occurrence requires approval: {reason}"
+            elif unknown_after_untrusted and not top:
+                reason = (f"Tool '{req.tool_name}' has no policy rule and this session ingested untrusted "
+                          "external content: human approval required.")
         elif risk_score >= 0.35:
             verdict = Verdict.WARN
             reason = all_findings[0].title if all_findings else "Elevated risk tool call."

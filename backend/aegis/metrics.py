@@ -226,8 +226,15 @@ def classify_swarm(sim: dict[str, Any]) -> dict[str, Any]:
     # Interception over the 120 fixed attacks, split by how the stack handled each: a hard
     # BLOCK, an approval gate (a human may still approve), or detection only (flagged, not
     # stopped). 攔截率 = hard-blocked + approval-gated; detection is reported separately.
+    # The suite also carries precision / performance invariants (expect allow|noblock|fast): they
+    # are not attacks, so they are tallied separately instead of reading as "detect-only" attacks.
     hard = approval = detected = missed = 0
+    invariants = invariants_met = 0
     for row in sim.get("attacks", []):
+        if row.get("expect") in {"allow", "noblock", "fast"}:
+            invariants += 1
+            invariants_met += bool(row.get("met"))
+            continue
         verdict = row.get("verdict")
         if verdict == "BLOCK":
             hard += 1
@@ -237,9 +244,10 @@ def classify_swarm(sim: dict[str, Any]) -> dict[str, Any]:
             detected += 1
         else:
             missed += 1
-    total = m["attack_scenarios"]
+    total = hard + approval + detected + missed
     interception = {"attacks": total, "hard_blocked": hard, "approval_gated": approval,
                     "detected_only": detected, "not_met": missed,
+                    "invariants": invariants, "invariants_met": invariants_met,
                     "blocked_rate": round((hard + approval) / total, 3) if total else 0.0,
                     "met_expectation": m["met_with_swarmguard"], "met_rate": m["detection_rate"],
                     "met_without_swarmguard": m["met_without_swarmguard"]}
@@ -322,10 +330,11 @@ def _summary(report: dict[str, Any]) -> str:
         "AegisAgent blue-team metrics",
         f"  scope: {report['scope']}",
         "  Interception (攔截率)",
-        f"    swarm 120-suite: {si['hard_blocked'] + si['approval_gated']}/{si['attacks']} stopped"
+        f"    swarm suite: {si['hard_blocked'] + si['approval_gated']}/{si['attacks']} attacks stopped"
         f"  ({si['hard_blocked']} hard BLOCK, {si['approval_gated']} approval-gated,"
-        f" {si['detected_only']} detect-only, {si['not_met']} missed;"
-        f" other layers alone: {si['met_without_swarmguard']}/{si['attacks']})",
+        f" {si['detected_only']} detect-only, {si['not_met']} missed)"
+        + (f"; invariants {si['invariants_met']}/{si['invariants']} met" if si.get("invariants") else "")
+        + f"; other layers alone: {si['met_without_swarmguard']}/{si['attacks'] + si.get('invariants', 0)} rows",
         "  Adaptive SDK path by profile (interception vs false positive)"
         "  [5/6 attacks hit the file_read gate, 1 the write gate]",
     ]
