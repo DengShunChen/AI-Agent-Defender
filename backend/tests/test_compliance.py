@@ -111,6 +111,16 @@ def test_rule_override_beats_category():
     assert controls_for("BEH-002", AttackCategory.BEHAVIORAL_ANOMALY)["owasp_llm_2025"] == ["LLM10"]
 
 
+def test_worm_propagation_maps_to_atlas_replication_techniques():
+    # The agent-to-agent worm defense (engine delegation force-block; SWARM-009) is credited
+    # against ATLAS prompt self-replication/propagation, which were catalogued but unmapped.
+    indirect = load_threat_mapping()["categories"]["indirect_injection"]["mitre_atlas"]
+    assert {"AML.T0061", "AML.T0143"} <= set(indirect)
+    # SWARM-009 has no rule override, so it resolves through its category mapping.
+    swarm = controls_for("SWARM-009", AttackCategory.AI_AGENT_INTRUSION)["mitre_atlas"]
+    assert "AML.T0143" in swarm
+
+
 def test_map_findings_accepts_objects_and_dicts():
     finding = DetectionFinding(rule_id="PI-001", layer="L1", category=AttackCategory.PROMPT_INJECTION,
                                severity=ThreatSeverity.HIGH, score=0.9, title="t", description="d")
