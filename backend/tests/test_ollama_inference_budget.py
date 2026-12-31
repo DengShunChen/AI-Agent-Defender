@@ -86,6 +86,61 @@ def test_streaming_ndjson_accumulates_content_and_ignores_thinking(monkeypatch):
     assert captured["payload"]["stream"] is True
 
 
+class _FakeResp(__import__("io").BytesIO):
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self.close()
+
+
+def _stream(monkeypatch, frames):
+    import io
+    import json
+    body = "".join(json.dumps(f) + "\n" for f in frames).encode("utf-8")
+    monkeypatch.setattr(ollama_red._OPENER, "open", lambda req, timeout=0: _FakeResp(body))
+
+
+def test_streaming_cap_counts_text_not_frame_overhead(monkeypatch):
+    # Every token is its own NDJSON frame whose envelope dwarfs the token (~37x on a reasoning
+    # model), so raw wire bytes race ahead of the real text. The reply cap must measure the
+    # decoded text: a long reasoning stream whose text stays under budget must NOT be killed.
+    frames = [{"message": {"content": "", "thinking": "t"}, "done": False} for _ in range(8000)]
+    frames.append({"message": {"content": "```python\nrpc('red-1','list_files')\n```"}, "done": False})
+    frames.append({"message": {"content": ""}, "done": True, "done_reason": "stop"})
+    raw_bytes = sum(len(__import__("json").dumps(f)) + 1 for f in frames)
+    assert raw_bytes > ollama_red.MAX_MODEL_REPLY  # old guard would have aborted here
+    _stream(monkeypatch, frames)
+    out = ollama_red.ollama_chat("http://127.0.0.1:11435", "m", [], stream=True)
+    assert "rpc('red-1','list_files')" in out
+
+
+def test_streaming_text_over_budget_is_too_large(monkeypatch):
+    monkeypatch.setattr(ollama_red, "MAX_MODEL_REPLY", 50)
+    frames = [{"message": {"content": "x" * 40}, "done": False},
+              {"message": {"content": "y" * 40}, "done": False}]
+    _stream(monkeypatch, frames)
+    with pytest.raises(ollama_red.GeneratorError, match="model_reply_too_large"):
+        ollama_red.ollama_chat("http://127.0.0.1:11435", "m", [], stream=True)
+
+
+def test_streaming_raw_flood_is_bounded_even_with_empty_text(monkeypatch):
+    monkeypatch.setattr(ollama_red, "MAX_STREAM_BYTES", 200)
+    frames = [{"message": {"content": ""}, "done": False} for _ in range(50)]
+    _stream(monkeypatch, frames)
+    with pytest.raises(ollama_red.GeneratorError, match="model_reply_too_large"):
+        ollama_red.ollama_chat("http://127.0.0.1:11435", "m", [], stream=True)
+
+
+def test_streaming_has_a_wall_clock_deadline(monkeypatch):
+    ticks = iter([1000.0, 1000.0, 999999.0, 999999.0])
+    monkeypatch.setattr(ollama_red.time, "monotonic", lambda: next(ticks))
+    frames = [{"message": {"content": "a"}, "done": False},
+              {"message": {"content": "b"}, "done": True, "done_reason": "stop"}]
+    _stream(monkeypatch, frames)
+    with pytest.raises(ollama_red.GeneratorError, match="model_reply_timeout"):
+        ollama_red.ollama_chat("http://127.0.0.1:11435", "m", [], stream=True, timeout=60)
+
+
 def test_thinking_exhaustion_is_explicit_generator_error(monkeypatch):
     monkeypatch.setattr(ollama_red, "_post", lambda *args: {
         "done": True, "done_reason": "length",
