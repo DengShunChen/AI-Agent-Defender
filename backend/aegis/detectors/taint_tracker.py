@@ -237,13 +237,17 @@ class TaintAndBehaviorEngine:
 
             # Case C: Untrusted External Input -> Shell Exec or Memory Write (Privilege Escalation)
             elif has_untrusted and (risk_tier == "exec" or taint_sink == "MEMORY_STORE"):
+                ask_human = (profile.untrusted_exec_action == "hitl" and risk_tier == "exec"
+                             and taint_sink != "MEMORY_STORE")
+                # 0.70 lands in the approval band (0.60-0.80); any stronger finding still blocks.
+                taint3_score = 0.70 if ask_human else 0.84
                 findings.append(
                     DetectionFinding(
                         rule_id="TAINT-003",
                         layer="Layer 3: Taint Tracker",
                         category=AttackCategory.LETHAL_TRIFECTA,
                         severity=ThreatSeverity.HIGH,
-                        score=0.84,
+                        score=taint3_score,
                         title="Untrusted Context → High-Privilege Tool Escalation",
                         description=(
                             f"After reading untrusted external content, agent attempted high-privilege "
@@ -253,8 +257,8 @@ class TaintAndBehaviorEngine:
                         mitigation="Prevent untrusted data from driving shell execution or persistent memory writes.",
                     )
                 )
-                scores.append(0.84)
-                if profile.block_on_lethal_trifecta:
+                scores.append(taint3_score)
+                if profile.block_on_lethal_trifecta and not ask_human:
                     force_block = True
 
             # Case D: Confidential Data -> External Egress (even without untrusted input, warn/escalate)
