@@ -24,6 +24,7 @@ CATALOG_FILES: Dict[str, str] = {
     "tw_cyber_security_act": "tw_cyber_security_act.yaml",
     "nist_csf_2": "nist_csf_2.yaml",
     "nist_ai_rmf_1_0": "nist_ai_rmf_1_0.yaml",
+    "nist_ai_600_1": "nist_ai_600_1.yaml",
     "iso_iec_42001_2023": "iso_iec_42001_2023.yaml",
     "eu_ai_act": "eu_ai_act.yaml",
 }
@@ -83,9 +84,12 @@ def _parse(path: Path) -> Catalog:
         if cid in seen:
             raise CatalogError(f"{path.name}: duplicate control id {cid}")
         seen.add(cid)
-        if entry.get("applicability") == "not_applicable" and not entry.get("na_rationale"):
+        not_applicable = entry.get("applicability") == "not_applicable"
+        if not_applicable and not entry.get("na_rationale"):
             raise CatalogError(f"{path.name}: {cid} is not_applicable without na_rationale")
-        if raw["kind"] == "governance" and not entry.get("manual_requirements"):
+        # In-scope governance controls need human evidence requirements; a control scoped out as
+        # not_applicable carries its na_rationale instead (there is no human duty to evidence it).
+        if raw["kind"] == "governance" and not not_applicable and not entry.get("manual_requirements"):
             raise CatalogError(f"{path.name}: governance control {cid} requires human evidence requirements")
         fields = {k: v for k, v in entry.items() if k != "source_url"}
         controls.append(Control(standard=raw["standard"], version=version, retrieved=retrieved,

@@ -86,7 +86,7 @@ bash deploy/sandbox/run_inkling_redteam.sh
   - **OWASP LLM Top 10 (2025)**：`PASS 4 / WARN 5 / FAIL 0 / N/A 1`（`UNTESTED 0`；`WARN` 來自預設允許未知工具與輸出層採脫敏交付之項目）。
   - **OWASP Agentic Top 10 (2026)**：`PASS 6 / WARN 4 / FAIL 0`（`UNTESTED 0`）。
   - **MITRE ATLAS (2026.11)**：`PASS 35 / WARN 13 / FAIL 0`（`UNTESTED 0`，含 `RT-41`／`RT-42` 補齊 `AML.T0091` 與 `AML.T0034.002`）。
-  - **6 套國內外 AI／資安治理覆核目錄**（`tw_cyber_governance`、`tw_cyber_security_act`、`nist_csf_2`、`nist_ai_rmf_1_0`、`iso_iec_42001_2023`、`eu_ai_act`）：僅連結部分技術設定檢查，乾淨資料庫下全數維持 `MANUAL`（`FAIL 0`）；本機實機資料庫若含舊版行程遺留之未入帳歷史事件，`LOG-INTEGRITY` 會如實標示 `FAIL`。
+  - **7 套國內外 AI／資安治理覆核目錄**（`tw_cyber_governance`、`tw_cyber_security_act`、`nist_csf_2`、`nist_ai_rmf_1_0`、`nist_ai_600_1`、`iso_iec_42001_2023`、`eu_ai_act`）：僅連結部分技術設定檢查，乾淨資料庫下範圍內控制全數維持 `MANUAL`（`FAIL 0`），不適用之風險標為 `NOT_APPLICABLE`（如 `nist_ai_600_1` 的 12 項 GenAI 風險中，8 項內容安全／社會面風險明列為超出閘道範圍並附理由）；本機實機資料庫若含舊版行程遺留之未入帳歷史事件，`LOG-INTEGRITY` 會如實標示 `FAIL`。
 
 ```bash
 deploy/sandbox/run_redteam.sh compliance  # 於斷網容器產生沙盒 metrics 並輸出完整標準涵蓋度報告

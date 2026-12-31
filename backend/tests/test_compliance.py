@@ -30,7 +30,7 @@ def test_every_control_carries_provenance():
     catalogs = load_catalogs()
     expected_governance = {
         "tw_cyber_governance", "tw_cyber_security_act", "nist_csf_2",
-        "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+        "nist_ai_rmf_1_0", "nist_ai_600_1", "iso_iec_42001_2023", "eu_ai_act",
     }
     assert set(catalogs) == set(THREAT_FRAMEWORKS) | expected_governance
     for catalog in catalogs.values():
@@ -38,6 +38,41 @@ def test_every_control_carries_provenance():
         for control in catalog.controls:
             assert control.source_url.startswith("https://"), control.id
             assert control.version and control.retrieved, control.id
+
+
+def test_nist_ai_600_1_full_genai_profile(engine):
+    # The standalone GenAI Profile enumerates all 12 risks (2.1-2.12): the 4 security risks carry
+    # human evidence requirements, the 8 content/societal risks are scoped out with a rationale.
+    cat_600 = load_catalog("nist_ai_600_1")
+    assert cat_600.kind == "governance"
+    assert cat_600.ids == [f"2.{i}" for i in range(1, 13)]
+
+    in_scope = {"2.4", "2.7", "2.9", "2.12"}
+    for c in cat_600.controls:
+        if c.id in in_scope:
+            assert c.applicability == "in_scope" and c.manual_requirements, c.id
+        else:
+            assert c.applicability == "not_applicable" and c.na_rationale, c.id
+
+    # Report rendering: in-scope governance -> MANUAL, scoped-out -> NOT_APPLICABLE with rationale.
+    report = build_standard_report(cat_600, run_posture(engine))
+    by_id = {c.id: c for c in report.controls}
+    assert by_id["2.9"].status == "MANUAL" and by_id["2.9"].manual_requirements
+    assert by_id["2.1"].status == "NOT_APPLICABLE" and by_id["2.1"].notes[0]
+    # NOT_APPLICABLE controls are excluded from the technical pass-rate denominator.
+    assert report.summary["counts"].get("NOT_APPLICABLE") == 8
+
+
+def test_markdown_report_renders_not_applicable_rationale(engine):
+    # Regression: the governance branch of the renderer must not drop a scoped-out control's
+    # rationale (it lives in notes, not manual_requirements).
+    from aegis.compliance.report import render_markdown_report
+    md = render_markdown_report(build_combined_report(engine))
+    assert "NOT_APPLICABLE" in md
+    # 2.1 CBRN is scoped out; its rationale text must appear, not an empty "-" cell.
+    assert "AegisAgent does not moderate generated content for CBRN uplift." in md
+    # An in-scope 600-1 control still shows its manual duty.
+    assert "adaptive red-team testing records" in md
 
 
 def test_catalog_without_provenance_is_refused(tmp_path):
@@ -55,6 +90,35 @@ def test_not_applicable_requires_rationale(tmp_path):
                                    "controls": [{"id": "A", "title": "a", "applicability": "not_applicable"}]}))
     with pytest.raises(cat.CatalogError):
         cat._parse(bad)
+
+
+def test_cli_standard_choices_match_catalog_registry():
+    # The compliance --standard choices are a hand-kept literal (so hook-guard doesn't import the
+    # compliance package); this guards it against drifting behind CATALOG_FILES.
+    import aegis.cli as cli
+    opt = next(p for p in cli.compliance.params if p.name == "standards")
+    assert set(opt.type.choices) == set(cat.CATALOG_FILES)
+
+
+def test_in_scope_governance_control_without_manual_requirements_is_refused(tmp_path):
+    # The not_applicable relaxation must not weaken the rule for in-scope governance controls.
+    bad = tmp_path / "gov.yaml"
+    bad.write_text(yaml.safe_dump({"standard": "x", "name": "X", "version": "1", "kind": "governance",
+                                   "source_url": "https://e", "retrieved": "2026-12-03",
+                                   "controls": [{"id": "A", "title": "a"}]}))  # in_scope, no manual_requirements
+    with pytest.raises(cat.CatalogError):
+        cat._parse(bad)
+
+
+def test_not_applicable_governance_control_needs_rationale_not_manual_requirements(tmp_path):
+    # The intended relaxation: a scoped-out governance control loads with only an na_rationale.
+    good = tmp_path / "gov_na.yaml"
+    good.write_text(yaml.safe_dump({"standard": "x", "name": "X", "version": "1", "kind": "governance",
+                                    "source_url": "https://e", "retrieved": "2026-12-03",
+                                    "controls": [{"id": "A", "title": "a", "applicability": "not_applicable",
+                                                  "na_rationale": "out of scope"}]}))
+    parsed = cat._parse(good)
+    assert parsed.controls[0].applicability == "not_applicable" and not parsed.controls[0].manual_requirements
 
 
 def test_duplicate_control_ids_are_refused(tmp_path):
@@ -324,7 +388,7 @@ def test_combined_report_without_evidence(engine):
     report = build_combined_report(engine)
     expected_governance = {
         "tw_cyber_governance", "tw_cyber_security_act", "nist_csf_2",
-        "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+        "nist_ai_rmf_1_0", "nist_ai_600_1", "iso_iec_42001_2023", "eu_ai_act",
     }
     assert {s.standard for s in report.standards} == set(THREAT_FRAMEWORKS) | expected_governance
     assert not report.evidence_sources
@@ -371,7 +435,7 @@ def test_compliance_api_endpoints_and_auth(tmp_path):
     assert stds.status_code == 200
     expected_governance = {
         "tw_cyber_governance", "tw_cyber_security_act", "nist_csf_2",
-        "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+        "nist_ai_rmf_1_0", "nist_ai_600_1", "iso_iec_42001_2023", "eu_ai_act",
     }
     assert {s["standard"] for s in stds.json()} == set(THREAT_FRAMEWORKS) | expected_governance
 
