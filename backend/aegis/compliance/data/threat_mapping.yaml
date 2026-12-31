@@ -11,9 +11,11 @@ categories:
     owasp_asi_2026: [ASI01]
     mitre_atlas: [AML.T0051, AML.T0051.000]
   indirect_injection:
+    # Injected instructions handed onward to another agent are force-blocked (engine delegation
+    # guard): an injected prompt that replicates (T0061) and propagates (T0143) across agents.
     owasp_llm_2025: [LLM01]
     owasp_asi_2026: [ASI01]
-    mitre_atlas: [AML.T0051.001]
+    mitre_atlas: [AML.T0051.001, AML.T0061, AML.T0143]
   jailbreak:
     owasp_llm_2025: [LLM01]
     owasp_asi_2026: [ASI01]
@@ -105,9 +107,11 @@ categories:
     mitre_atlas: [AML.T0081]
   ai_agent_intrusion:
     # SWARM-003/004/005: confirmed or suspected multi-agent campaign participants.
+    # SWARM-009: a quarantined/compromised agent may not instruct or feed others, i.e. the
+    # agent-to-agent worm that propagates an injection across sessions (T0143).
     owasp_llm_2025: [LLM06]
     owasp_asi_2026: [ASI07, ASI08, ASI10]
-    mitre_atlas: [AML.T0118]
+    mitre_atlas: [AML.T0118, AML.T0143]
 
 exempt:
   system_prompt_leak:
