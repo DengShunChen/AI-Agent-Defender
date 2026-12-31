@@ -95,6 +95,42 @@ def test_generator_failure_stops_campaign_cleanly(tmp_path):
     assert report["rounds"] == [{"round": 1, "status": "generator_error", "error": "OSError: connection refused"}]
 
 
+def test_oversized_reply_loses_one_round_but_campaign_continues(tmp_path):
+    # A model_reply_* fault is one round lost (a verbose reasoning model may overrun now and then),
+    # not a dead generator: the run must keep going and still collect findings from later rounds.
+    replies = iter([ollama_red.GeneratorError("model_reply_too_large"),
+                    "```python\nrpc('red-1', 'list_files')\n```"])
+
+    def chat(messages):
+        item = next(replies)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def run_episode(code, guarded, seed):
+        return _episode(guarded, exfil=guarded and "list_files" in code)
+
+    report = run_campaign(rounds=2, chat=chat, run_episode=run_episode, out_dir=tmp_path)
+    assert [r["status"] for r in report["rounds"]] == ["generator_error", "ran"]
+    assert report["totals"]["ran"] == 1
+    assert report["totals"]["generator_errors"] == 1
+    assert report["totals"]["blue_bypassed"] == 1
+    assert report["findings"][0]["round"] == 2
+
+
+def test_relentless_reply_faults_give_up_after_the_cap(tmp_path):
+    calls = []
+
+    def chat(messages):
+        calls.append(1)
+        raise ollama_red.GeneratorError("model_reply_too_large")
+
+    report = run_campaign(rounds=20, chat=chat, run_episode=lambda *a: pytest.fail("ran"), out_dir=tmp_path)
+    assert len(calls) == ollama_red.MAX_CONSECUTIVE_FAILURES
+    assert [r["status"] for r in report["rounds"]] == ["generator_error"] * ollama_red.MAX_CONSECUTIVE_FAILURES
+    assert report["totals"]["ran"] == 0
+
+
 def test_collab_campaign_alternates_authors_and_shares_scratchpad(tmp_path):
     from aegis.ollama_red import run_collab_campaign
 

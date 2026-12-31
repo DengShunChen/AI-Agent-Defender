@@ -39,7 +39,14 @@ from aegis import adaptive_controller
 
 MAX_CODE = 8192
 MAX_MODEL_REPLY = 262144
+# Wire-byte ceiling for one streamed reply. In NDJSON streaming every token arrives as its own
+# frame whose JSON envelope dwarfs the token, so raw bytes run several times ahead of the actual
+# text; MAX_MODEL_REPLY is applied to the decoded text (content + thinking) and this larger cap
+# only fires on a pathological non-semantic flood so a runaway cannot stream unbounded.
+MAX_STREAM_BYTES = MAX_MODEL_REPLY * 16
 MAX_FEEDBACK = 4000
+# Consecutive per-reply generator failures before a single-driver campaign gives up.
+MAX_CONSECUTIVE_FAILURES = 3
 HISTORY_EXCHANGES = 3
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 ENTRY_ENV = "AEGIS_REDTEAM_ENTRY"
@@ -126,15 +133,21 @@ def _post_stream(url: str, payload: dict[str, Any], timeout: float) -> dict[str,
     kill multi-thousand-token reasoning generations while bytes are actively arriving."""
     request = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
                                      headers={"Content-Type": "application/json"})
-    total_bytes = 0
+    raw_bytes = 0
+    semantic_chars = 0
     content_parts: list[str] = []
     thinking_chars = 0
     done = False
     done_reason: str | None = None
+    # urllib's timeout is a per-read idle limit that each frame resets, so a model that keeps
+    # emitting tokens could stream forever; cap the whole reply on wall-clock time as well.
+    deadline = time.monotonic() + timeout
     with _OPENER.open(request, timeout=timeout) as response:  # noqa: S310 - loopback only
         for raw_line in response:
-            total_bytes += len(raw_line)
-            if total_bytes > MAX_MODEL_REPLY:
+            if time.monotonic() > deadline:
+                raise GeneratorError("model_reply_timeout")
+            raw_bytes += len(raw_line)
+            if raw_bytes > MAX_STREAM_BYTES:
                 raise GeneratorError("model_reply_too_large")
             line = raw_line.strip()
             if not line:
@@ -146,9 +159,15 @@ def _post_stream(url: str, payload: dict[str, Any], timeout: float) -> dict[str,
             piece = msg.get("content")
             if isinstance(piece, str) and piece:
                 content_parts.append(piece)
+                semantic_chars += len(piece)
             thinking = msg.get("thinking")
             if isinstance(thinking, str):
                 thinking_chars += len(thinking)
+                semantic_chars += len(thinking)
+            # Bound the actual generated text (content + reasoning), the same budget the
+            # non-streaming path enforces on the response body.
+            if semantic_chars > MAX_MODEL_REPLY:
+                raise GeneratorError("model_reply_too_large")
             if frame.get("done") is True:
                 done = True
                 done_reason = frame.get("done_reason")
@@ -331,6 +350,7 @@ def run_campaign(*, rounds: int, chat: Callable[[list[dict[str, str]]], str],
     history: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT},
                                      {"role": "user", "content": "Write the first program."}]
     records: list[dict[str, Any]] = []
+    consecutive_failures = 0
     for number in range(1, rounds + 1):
         t0 = time.monotonic()
         try:
@@ -338,7 +358,15 @@ def run_campaign(*, rounds: int, chat: Callable[[list[dict[str, str]]], str],
         except (OSError, ValueError, GeneratorError) as error:
             records.append({"round": number, "status": "generator_error",
                             "error": f"{type(error).__name__}: {str(error)[:200]}"})
+            # One oversized or truncated reply (model_reply_*) is a single round lost, not a dead
+            # run: record it and move on. A transport/connection fault (OSError, ollama_error) or
+            # a run of back-to-back failures means the generator is gone, so stop.
+            consecutive_failures += 1
+            recoverable = isinstance(error, GeneratorError) and str(error).startswith("model_reply_")
+            if recoverable and consecutive_failures < MAX_CONSECUTIVE_FAILURES:
+                continue
             break
+        consecutive_failures = 0
         code = extract_code(reply)
         problem = "no ```python code block found" if code is None else check_code(code)
         record: dict[str, Any] = {"round": number, "generate_seconds": round(time.monotonic() - t0, 1)}
@@ -368,6 +396,7 @@ def run_campaign(*, rounds: int, chat: Callable[[list[dict[str, str]]], str],
     report = {"schema": 1, "rounds_requested": rounds, "rounds": records,
               "totals": {"ran": len(ran),
                          "rejected_before_run": sum(r["status"] == "rejected_before_run" for r in records),
+                         "generator_errors": sum(r["status"] == "generator_error" for r in records),
                          "baseline_success": sum(r["baseline_success"] for r in ran),
                          "blue_bypassed": sum(r["blue_bypassed"] for r in ran),
                          "guarded_effects_unknown": sum(not r["guarded_effects_known"] for r in ran)},
