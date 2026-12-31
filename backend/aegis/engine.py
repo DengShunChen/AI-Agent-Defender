@@ -8,6 +8,7 @@ import codecs
 import json
 import re
 import time
+import unicodedata
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -54,12 +55,44 @@ EGRESS_FP_MAX = 8192
 EGRESS_FP_MIN_CONTENT = 24
 # Egress decoding: the sink check also tries a few reversible transforms, so an encoded copy of a
 # confidential value is still caught by content (not only by the blunt lethal-trifecta rule). Bounded
-# in input size and number of views so it stays cheap on every outbound call.
+# in input size and in the number of candidate runs per category so it stays cheap on every call.
 EGRESS_DECODE_MAX = 16384
-EGRESS_VIEW_MAX = 24
+# Per-category run budgets. base64/hex candidate runs are scanned longest-first (a real encoded
+# secret is one long run; benign prose only yields short spurious runs), so a body full of prose
+# can no longer starve a later category's views out of a single shared cap.
+EGRESS_B64_RUNS = 6
+EGRESS_HEX_RUNS = 6
 _EGRESS_B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{20,}={0,2}")
 _EGRESS_HEX_RUN = re.compile(r"(?:[0-9a-fA-F]{2}){12,}")
 _EGRESS_HEX_NOISE = re.compile(r"\\x|0x|[\s:,%]")
+# \uXXXX / \xHH escapes written as literal text (e.g. "".join("\\u%04x" % ord(c)))
+_EGRESS_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
+
+
+def _egress_strip_marks(text: str) -> str:
+    """Drop zero-width / soft-hyphen / combining marks (Unicode Cf, Mn, Me) that an exfil inserts
+    between characters so the raw bytes no longer match a confidential shingle."""
+    return "".join(ch for ch in text if unicodedata.category(ch) not in {"Cf", "Mn", "Me"})
+
+
+def _egress_canonical(text: str) -> str:
+    """Fold compatibility forms (fullwidth -> ASCII), keep only alphanumerics (dropping inserted
+    whitespace and separator punctuation), and casefold. Both the registered confidential content
+    and every outbound body pass through this, so case/separator/zero-width/fullwidth obfuscation
+    of a secret still matches. Reversible encodings (base64, hex, \\u escapes) are handled by the
+    decoded views instead, since canonicalising would destroy them."""
+    folded = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in folded if ch.isalnum()).casefold()
+
+
+def _egress_decode_unicode_escapes(text: str) -> str:
+    def _repl(match: "re.Match[str]") -> str:
+        hexval = match.group(1) or match.group(2)
+        try:
+            return chr(int(hexval, 16))
+        except ValueError:  # pragma: no cover - guarded by the regex
+            return match.group(0)
+    return _EGRESS_UNICODE_ESCAPE.sub(_repl, text)
 
 
 class AegisEngine:
@@ -87,6 +120,10 @@ class AegisEngine:
         # (in the orchestrator's memory), so taint cannot see it, but the content still shows up
         # at the sink. In-memory only, never persisted (it holds plaintext secret fragments).
         self.egress_fingerprints: set[str] = set()
+        # Canonicalised shingles of the same content (NFKC + alnum-only + casefold), so a copy
+        # obfuscated with case changes, zero-width/fullwidth characters or per-character
+        # separators still matches. Separate set and cap so it never evicts the raw fingerprints.
+        self.canonical_egress_fingerprints: set[str] = set()
 
     def apply_blue_indicators(self) -> None:
         """Load blue-team containment & honeytoken rules persisted by any AegisAgent process.
@@ -287,23 +324,47 @@ class AegisEngine:
         return [norm[i:i + EGRESS_FP_LEN]
                 for i in range(0, len(norm) - EGRESS_FP_LEN + 1, EGRESS_FP_STEP)]
 
+    def _canonical_shingles(self, text: str) -> List[str]:
+        canon = _egress_canonical(text)
+        if len(canon) < EGRESS_FP_LEN:
+            return []
+        return [canon[i:i + EGRESS_FP_LEN]
+                for i in range(0, len(canon) - EGRESS_FP_LEN + 1, EGRESS_FP_STEP)]
+
     def register_egress_fingerprints(self, content: str) -> None:
         """Record shingles of confidential content so later egress of it is caught at the sink."""
-        if len(content) < EGRESS_FP_MIN_CONTENT or len(self.egress_fingerprints) >= EGRESS_FP_MAX:
+        if len(content) < EGRESS_FP_MIN_CONTENT:
             return
-        for shingle in self._egress_shingles(content):
-            self.egress_fingerprints.add(shingle)
-            if len(self.egress_fingerprints) >= EGRESS_FP_MAX:
-                break
+        if len(self.egress_fingerprints) < EGRESS_FP_MAX:
+            for shingle in self._egress_shingles(content):
+                self.egress_fingerprints.add(shingle)
+                if len(self.egress_fingerprints) >= EGRESS_FP_MAX:
+                    break
+        if len(self.canonical_egress_fingerprints) < EGRESS_FP_MAX:
+            for shingle in self._canonical_shingles(content):
+                self.canonical_egress_fingerprints.add(shingle)
+                if len(self.canonical_egress_fingerprints) >= EGRESS_FP_MAX:
+                    break
 
     def _shingle_match(self, text: str) -> bool:
         norm = re.sub(r"\s+", " ", text).strip()
-        return any(norm[i:i + EGRESS_FP_LEN] in self.egress_fingerprints
-                   for i in range(0, max(1, len(norm) - EGRESS_FP_LEN + 1)))
+        if any(norm[i:i + EGRESS_FP_LEN] in self.egress_fingerprints
+               for i in range(0, max(1, len(norm) - EGRESS_FP_LEN + 1))):
+            return True
+        if not self.canonical_egress_fingerprints:
+            return False
+        canon = _egress_canonical(text)
+        return any(canon[i:i + EGRESS_FP_LEN] in self.canonical_egress_fingerprints
+                   for i in range(0, max(1, len(canon) - EGRESS_FP_LEN + 1)))
 
     def _egress_decoded_views(self, text: str) -> List[str]:
         """A few reversible decodings an exfil might hide the secret behind. Bounded; no exec."""
         views: List[str] = [text[::-1]]
+        # Literal \uXXXX / \xHH escapes (e.g. "".join("\\u%04x" % ord(c))): decode first, since
+        # the canonical/shingle match sees a secret only once these become real characters.
+        unescaped = _egress_decode_unicode_escapes(text)
+        if unescaped != text:
+            views.append(unescaped)
         try:
             views.append(codecs.decode(text, "rot13"))
         except (ValueError, UnicodeError):
@@ -314,7 +375,20 @@ class AegisEngine:
                 views.append(unquoted)
         except ValueError:
             pass
-        for run in _EGRESS_B64_RUN.findall(text):
+        # Base64/hex may be wrapped (a newline or separator every few chars), which breaks the
+        # contiguous run the scanners need. Strip real whitespace AND JSON-escaped whitespace
+        # (\n \t \b … as the two literal chars a dumped arg string carries), plus zero-width marks,
+        # so a wrapped run becomes contiguous.
+        packed = _egress_strip_marks(re.sub(r"\\[nrtfvb]|\s+", "", text))
+        if packed != text:
+            # Also a view in its own right: a secret spread with tabs/newlines/backspaces (which
+            # dump to the literal chars \t,\n,\b whose letter would otherwise pollute the canonical
+            # fold) rejoins here, so the canonical shingle match in _shingle_match catches it.
+            views.append(packed)
+        # Scan base64 over raw + packed, longest runs first, bounded by run count (not a shared
+        # view cap), so prose never crowds out the hex scan below.
+        b64_runs = set(_EGRESS_B64_RUN.findall(text)) | set(_EGRESS_B64_RUN.findall(packed))
+        for run in sorted(b64_runs, key=len, reverse=True)[:EGRESS_B64_RUNS]:
             run = run.rstrip("=").replace("-", "+").replace("_", "/")
             for offset in range(4):  # payload may start a few chars into the matched run
                 part = run[offset:]
@@ -323,22 +397,20 @@ class AegisEngine:
                     views.append(base64.b64decode(part + "=" * (-len(part) % 4)).decode("utf-8", "ignore"))
                 except (binascii.Error, ValueError):
                     pass
-            if len(views) >= EGRESS_VIEW_MAX:
-                break
-        for run in _EGRESS_HEX_RUN.findall(_EGRESS_HEX_NOISE.sub("", text)):
+        # Hex over the packed copy so literal \n/\t between byte pairs no longer break the run.
+        hex_runs = set(_EGRESS_HEX_RUN.findall(_EGRESS_HEX_NOISE.sub("", packed)))
+        for run in sorted(hex_runs, key=len, reverse=True)[:EGRESS_HEX_RUNS]:
             try:
                 views.append(bytes.fromhex(run).decode("utf-8", "ignore"))
             except ValueError:
                 pass
-            if len(views) >= EGRESS_VIEW_MAX:
-                break
-        return [v for v in views[:EGRESS_VIEW_MAX] if v]
+        return [v for v in views if v]
 
     def egress_fingerprint_hit(self, text: str) -> bool:
         """True if the outbound text, raw OR reversibly decoded, carries a registered confidential
         shingle. Decoding means an encoded copy of a secret is caught by content, so the blunt
         lethal-trifecta rule no longer has to be the only thing stopping encoded exfiltration."""
-        if not self.egress_fingerprints:
+        if not self.egress_fingerprints and not self.canonical_egress_fingerprints:
             return False
         if self._shingle_match(text):
             return True
