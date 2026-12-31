@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Literal, Annotated, Any, Dict, List, Optional
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -332,6 +332,12 @@ class ProfileConfig(BaseModel):
     # Once a session has ingested untrusted external content (or shows injection), a tool with no
     # policy rule is what an injected instruction would reach for: "hitl" gates it.
     unknown_tool_after_untrusted: str = "allow"
+    # TAINT-003, shell execution after untrusted input. "block" (default) refuses outright; "hitl"
+    # asks a human for that exact command. A suspected injection (TAINT-002), the trifecta
+    # (TAINT-001) and memory writes stay hard blocks either way.
+    # Measured cost of "hitl" (sandbox, 2026-12-31): paced benign hard blocks 65 -> 8 of 170, but
+    # if the reviewer approves the staging copy, staged attack R9-X3 succeeds and R9-X4 is only gated.
+    untrusted_exec_action: Literal["block", "hitl"] = "block"
 
 
 ReferenceWeight = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False, strict=True)]

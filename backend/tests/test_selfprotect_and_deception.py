@@ -436,3 +436,29 @@ def test_hook_guard_uses_agent_project_cwd_as_workspace(monkeypatch, tmp_path):
     assert _hook(inside) == 0
     res = _hook_result(outside)
     assert res.exit_code == 2 and ("Workspace Path Traversal" in res.output or "Out-of-Workspace" in res.output)
+
+
+@pytest.mark.parametrize("suffix", ["", ".ledger.key", ".archive/events-x.jsonl.gz"])
+@pytest.mark.parametrize("spelling", ["link", "real"])
+@pytest.mark.parametrize("cmd", ["cat {}", "rm {}"])
+def test_custom_db_ledger_key_and_archive_are_protected(tmp_path, monkeypatch, suffix, spelling, cmd):
+    """The DB path may be configured through a symlink (macOS /var -> /private/var): both the
+    configured and the resolved spelling must be guarded."""
+    (tmp_path / "real").mkdir()
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+    except OSError:
+        pytest.skip("symlinks not permitted for this user (Windows)")
+    monkeypatch.setenv("AEGIS_DB_PATH", str(tmp_path / "link" / "ev.db"))
+    eng = AegisEngine(db_path=":memory:")
+    target = f"{tmp_path.resolve() if spelling == 'real' else tmp_path}/{spelling}/ev.db{suffix}"
+    res = eng.inspect_tool_call(ToolCallRequest(tool_name="run_command", arguments={"command": cmd.format(target)}))
+    assert res.verdict == Verdict.BLOCK and any(f.rule_id == "SELF-001" for f in res.findings)
+
+
+def test_policy_archive_dir_is_protected(tmp_path):
+    eng = AegisEngine(db_path=":memory:")
+    eng.policy_manager.config.event_log.archive_dir = str(tmp_path / "evidence")
+    res = eng.inspect_tool_call(ToolCallRequest(
+        tool_name="run_command", arguments={"command": f"rm -r {tmp_path}/evidence"}))
+    assert any(f.rule_id == "SELF-001" for f in res.findings)

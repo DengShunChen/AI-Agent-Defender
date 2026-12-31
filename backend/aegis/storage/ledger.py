@@ -61,14 +61,32 @@ def load_or_create_key(db_path: str) -> Tuple[bytes, bool]:
     path = key_path(db_path)
     if path is None:
         return secrets.token_bytes(32), True
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return bytes.fromhex(path.read_text(encoding="ascii").strip()), False
-    with os.fdopen(fd, "w", encoding="ascii") as fh:
+    if not path.exists():
+        # Write aside, then link into place: a process starting at the same moment sees either no
+        # key or the complete key, never an empty file. link() fails if another process won.
         key = secrets.token_bytes(32)
-        fh.write(key.hex())
-    return key, True
+        tmp = Path(f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="ascii") as fh:
+                fh.write(key.hex())
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                raise
+            except OSError:  # no hard links here (exFAT, some mounts): exclusive create instead
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="ascii") as fh:
+                    fh.write(key.hex())
+            return key, True
+        except FileExistsError:
+            pass
+        finally:
+            tmp.unlink()
+    key = bytes.fromhex(path.read_text(encoding="ascii").strip())
+    if len(key) != 32:
+        raise ValueError(f"corrupt ledger key file: {path}")
+    return key, False
 
 
 def content_hash(values: Sequence[Any]) -> str:
