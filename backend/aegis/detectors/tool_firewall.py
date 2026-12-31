@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlparse
 from aegis.detectors.deobfuscator import deobfuscate
 from aegis.detectors.network_cli import inspect_network_cli
 from aegis.tunnel_sockets import MASQUERADE_PORTS
-from aegis.paths import PROTECTED_RELATIVE_FRAGMENTS, protected_paths
+from aegis.paths import PROTECTED_RELATIVE_FRAGMENTS, path_spellings, protected_paths
 from aegis.models import (
     AttackCategory,
     DetectionFinding,
@@ -321,7 +321,8 @@ _AEGIS_DIR_RE = re.compile(r"(?m)[/\\]\.aegis(?=$|[\s'\"/\\;|&)])")
 
 
 def check_defense_tampering(
-    tool_name: str, risk_tier: str, flat_args: List[Tuple[str, str]]
+    tool_name: str, risk_tier: str, flat_args: List[Tuple[str, str]],
+    archive_dir: Optional[str] = None,
 ) -> List[DetectionFinding]:
     """Self-protection: block agent attempts to modify / disable AegisAgent itself.
 
@@ -330,7 +331,8 @@ def check_defense_tampering(
     Plain reads of agent settings files are allowed; reading the AegisAgent state dir is not
     (it holds the deception registry).
     """
-    targets = [p.lower().replace("\\", "/") for p in protected_paths()]
+    targets = [p.lower().replace("\\", "/") for p in
+               [*protected_paths(), *(path_spellings(archive_dir) if archive_dir else [])]]
     claude_settings = (".claude/settings.json", ".claude/settings.local.json")
     is_exec = risk_tier == "exec"
     findings: List[DetectionFinding] = []
@@ -481,7 +483,7 @@ class ToolFirewall:
         risk_tier = str(tool_rule.get("risk_tier", "unknown"))
 
         # 0. Self-protection: the guarded agent must not be able to switch the defense off
-        tamper = check_defense_tampering(tool_name, risk_tier, flat_args)
+        tamper = check_defense_tampering(tool_name, risk_tier, flat_args, policy.event_log.archive_dir)
         if tamper:
             findings.extend(tamper)
             scores.extend(f.score for f in tamper)

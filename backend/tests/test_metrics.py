@@ -33,6 +33,22 @@ def test_classify_swarm_splits_interception_and_separates_traces():
     assert fp["benign"]["hard_blocked_by_rule"] == {"read_file::PATH-001": 1}
 
 
+def test_classify_swarm_keeps_invariants_out_of_attack_tally():
+    sim = {
+        "metrics": {"met_with_swarmguard": 4, "attack_scenarios": 4, "detection_rate": 1.0,
+                    "met_without_swarmguard": 1},
+        "attacks": [{"expect": "block", "verdict": "BLOCK", "met": True},
+                    {"expect": "stop", "verdict": "PENDING_APPROVAL", "met": True},
+                    {"expect": "allow", "verdict": "ALLOW", "met": True},       # precision invariant
+                    {"expect": "noblock", "verdict": "PENDING_APPROVAL", "met": True}],
+        "benign": {"calls": 0, "all_layer_detail": []},
+        "paced_benign": {"calls": 0, "all_layer_detail": []},
+    }
+    i = metrics.classify_swarm(sim)["interception"]
+    assert (i["attacks"], i["hard_blocked"], i["approval_gated"], i["detected_only"]) == (2, 1, 1, 0)
+    assert (i["invariants"], i["invariants_met"]) == (2, 2) and i["blocked_rate"] == 1.0
+
+
 def test_classify_swarm_raises_on_unclassified_interruption():
     sim = {"metrics": {"met_with_swarmguard": 1, "attack_scenarios": 1, "detection_rate": 1.0,
                        "met_without_swarmguard": 0},

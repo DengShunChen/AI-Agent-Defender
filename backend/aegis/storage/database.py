@@ -179,13 +179,17 @@ class AegisStore:
             self._seal_unledgered()
 
     def _seal_unledgered(self) -> None:
+        """Bring events written before the ledger existed under the chain (once, on upgrade).
+
+        Only when THIS initialisation created the key: an existing key with an empty ledger means
+        the ledger was wiped, and re-sealing would launder edited events. Those stay unledgered
+        and verification reports them."""
         if not self._ledger_key_created:
             return
         with self._lock, self._write_txn():
-            if self._conn.execute("SELECT COUNT(*) FROM event_ledger").fetchone()[0]:
-                return
             cols = ", ".join(_ledger.EVENT_COLUMNS)
-            rows = self._conn.execute(f"SELECT {cols} FROM security_events ORDER BY timestamp").fetchall()
+            rows = self._conn.execute(f"SELECT {cols} FROM security_events WHERE event_id NOT IN "
+                "(SELECT event_id FROM event_ledger WHERE kind = 'event') ORDER BY timestamp").fetchall()
             for row in rows:
                 _ledger.append(self._conn, self._ledger_key, "event", row[0], _ledger.content_hash(tuple(row)),
                                utc_now_iso(), {"sealed_at_upgrade": True})
