@@ -251,7 +251,12 @@ def render_markdown_report(report: CombinedReport) -> str:
         ])
         for c in s.controls:
             title = f"{c.title_zh} ({c.title})" if c.title_zh else c.title
-            note_items = c.notes if s.kind != "governance" else c.manual_requirements
+            # Governance rows show manual duties, EXCEPT a scoped-out control, whose na_rationale
+            # lives in notes (it has no manual_requirements).
+            if c.status == "NOT_APPLICABLE":
+                note_items = c.notes
+            else:
+                note_items = c.manual_requirements if s.kind == "governance" else c.notes
             notes = "; ".join(note_items).replace("|", "\\|").replace("\n", " ") or "-"
             lines.append(
                 f"| `{c.id}` | {title} | **{c.status}** | `{c.posture_status or '-'}` | "

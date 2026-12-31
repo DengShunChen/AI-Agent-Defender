@@ -338,10 +338,12 @@ def iso_audit(trigger: str, fix: bool, json_out: bool, save_report: Path | None)
 
 @main.command("compliance")
 @click.option("--standard", "standards", multiple=True,
+              # Keep in sync with CATALOG_FILES; a test asserts equality. Kept as a literal (not
+              # imported) so hook-guard and other hot CLI paths don't import the compliance package.
               type=click.Choice([
                   "owasp_llm_2025", "owasp_asi_2026", "mitre_atlas",
                   "tw_cyber_governance", "tw_cyber_security_act",
-                  "nist_csf_2", "nist_ai_rmf_1_0", "iso_iec_42001_2023", "eu_ai_act",
+                  "nist_csf_2", "nist_ai_rmf_1_0", "nist_ai_600_1", "iso_iec_42001_2023", "eu_ai_act",
               ]),
               help="Standard(s) to report on (default: all).")
 @click.option("--evidence", "evidence_paths", multiple=True, type=click.Path(exists=True, path_type=Path),
