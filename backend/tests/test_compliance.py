@@ -111,14 +111,23 @@ def test_rule_override_beats_category():
     assert controls_for("BEH-002", AttackCategory.BEHAVIORAL_ANOMALY)["owasp_llm_2025"] == ["LLM10"]
 
 
-def test_worm_propagation_maps_to_atlas_replication_techniques():
-    # The agent-to-agent worm defense (engine delegation force-block; SWARM-009) is credited
-    # against ATLAS prompt self-replication/propagation, which were catalogued but unmapped.
-    indirect = load_threat_mapping()["categories"]["indirect_injection"]["mitre_atlas"]
-    assert {"AML.T0061", "AML.T0143"} <= set(indirect)
-    # SWARM-009 has no rule override, so it resolves through its category mapping.
+def test_worm_propagation_maps_to_atlas_only_via_the_propagation_rule():
+    # Narrowed: ATLAS propagation (T0143) is credited only to SWARM-009, the rule that actually
+    # detects an injection crossing agents. Generic category findings must NOT claim it, and
+    # self-replication (T0061) stays unmapped on the detection side (no dedicated detector).
+    mapping = load_threat_mapping()["categories"]
+    indirect = set(mapping["indirect_injection"]["mitre_atlas"])
+    assert indirect == {"AML.T0051.001"}
+    assert not ({"AML.T0061", "AML.T0143"} & indirect)
+    # The ai_agent_intrusion category (SWARM-003/004/005) claims orchestration, not propagation.
+    agent_intrusion = set(mapping["ai_agent_intrusion"]["mitre_atlas"])
+    assert agent_intrusion == {"AML.T0118"}
+    # SWARM-009's rule override is the only place T0143 is claimed.
     swarm = controls_for("SWARM-009", AttackCategory.AI_AGENT_INTRUSION)["mitre_atlas"]
-    assert "AML.T0143" in swarm
+    assert "AML.T0143" in swarm and "AML.T0118" in swarm
+    # A different agent-intrusion rule (no override) resolves via category: orchestration only.
+    other = controls_for("SWARM-004", AttackCategory.AI_AGENT_INTRUSION)["mitre_atlas"]
+    assert other == ["AML.T0118"]
 
 
 def test_map_findings_accepts_objects_and_dicts():
