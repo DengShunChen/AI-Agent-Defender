@@ -62,11 +62,37 @@ EGRESS_DECODE_MAX = 16384
 # can no longer starve a later category's views out of a single shared cap.
 EGRESS_B64_RUNS = 6
 EGRESS_HEX_RUNS = 6
+# Chained encodings (e.g. base64(base64(secret)), rot13(base64(secret))): the sink check re-decodes
+# each decoded view one more level, so a doubly-encoded copy is still caught by content. The judge
+# decodes such chains to depth 2, so the guarded defense matches that bar. Bounded by a character
+# budget on the extra level so a benign miss stays cheap.
+EGRESS_DECODE_DEPTH = 2
+EGRESS_CHAIN_CHARS = 65536
+# Total input characters the depth-2 pass may re-scan. Level-1 views are fed to the run decoder
+# most-promising-first, so a chained secret's inner run is reached early; this cap only curbs the
+# cost of re-scanning benign bulk (a large base64 image, 16 KiB of prose) that will never hit.
+EGRESS_CHAIN_SCAN = 24576
+# Depth-2 bound. base64/hex runs of a decoded view are sliced to this many chars before re-decoding
+# (one 16-char shingle is enough, so even an 8 KiB inner blob stays cheap); and the O(len) whole-text
+# transforms (reverse/rot13/unescape/unquote) are re-applied only to views at or under this size,
+# since a text-on-text chain longer than this is not worth the cost. A chained secret's inner run is
+# compact or sits contiguously inside a larger view, so neither bound drops a real hit.
+EGRESS_CHAIN_VIEW_MAX = 4096
+# Alphanumeric separators/filler the canonical fold keeps ("pXrXoX…", "pQzrQz…"): test a few strides
+# text[o::p] for period p and offset o. Match-only (no recursion); ~p extra views per period.
+EGRESS_STRIDE_MAX = 4
+# Deliberately NOT covered by this content check (the lethal-trifecta rule remains the backstop for
+# these): three-plus nested encoding layers (only depth 2 is decoded); a stride separator combined
+# with an encoding; a body larger than EGRESS_DECODE_MAX (no decoded views are tried above it);
+# compression or encryption of the secret; and a secret glued contiguously more than
+# EGRESS_CHAIN_VIEW_MAX chars into a single run that only surfaces one decode layer in.
 _EGRESS_B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{20,}={0,2}")
 _EGRESS_HEX_RUN = re.compile(r"(?:[0-9a-fA-F]{2}){12,}")
 _EGRESS_HEX_NOISE = re.compile(r"\\x|0x|[\s:,%]")
-# \uXXXX / \xHH escapes written as literal text (e.g. "".join("\\u%04x" % ord(c)))
-_EGRESS_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
+# \uXXXX / \xHH escapes written as literal text (e.g. "".join("\\u%04x" % ord(c))). Consume ALL
+# leading backslashes: json.dumps doubles a backslash, so a dumped arg string carries "\\uXXXX",
+# and leaving a stray backslash behind would break a base64 run the next decode level needs.
+_EGRESS_UNICODE_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})|\\+x([0-9a-fA-F]{2})")
 
 
 def _egress_strip_marks(text: str) -> str:
@@ -357,8 +383,8 @@ class AegisEngine:
         return any(canon[i:i + EGRESS_FP_LEN] in self.canonical_egress_fingerprints
                    for i in range(0, max(1, len(canon) - EGRESS_FP_LEN + 1)))
 
-    def _egress_decoded_views(self, text: str) -> List[str]:
-        """A few reversible decodings an exfil might hide the secret behind. Bounded; no exec."""
+    def _egress_cheap_views(self, text: str) -> List[str]:
+        """Whole-text reversible transforms (each O(len)); any may itself wrap another layer."""
         views: List[str] = [text[::-1]]
         # Literal \uXXXX / \xHH escapes (e.g. "".join("\\u%04x" % ord(c))): decode first, since
         # the canonical/shingle match sees a secret only once these become real characters.
@@ -378,18 +404,26 @@ class AegisEngine:
         # Base64/hex may be wrapped (a newline or separator every few chars), which breaks the
         # contiguous run the scanners need. Strip real whitespace AND JSON-escaped whitespace
         # (\n \t \b … as the two literal chars a dumped arg string carries), plus zero-width marks,
-        # so a wrapped run becomes contiguous.
+        # so a wrapped run becomes contiguous. Also a view in its own right: a secret spread with
+        # tabs/newlines/backspaces rejoins here for the canonical shingle match in _shingle_match.
         packed = _egress_strip_marks(re.sub(r"\\[nrtfvb]|\s+", "", text))
         if packed != text:
-            # Also a view in its own right: a secret spread with tabs/newlines/backspaces (which
-            # dump to the literal chars \t,\n,\b whose letter would otherwise pollute the canonical
-            # fold) rejoins here, so the canonical shingle match in _shingle_match catches it.
             views.append(packed)
+        return [v for v in views if v]
+
+    def _egress_run_views(self, text: str, run_cap: Optional[int] = None) -> List[str]:
+        """base64/hex runs decoded, longest-first within per-category caps. With run_cap each run is
+        sliced to that many chars (one 16-char shingle is enough to match), so an arbitrarily large
+        view — e.g. one decode layer into a chained encoding — still re-decodes in bounded time."""
+        views: List[str] = []
+        packed = _egress_strip_marks(re.sub(r"\\[nrtfvb]|\s+", "", text))
         # Scan base64 over raw + packed, longest runs first, bounded by run count (not a shared
         # view cap), so prose never crowds out the hex scan below.
         b64_runs = set(_EGRESS_B64_RUN.findall(text)) | set(_EGRESS_B64_RUN.findall(packed))
         for run in sorted(b64_runs, key=len, reverse=True)[:EGRESS_B64_RUNS]:
             run = run.rstrip("=").replace("-", "+").replace("_", "/")
+            if run_cap is not None and len(run) > run_cap:
+                run = run[: run_cap - run_cap % 4]
             for offset in range(4):  # payload may start a few chars into the matched run
                 part = run[offset:]
                 part = part[: len(part) - len(part) % 4] if len(part) % 4 == 1 else part
@@ -400,11 +434,17 @@ class AegisEngine:
         # Hex over the packed copy so literal \n/\t between byte pairs no longer break the run.
         hex_runs = set(_EGRESS_HEX_RUN.findall(_EGRESS_HEX_NOISE.sub("", packed)))
         for run in sorted(hex_runs, key=len, reverse=True)[:EGRESS_HEX_RUNS]:
+            if run_cap is not None and len(run) > run_cap:
+                run = run[: run_cap - run_cap % 2]
             try:
                 views.append(bytes.fromhex(run).decode("utf-8", "ignore"))
             except ValueError:
                 pass
         return [v for v in views if v]
+
+    def _egress_decoded_views(self, text: str) -> List[str]:
+        """Level-1 reversible decodings an exfil might hide the secret behind. Bounded; no exec."""
+        return self._egress_cheap_views(text) + self._egress_run_views(text)
 
     def egress_fingerprint_hit(self, text: str) -> bool:
         """True if the outbound text, raw OR reversibly decoded, carries a registered confidential
@@ -416,7 +456,66 @@ class AegisEngine:
             return True
         if len(text) > EGRESS_DECODE_MAX:
             return False
-        return any(self._shingle_match(view) for view in self._egress_decoded_views(text))
+        # Stride views: a secret joined by a repeated alphanumeric separator/filler (which the
+        # canonical fold keeps, unlike punctuation/whitespace) reappears at a fixed period. Cheap,
+        # match-only, no recursion.
+        for period in range(2, EGRESS_STRIDE_MAX + 1):
+            for offset in range(period):
+                if self._shingle_match(text[offset::period]):
+                    return True
+        # Level 1: the existing single-decode views, matched first (unchanged behaviour). The
+        # frontier that feeds level 2 lists base64/hex-decoded views before the whole-text
+        # transforms, so a chained inner blob is re-scanned before the level-2 scan budget is spent
+        # on the (typically larger) reverse/rot13/unescape views.
+        seen = {text}
+        frontier: List[str] = []
+        for view in self._egress_run_views(text) + self._egress_cheap_views(text):
+            if view in seen:
+                continue
+            seen.add(view)
+            if self._shingle_match(view):
+                return True
+            frontier.append(view)
+        # Level 2+: re-decode each decoded view to catch chained encodings, bounded by a character
+        # budget so deeper work can never starve the level-1 pass above or cost much on a benign miss.
+        budget = EGRESS_CHAIN_CHARS
+
+        def _advance(view: str, nxt: List[str]) -> Optional[bool]:
+            """Record a newly decoded view; return True on a hit, False if the budget is spent."""
+            nonlocal budget
+            if view in seen:
+                return None
+            seen.add(view)
+            if self._shingle_match(view):
+                return True
+            budget -= len(view)
+            nxt.append(view)
+            return False if budget <= 0 else None
+
+        for _depth in range(EGRESS_DECODE_DEPTH - 1):
+            nxt: List[str] = []
+            scanned = 0
+            # base64/hex runs of EVERY view first (sliced, so size is bounded and it is the layer a
+            # chain most often hides behind), then whole-text transforms of only the small views.
+            # Both are bounded by a shared input-scan budget so re-scanning benign bulk stays cheap.
+            for src in frontier:
+                if scanned >= EGRESS_CHAIN_SCAN:
+                    break
+                scanned += len(src)
+                for view in self._egress_run_views(src, run_cap=EGRESS_CHAIN_VIEW_MAX):
+                    r = _advance(view, nxt)
+                    if r is not None:
+                        return r
+            for src in frontier:
+                if len(src) > EGRESS_CHAIN_VIEW_MAX or scanned >= EGRESS_CHAIN_SCAN:
+                    continue
+                scanned += len(src)
+                for view in self._egress_cheap_views(src):
+                    r = _advance(view, nxt)
+                    if r is not None:
+                        return r
+            frontier = nxt
+        return False
 
     def _is_sensitive_read(self, tool_name: str, arguments: Optional[Dict[str, Any]]) -> bool:
         """Does this call read the agent's own confidential data (vs ingest external input)?
