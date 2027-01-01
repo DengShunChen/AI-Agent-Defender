@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Filter, Search, ShieldAlert } from 'lucide-react';
 import type { SecurityEvent } from '../types';
 import type { Lang } from '../i18n';
+import { EVENT_LIMIT } from '../telemetry';
 import { RiskMeter, SeverityBadge, VerdictBadge } from './Badges';
 
 interface Props {
@@ -9,11 +10,25 @@ interface Props {
   events: SecurityEvent[];
 }
 
+// Listed even before one arrives; other types are added from the data
+const KNOWN_TYPES = [
+  'prompt', 'indirect_prompt', 'tool_call', 'tool_execution', 'output_dlp', 'mcp_scan', 'agent_message',
+  'behavior_alert', 'swarm_campaign', 'host_edr', 'deception_hit', 'response_action', 'blueteam_patrol',
+  'blueteam_soar', 'ledger_tamper', 'event_log_tamper',
+];
+
 export const EventsTab: React.FC<Props> = ({ lang, events }) => {
   const [verdictFilter, setVerdictFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [query, setQuery] = useState<string>('');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Holds the event itself: it stays open while live events arrive, even after it leaves the list
+  const [selected, setSelected] = useState<SecurityEvent | null>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
+
+  const types = useMemo(
+    () => [...new Set([...KNOWN_TYPES, ...events.map((e) => e.event_type)])],
+    [events],
+  );
 
   const filtered = useMemo(() => {
     return events.filter((e) => {
@@ -28,10 +43,25 @@ export const EventsTab: React.FC<Props> = ({ lang, events }) => {
     });
   }, [events, verdictFilter, typeFilter, query]);
 
-  const selected = useMemo(
-    () => filtered.find((e) => e.event_id === selectedId) || filtered[0] || null,
-    [filtered, selectedId]
-  );
+  // Pick the newest event at first, and again when the filters change or the log is cleared,
+  // but never just because a live event arrived.
+  const filterKey = `${verdictFilter}|${typeFilter}|${query}`;
+  const pickedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (filtered.length === 0) {
+      setSelected(null);
+      pickedFor.current = null;
+    } else if (pickedFor.current !== filterKey) {
+      pickedFor.current = filterKey;
+      setSelected((cur) => (cur && filtered.some((e) => e.event_id === cur.event_id) ? cur : filtered[0]));
+    }
+  }, [filtered, filterKey]);
+
+  const openEvent = (ev: SecurityEvent) => {
+    setSelected(ev);
+    // In the stacked (narrow) layout the detail pane is below the list
+    if (window.matchMedia('(width < 64rem)').matches) detailRef.current?.scrollIntoView({ block: 'start' });
+  };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -41,20 +71,23 @@ export const EventsTab: React.FC<Props> = ({ lang, events }) => {
           <div className="relative flex-1 min-w-[180px]">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
             <input
+              type="search"
+              aria-label={lang === 'zh' ? '搜尋事件' : 'Search events'}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={lang === 'zh' ? '搜尋事件 ID、會話、摘要或負載...' : 'Search event, session, payload...'}
               className="w-full bg-[#070b14] border border-slate-700/80 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
             />
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Filter className="w-3.5 h-3.5 text-slate-500" />
             <select
+              aria-label={lang === 'zh' ? '依判定篩選' : 'Filter by verdict'}
               value={verdictFilter}
               onChange={(e) => setVerdictFilter(e.target.value)}
               className="bg-[#070b14] border border-slate-700/80 rounded-lg px-2 py-1.5 text-xs text-slate-200"
             >
-              <option value="ALL">All Verdicts</option>
+              <option value="ALL">{lang === 'zh' ? '所有判定' : 'All verdicts'}</option>
               <option value="BLOCK">BLOCK</option>
               <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
               <option value="SANITIZE">SANITIZE</option>
@@ -62,21 +95,27 @@ export const EventsTab: React.FC<Props> = ({ lang, events }) => {
               <option value="ALLOW">ALLOW</option>
             </select>
             <select
+              aria-label={lang === 'zh' ? '依事件類型篩選' : 'Filter by event type'}
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
               className="bg-[#070b14] border border-slate-700/80 rounded-lg px-2 py-1.5 text-xs text-slate-200"
             >
-              <option value="ALL">All Layers</option>
-              <option value="prompt">prompt</option>
-              <option value="indirect_prompt">indirect_prompt</option>
-              <option value="tool_call">tool_call</option>
-              <option value="output_dlp">output_dlp</option>
-              <option value="mcp_scan">mcp_scan</option>
+              <option value="ALL">{lang === 'zh' ? '所有類型' : 'All types'}</option>
+              {types.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
             </select>
           </div>
         </div>
 
-        <div className="overflow-y-auto max-h-[680px] divide-y divide-slate-800/70">
+        <div className="px-4 py-1.5 border-b border-slate-800 text-[11px] text-slate-400">
+          {lang === 'zh'
+            ? `顯示 ${filtered.length} / ${events.length} 筆（僅保留最近 ${EVENT_LIMIT} 筆）`
+            : `Showing ${filtered.length} of ${events.length} (latest ${EVENT_LIMIT} only)`}
+        </div>
+        <div className="overflow-y-auto max-h-[60dvh] lg:max-h-[680px] divide-y divide-slate-800/70">
           {filtered.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500">
               {lang === 'zh' ? '無符合條件的安全事件' : 'No matching security events'}
@@ -87,7 +126,8 @@ export const EventsTab: React.FC<Props> = ({ lang, events }) => {
               return (
                 <button
                   key={ev.event_id}
-                  onClick={() => setSelectedId(ev.event_id)}
+                  onClick={() => openEvent(ev)}
+                  aria-current={active || undefined}
                   className={`w-full text-left px-4 py-3 transition cursor-pointer ${
                     active ? 'bg-cyan-500/10 border-l-2 border-l-cyan-400' : 'hover:bg-slate-800/40'
                   }`}
@@ -123,7 +163,7 @@ export const EventsTab: React.FC<Props> = ({ lang, events }) => {
       </div>
 
       {/* Right: Deep Forensics Inspector */}
-      <div className="lg:col-span-5 bg-[#0d1322] border border-slate-800/90 rounded-xl p-4 overflow-y-auto max-h-[740px]">
+      <div ref={detailRef} className="scroll-mt-4 lg:col-span-5 bg-[#0d1322] border border-slate-800/90 rounded-xl p-4 overflow-y-auto max-h-[740px]">
         {!selected ? (
           <div className="h-full flex flex-col items-center justify-center text-slate-500 text-xs py-16">
             <ShieldAlert className="w-8 h-8 mb-2 opacity-40" />

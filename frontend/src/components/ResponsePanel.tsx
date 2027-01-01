@@ -2,6 +2,7 @@ import React from 'react';
 import { Gavel, Network, Play, ShieldAlert } from 'lucide-react';
 import type { ResponseAction, ResponseStatus } from '../types';
 import type { Lang } from '../i18n';
+import { askConfirm } from '../feedback';
 
 interface Props {
   lang: Lang;
@@ -35,19 +36,21 @@ const describe = (a: ResponseAction, zh: boolean) => {
 
 export const ResponsePanel: React.FC<Props> = ({ lang, response, busy, onSetMode, onResume }) => {
   const zh = lang === 'zh';
-  const mode = response?.mode || 'manual';
+  const mode = response?.mode;
 
-  const chooseMode = (m: string) => {
+  const chooseMode = async (m: string) => {
     if (m === mode) return;
     if (m === 'auto') {
-      const msg = zh
-        ? '啟用自動處置？\n\n只會自動「暫停」踩到誘餌、且未被信任的本機 Agent（不含 GUI 應用程式），每小時上限 ' +
-          (response?.auto_limit_per_hour ?? 5) +
-          ' 次。請先把你自己的 AI Agent 加入信任清單。'
-        : `Enable auto response?\n\nOnly suspends local agents that followed a lure and are NOT allowlisted (never GUI apps), max ${
-            response?.auto_limit_per_hour ?? 5
-          }/hour. Allowlist your own AI agents first.`;
-      if (!window.confirm(msg)) return;
+      const limit = response?.auto_limit_per_hour ?? 5;
+      const ok = await askConfirm({
+        title: zh ? '啟用自動處置？' : 'Enable auto response?',
+        body: zh
+          ? `只會自動「暫停」踩到誘餌、且未被信任的本機 Agent（不含 GUI 應用程式），每小時上限 ${limit} 次。請先把你自己的 AI Agent 加入信任清單。`
+          : `Only suspends local agents that followed a lure and are NOT allowlisted (never GUI apps), max ${limit}/hour. Allowlist your own AI agents first.`,
+        confirmLabel: zh ? '啟用自動處置' : 'Enable auto',
+        danger: true,
+      });
+      if (!ok) return;
     }
     onSetMode(m);
   };
@@ -73,7 +76,7 @@ export const ResponsePanel: React.FC<Props> = ({ lang, response, busy, onSetMode
               key={m}
               role="radio"
               aria-checked={mode === m}
-              disabled={busy}
+              disabled={busy || !response}
               onClick={() => chooseMode(m)}
               className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
                 mode === m
@@ -92,19 +95,21 @@ export const ResponsePanel: React.FC<Props> = ({ lang, response, busy, onSetMode
       <div className="flex flex-wrap gap-4 text-[11px] font-mono text-slate-400">
         <span className="flex items-center gap-1">
           <Network className="w-3.5 h-3.5" /> netguard:{' '}
-          {response?.netguard.available ? (
+          {!response ? (
+            '—'
+          ) : response.netguard.available ? (
             <span className="text-emerald-300">{response.netguard.backend} ({response.netguard.blocked ?? 0} blocked)</span>
           ) : (
-            <span className="text-slate-500" title={response?.netguard.reason}>
+            <span className="text-slate-500" title={response.netguard.reason}>
               {zh ? '未安裝（只做 AegisAgent 層級封鎖）' : 'not installed (AegisAgent-level blocking only)'}
             </span>
           )}
         </span>
         <span>
-          {zh ? '自動處置' : 'auto actions'}: {response?.auto_actions_last_hour ?? 0}/{response?.auto_limit_per_hour ?? 5}{' '}
+          {zh ? '自動處置' : 'auto actions'}: {response?.auto_actions_last_hour ?? '—'}/{response?.auto_limit_per_hour ?? '—'}{' '}
           {zh ? '每小時' : 'per hour'}
         </span>
-        <span>watchdog: {response?.watchdog_running ? 'on' : 'off'}</span>
+        <span>watchdog: {!response ? '—' : response.watchdog_running ? 'on' : 'off'}</span>
         {response?.platform && <span>host: {response.platform.platform}</span>}
       </div>
 
@@ -136,9 +141,9 @@ export const ResponsePanel: React.FC<Props> = ({ lang, response, busy, onSetMode
       )}
 
       {(response?.actions?.length ?? 0) === 0 ? (
-        <p className="text-[11px] text-slate-500">{zh ? '尚無處置紀錄。' : 'No response actions yet.'}</p>
+        <p className="text-[11px] text-slate-500">{!response ? (zh ? '尚未取得處置資料。' : 'No response data received yet.') : zh ? '尚無處置紀錄。' : 'No response actions yet.'}</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full text-[11px]">
             <thead className="text-slate-500 text-left">
               <tr>
@@ -146,7 +151,7 @@ export const ResponsePanel: React.FC<Props> = ({ lang, response, busy, onSetMode
                 <th className="py-1 pr-3 font-medium">{zh ? '動作' : 'Action'}</th>
                 <th className="py-1 pr-3 font-medium">{zh ? '狀態' : 'Status'}</th>
                 <th className="py-1 pr-3 font-medium">{zh ? '原因' : 'Reason'}</th>
-                <th className="py-1 font-medium" />
+                <th className="py-1 font-medium"><span className="sr-only">{zh ? '操作' : 'Actions'}</span></th>
               </tr>
             </thead>
             <tbody className="font-mono">

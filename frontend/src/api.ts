@@ -41,12 +41,15 @@ function safeGet(): string | null {
 
 let memoryToken: string | null = safeGet();
 
-(function captureTokenFromHash() {
+/** Reads and strips `#token=...`. Also called on hashchange, for a URL pasted into an open tab. */
+export function captureTokenFromHash(): boolean {
   const m = window.location.hash.match(/(?:^#|&)token=([^&]+)/);
-  if (!m) return;
+  if (!m) return false;
   setToken(decodeURIComponent(m[1]));
   history.replaceState(null, '', window.location.pathname + window.location.search);
-})();
+  return true;
+}
+captureTokenFromHash();
 
 export function getToken(): string | null {
   return memoryToken;
@@ -62,9 +65,45 @@ export function setToken(token: string | null): void {
   }
 }
 
+/** fetch() itself failed: the server was not reached. */
+export class NetworkError extends Error {}
+
+async function send(url: string, options?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, options);
+  } catch (err) {
+    throw new NetworkError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string,
+  ) {
+    super(`API ${status}: ${detail}`);
+  }
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  try {
+    const detail = (JSON.parse(text) as { detail?: unknown }).detail;
+    if (detail !== undefined) return new ApiError(res.status, typeof detail === 'string' ? detail : JSON.stringify(detail));
+  } catch {
+    // not JSON: show the raw body
+  }
+  return new ApiError(res.status, text || res.statusText);
+}
+
+/** A late 401 for a token that was replaced meanwhile must not sign the operator out again. */
+function reportUnauthorized(usedToken: string | null): void {
+  if (usedToken === getToken()) window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const token = getToken();
-  const res = await fetch(url, {
+  const res = await send(url, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
@@ -73,11 +112,10 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     },
   });
   if (res.status === 401) {
-    window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+    reportUnauthorized(token);
   }
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`API ${res.status}: ${text}`);
+    throw await toApiError(res);
   }
   return res.json() as Promise<T>;
 }
@@ -99,14 +137,21 @@ export const api = {
     if (params?.limit) qs.set('limit', String(params.limit));
     return request<SecurityEvent[]>(`/api/events?${qs.toString()}`);
   },
-  clearEvents: () => request<{ status: string }>('/api/events', { method: 'DELETE' }),
+  clearEvents: () => request<{ status: string; removed: number }>('/api/events', { method: 'DELETE' }),
   getSessions: () => request<SessionState[]>('/api/sessions'),
   resetSession: (sessionId: string) =>
     request<{ session_id: string; reset: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/reset`, {
       method: 'POST',
     }),
-  getApprovals: (status?: string) =>
-    request<ApprovalItem[]>(`/api/approvals${status ? `?status=${status}` : ''}`),
+  /** Recent approvals plus every pending one: the plain list is capped, so an old request could drop off it. */
+  getApprovals: async (): Promise<ApprovalItem[]> => {
+    const [recent, pending] = await Promise.all([
+      request<ApprovalItem[]>('/api/approvals'),
+      request<ApprovalItem[]>('/api/approvals?status=PENDING&limit=200'),
+    ]);
+    const known = new Set(recent.map((a) => a.approval_id));
+    return [...recent, ...pending.filter((a) => !known.has(a.approval_id))];
+  },
   decideApproval: (approvalId: string, decision: 'APPROVED' | 'DENIED', reviewer_note: string) =>
     request<ApprovalItem>(`/api/approvals/${encodeURIComponent(approvalId)}/decision`, {
       method: 'POST',
@@ -170,17 +215,16 @@ export const api = {
     request<CombinedComplianceReport>('/api/compliance/evidence', { method: 'DELETE' }),
   exportComplianceMarkdown: async (): Promise<string> => {
     const token = getToken();
-    const res = await fetch('/api/compliance/export', {
+    const res = await send('/api/compliance/export', {
       headers: {
         ...(token ? { 'X-Aegis-Token': token } : {}),
       },
     });
     if (res.status === 401) {
-      window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+      reportUnauthorized(token);
     }
     if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`API ${res.status}: ${text}`);
+      throw await toApiError(res);
     }
     return res.text();
   },

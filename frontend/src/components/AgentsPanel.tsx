@@ -2,6 +2,7 @@ import React from 'react';
 import { Activity, BadgeCheck, Bot, Pause, ShieldOff, Skull } from 'lucide-react';
 import type { AgentProfile, AgentsStatus } from '../types';
 import type { Lang } from '../i18n';
+import { askConfirm } from '../feedback';
 
 interface Props {
   lang: Lang;
@@ -56,10 +57,10 @@ export const AgentsPanel: React.FC<Props> = ({
             {zh ? '資料來源' : 'sources'}: <span className="text-slate-200">{agents?.sources.join(' + ') || '—'}</span>
           </div>
           <div>
-            {zh ? '密集監看' : 'focused'}: <span className="text-slate-200">{agents?.focused_hot_roots.length ?? 0}</span>
+            {zh ? '密集監看' : 'focused'}: <span className="text-slate-200">{agents?.focused_hot_roots.length ?? '—'}</span>
             {' / '}
-            {agents?.focused_roots.length ?? 0} · {zh ? '閒置 AI 行程' : 'idle runtimes'}{' '}
-            <span className="text-slate-200">{agents?.idle_ai_runtimes ?? 0}</span>
+            {agents?.focused_roots.length ?? '—'} · {zh ? '閒置 AI 行程' : 'idle runtimes'}{' '}
+            <span className="text-slate-200">{agents?.idle_ai_runtimes ?? '—'}</span>
           </div>
         </div>
       </div>
@@ -71,7 +72,9 @@ export const AgentsPanel: React.FC<Props> = ({
       )}
 
       {list.length === 0 ? (
-        <p className="text-[11px] text-slate-500">{zh ? '目前沒有正在活動的 AI Agent。' : 'No active AI agents right now.'}</p>
+        <p className="text-[11px] text-slate-500">{!agents
+            ? zh ? '尚未取得行為偵測資料，狀態未知。' : 'No behavior data received yet; status unknown.'
+            : zh ? '目前沒有正在活動的 AI Agent。' : 'No active AI agents right now.'}</p>
       ) : (
         <div className="space-y-2">
           {list.map((a) => (
@@ -95,11 +98,14 @@ export const AgentsPanel: React.FC<Props> = ({
                   {responseMode !== 'off' && (
                     <>
                       <button
-                        onClick={() => {
-                          const msg = zh
-                            ? `暫停 pid ${a.pid} 的整棵行程樹？（可在「分級處置」恢復）\n${a.command}`
-                            : `Suspend the process tree of pid ${a.pid}? (resumable under Response)\n${a.command}`;
-                          if (window.confirm(msg)) onSuspend(a.pid, a.start);
+                        onClick={async () => {
+                          const ok = await askConfirm({
+                            title: zh ? `暫停 pid ${a.pid} 的整棵行程樹？` : `Suspend the process tree of pid ${a.pid}?`,
+                            body: zh ? '之後可在「分級處置」恢復。' : 'You can resume it under Response.',
+                            detail: a.command,
+                            confirmLabel: zh ? '暫停' : 'Suspend',
+                          });
+                          if (ok) onSuspend(a.pid, a.start);
                         }}
                         disabled={busy}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30 cursor-pointer disabled:opacity-50"
@@ -107,11 +113,15 @@ export const AgentsPanel: React.FC<Props> = ({
                         <Pause className="w-3 h-3" /> {zh ? '暫停' : 'Suspend'}
                       </button>
                       <button
-                        onClick={() => {
-                          const msg = zh
-                            ? `終止 pid ${a.pid} 的整棵行程樹？此動作無法復原。\n${a.command}`
-                            : `Terminate the process tree of pid ${a.pid}? This cannot be undone.\n${a.command}`;
-                          if (window.confirm(msg)) onKill(a.pid, a.start);
+                        onClick={async () => {
+                          const ok = await askConfirm({
+                            title: zh ? `終止 pid ${a.pid} 的整棵行程樹？` : `Terminate the process tree of pid ${a.pid}?`,
+                            body: zh ? '此動作無法復原。' : 'This cannot be undone.',
+                            detail: a.command,
+                            confirmLabel: zh ? '終止' : 'Kill',
+                            danger: true,
+                          });
+                          if (ok) onKill(a.pid, a.start);
                         }}
                         disabled={busy}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/30 cursor-pointer disabled:opacity-50"
@@ -130,11 +140,14 @@ export const AgentsPanel: React.FC<Props> = ({
                     </button>
                   ) : (
                     <button
-                      onClick={() => {
-                        const msg = zh
-                          ? `確定信任 pid ${a.pid}？\n${a.command}\n\n只信任你自己啟動、確定用途的 Agent。`
-                          : `Trust pid ${a.pid}?\n${a.command}\n\nOnly trust agents you started yourself.`;
-                        if (window.confirm(msg)) onAllow(a.pid, 'allowlisted from SOC console');
+                      onClick={async () => {
+                        const ok = await askConfirm({
+                          title: zh ? `信任 pid ${a.pid}？` : `Trust pid ${a.pid}?`,
+                          body: zh ? '只信任你自己啟動、確定用途的 Agent。' : 'Only trust agents you started yourself.',
+                          detail: a.command,
+                          confirmLabel: zh ? '信任' : 'Trust',
+                        });
+                        if (ok) onAllow(a.pid, 'allowlisted from SOC console');
                       }}
                       disabled={busy}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 cursor-pointer disabled:opacity-50"

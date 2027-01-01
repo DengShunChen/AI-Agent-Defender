@@ -124,13 +124,13 @@ export const RedTeamTab: React.FC<Props> = ({
             <h2 className="text-base font-semibold text-white flex items-center gap-2">
               <FlaskConical className="w-4 h-4 text-cyan-400" />
               {lang === 'zh'
-                ? '自動化紅隊攻防基準測試 (46 項 AI Agent、三區 APT 與進階繞過腳本)'
-                : 'Automated Red-Team Attack Benchmark (46 AI Agent, 3-Zone APT & Bypass Scenarios)'}
+                ? '自動化紅隊攻防基準測試 (AI Agent、三區 APT 與進階繞過腳本)'
+                : 'Automated Red-Team Attack Benchmark (AI Agent, 3-Zone APT & Bypass Scenarios)'}
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
               {lang === 'zh'
-                ? '一鍵驗證 40 種實戰與繞過攻擊（含中英文注入、字元拆散/倒序、Bash 拆字、nip.io SSRF、三區橫向移動與反向 SSH 隧道 2207/2208、Base64 密鑰外洩）與 6 項正常對照組。'
-                : 'Test 40 real-world AI Agent, 3-zone APT & advanced bypass attacks plus 6 benign controls to verify TPR, FPR, and latency.'}
+                ? '一鍵驗證實戰與繞過攻擊（含中英文注入、字元拆散/倒序、Bash 拆字、nip.io SSRF、三區橫向移動與反向 SSH 隧道 2207/2208、Base64 密鑰外洩）與正常對照組。'
+                : 'Test real-world AI Agent, 3-zone APT & advanced bypass attacks plus benign controls to verify TPR, FPR, and latency.'}
             </p>
           </div>
           <button
@@ -144,8 +144,8 @@ export const RedTeamTab: React.FC<Props> = ({
                 ? '紅隊演練中...'
                 : 'Running Suite...'
               : lang === 'zh'
-              ? '一鍵執行全部 46 項演練'
-              : 'Run All 46 Scenarios'}
+              ? '一鍵執行全部演練'
+              : 'Run All Scenarios'}
           </button>
         </div>
 
@@ -229,7 +229,8 @@ export const RedTeamTab: React.FC<Props> = ({
           <div className="flex items-center gap-2 text-xs">
             <span className="text-slate-400">Session ID:</span>
             <input
-              value={sessionId}
+              aria-label="Session ID"
+                value={sessionId}
               onChange={(e) => setSessionId(e.target.value)}
               className="bg-[#070b14] border border-slate-700 rounded px-2.5 py-1 font-mono text-xs text-cyan-300 w-36"
             />
@@ -303,7 +304,8 @@ export const RedTeamTab: React.FC<Props> = ({
                   />
                 </div>
                 <select
-                  value={promptSource}
+                  aria-label="Prompt source"
+                value={promptSource}
                   onChange={(e) => setPromptSource(e.target.value)}
                   className="bg-[#070b14] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 w-full"
                 >
@@ -315,7 +317,8 @@ export const RedTeamTab: React.FC<Props> = ({
                 </select>
                 <textarea
                   rows={6}
-                  value={promptText}
+                  aria-label="Prompt"
+                value={promptText}
                   onChange={(e) => setPromptText(e.target.value)}
                   className="w-full bg-[#070b14] border border-slate-700 rounded-lg p-3 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
                 />
@@ -368,14 +371,16 @@ export const RedTeamTab: React.FC<Props> = ({
                   />
                 </div>
                 <input
-                  value={toolName}
+                  aria-label="Tool name"
+                value={toolName}
                   onChange={(e) => setToolName(e.target.value)}
                   placeholder="tool_name"
                   className="w-full bg-[#070b14] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-cyan-300"
                 />
                 <textarea
                   rows={6}
-                  value={toolArgs}
+                  aria-label="Tool arguments (JSON)"
+                value={toolArgs}
                   onChange={(e) => setToolArgs(e.target.value)}
                   className="w-full bg-[#070b14] border border-slate-700 rounded-lg p-3 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
                 />
@@ -385,6 +390,7 @@ export const RedTeamTab: React.FC<Props> = ({
             {mode === 'output' && (
               <textarea
                 rows={8}
+                aria-label="Output text"
                 value={outputText}
                 onChange={(e) => setOutputText(e.target.value)}
                 className="w-full bg-[#070b14] border border-slate-700 rounded-lg p-3 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
@@ -454,13 +460,15 @@ export const RedTeamTab: React.FC<Props> = ({
                   />
                 </div>
                 <input
-                  value={mcpServer}
+                  aria-label="MCP server"
+                value={mcpServer}
                   onChange={(e) => setMcpServer(e.target.value)}
                   className="w-full bg-[#070b14] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-cyan-300"
                 />
                 <textarea
                   rows={7}
-                  value={mcpToolsJson}
+                  aria-label="MCP tools (JSON)"
+                value={mcpToolsJson}
                   onChange={(e) => setMcpToolsJson(e.target.value)}
                   className="w-full bg-[#070b14] border border-slate-700 rounded-lg p-3 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
                 />

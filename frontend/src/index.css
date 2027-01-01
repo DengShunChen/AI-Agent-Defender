@@ -29,3 +29,34 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #334155;
 }
+
+/* The stock slate-500 is about 3.8:1 on the panel background; body text needs 4.5:1. */
+@theme {
+  --color-slate-500: #8291a7;
+}
+
+/* Several inputs drop the browser outline, so every control gets one visible keyboard focus style. */
+:is(a, button, input, select, textarea, pre):focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 2px;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(2 6 23 / 0.75);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

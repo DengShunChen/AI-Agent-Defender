@@ -8,9 +8,10 @@ interface Props {
   lang: Lang;
   policy: PolicyConfig | null;
   onSwitchProfile: (profile: string) => Promise<void>;
-  onPatchProfile: (profileName: string, patch: Partial<ProfileConfig>) => Promise<void>;
-  onAddRule: (rule: CustomRule) => Promise<void>;
-  onDeleteRule: (ruleId: string) => Promise<void>;
+  onPatchProfile: (profileName: string, patch: Partial<ProfileConfig>, label: string) => Promise<void>;
+  /** Resolves to false when the server rejected the rule. */
+  onAddRule: (rule: CustomRule) => Promise<boolean>;
+  onDeleteRule: (rule: CustomRule) => Promise<void>;
 }
 
 export const PolicyTab: React.FC<Props> = ({
@@ -33,7 +34,7 @@ export const PolicyTab: React.FC<Props> = ({
   const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRuleId.trim() || !newRuleName.trim() || !newRulePattern.trim()) return;
-    await onAddRule({
+    const added = await onAddRule({
       id: newRuleId.trim(),
       name: newRuleName.trim(),
       pattern: newRulePattern.trim(),
@@ -41,6 +42,7 @@ export const PolicyTab: React.FC<Props> = ({
       score: newRuleScore,
       enabled: true,
     });
+    if (!added) return; // keep the form so the operator can fix it
     setNewRuleId(`CUSTOM-00${policy.custom_rules.length + 2}`);
     setNewRuleName('');
     setNewRulePattern('');
@@ -97,6 +99,7 @@ export const PolicyTab: React.FC<Props> = ({
               <button
                 key={name}
                 onClick={() => onSwitchProfile(name)}
+                aria-pressed={active}
                 className={`text-left rounded-xl p-4 border transition cursor-pointer ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-400/70 shadow-lg shadow-cyan-950/30'
@@ -147,8 +150,11 @@ export const PolicyTab: React.FC<Props> = ({
                     <div className="text-[11px] text-slate-400 mt-0.5">{item.desc}</div>
                   </div>
                   <button
+                    role="switch"
+                    aria-checked={checked}
+                    aria-label={item.label}
                     onClick={() =>
-                      onPatchProfile(policy.active_profile, { [item.key]: !checked } as Partial<ProfileConfig>)
+                      onPatchProfile(policy.active_profile, { [item.key]: !checked } as Partial<ProfileConfig>, item.label)
                     }
                     className={`w-11 h-6 rounded-full transition relative cursor-pointer shrink-0 ${
                       checked ? 'bg-cyan-500' : 'bg-slate-700'
@@ -190,7 +196,8 @@ export const PolicyTab: React.FC<Props> = ({
                   </code>
                 </div>
                 <button
-                  onClick={() => onDeleteRule(r.id)}
+                  onClick={() => onDeleteRule(r)}
+                  aria-label={`${lang === 'zh' ? '刪除規則' : 'Delete rule'} ${r.id}`}
                   className="p-1.5 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -202,12 +209,14 @@ export const PolicyTab: React.FC<Props> = ({
           <form onSubmit={handleCreateRule} className="pt-3 border-t border-slate-800 space-y-2.5">
             <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
               <input
+                aria-label="Rule ID"
                 value={newRuleId}
                 onChange={(e) => setNewRuleId(e.target.value)}
                 placeholder="Rule ID"
                 className="bg-[#070b14] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200"
               />
               <input
+                aria-label="Rule name"
                 value={newRuleName}
                 onChange={(e) => setNewRuleName(e.target.value)}
                 placeholder={lang === 'zh' ? '規則名稱' : 'Rule Name'}
@@ -216,12 +225,14 @@ export const PolicyTab: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
               <input
+                aria-label="Regex pattern"
                 value={newRulePattern}
                 onChange={(e) => setNewRulePattern(e.target.value)}
                 placeholder="Regex pattern e.g. (?i)project_phoenix_secret"
                 className="bg-[#070b14] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 md:col-span-7"
               />
               <select
+                aria-label="Severity"
                 value={newRuleSeverity}
                 onChange={(e) => setNewRuleSeverity(e.target.value as CustomRule['severity'])}
                 className="bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 md:col-span-3"
@@ -235,6 +246,7 @@ export const PolicyTab: React.FC<Props> = ({
                 step="0.05"
                 min="0.1"
                 max="1.0"
+                aria-label="Score"
                 value={newRuleScore}
                 onChange={(e) => setNewRuleScore(Number(e.target.value))}
                 className="bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 md:col-span-2"

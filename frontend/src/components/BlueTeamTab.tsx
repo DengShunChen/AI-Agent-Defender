@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { AgentsStatus, BlueTeamStatus, ResponseStatus } from '../types';
 import type { Lang } from '../i18n';
+import { askConfirm } from '../feedback';
 import { SeverityBadge } from './Badges';
 import { DeceptionPanel } from './DeceptionPanel';
 import { AgentsPanel } from './AgentsPanel';
@@ -25,7 +26,7 @@ interface Props {
   onRunPatrol: () => void;
   onDeployHoneypot: () => void;
   onSimulateRedAgent: () => void;
-  onContain: (indicator: string, kind: string, reason: string) => Promise<void>;
+  onContain: (indicator: string, kind: string, reason: string) => Promise<boolean>;
   onUpdateConfig: (patch: { enabled?: boolean; auto_contain?: boolean; interval_seconds?: number }) => void;
   onDeployDeception: (targetDir?: string) => void;
   onRemoveDeception: (targetDir?: string) => void;
@@ -69,20 +70,21 @@ export const BlueTeamTab: React.FC<Props> = ({
   const [reason, setReason] = useState('Red-Team AI Agent C2 / Pivot Node');
 
   const rep = status?.latest_report || null;
-  const posture = rep?.posture || 'GREEN';
+  const posture = rep?.posture || 'UNKNOWN';
 
   const postureStyle =
     posture === 'RED'
       ? 'bg-rose-500/15 border-rose-500/50 text-rose-300'
       : posture === 'AMBER'
       ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-      : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300';
+      : posture === 'GREEN'
+      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+      : 'bg-slate-700/40 border-slate-600 text-slate-300';
 
   const handleManualContain = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!indicator.trim()) return;
-    await onContain(indicator.trim(), kind, reason.trim() || 'Blue-Team SOAR Block');
-    setIndicator('');
+    if (await onContain(indicator.trim(), kind, reason.trim() || 'Blue-Team SOAR Block')) setIndicator('');
   };
 
   return (
@@ -189,26 +191,26 @@ export const BlueTeamTab: React.FC<Props> = ({
         <ModuleCard
           title={lang === 'zh' ? '紅隊 AI 攻擊工具獵捕' : 'Red-Team Tool Hunter'}
           sub="nmap / nuclei / sqlmap / fileless / LSASS"
-          status={rep?.modules?.redteam_process_hunter?.status || 'READY'}
+          status={rep?.modules?.redteam_process_hunter?.status || 'NO DATA'}
           metric={`${rep?.modules?.redteam_process_hunter?.count ?? 0} hits`}
         />
         <ModuleCard
           title={lang === 'zh' ? '隱匿網路與隧道巡查' : 'Network & Tunnel Patrol'}
           sub={lang === 'zh' ? 'TCP 全表 · 不限埠口 · 中繼/轉發/SSH 偽裝' : 'Full TCP table · any port · relay/forward/SSH masquerade'}
-          status={rep?.modules?.network_tunnel_patrol?.status || 'READY'}
+          status={rep?.modules?.network_tunnel_patrol?.status || 'NO DATA'}
           metric={`${rep?.summary?.inspected_sockets ?? 0} sockets`}
         />
         <ModuleCard
           title={lang === 'zh' ? '跨平台持久化後門巡查' : 'Persistence Hunter'}
           sub={`Cron · LA · systemd · PS · Hooks (${rep?.summary?.persistence_checked?.agent_and_git_hooks ?? 0})`}
-          status={rep?.modules?.persistence_hunter?.status || 'READY'}
+          status={rep?.modules?.persistence_hunter?.status || 'NO DATA'}
           metric={`${rep?.modules?.persistence_hunter?.count ?? 0} hits`}
         />
         <ModuleCard
           title={lang === 'zh' ? 'AI 端點與協作戰役' : 'AI Endpoints & Swarm'}
           sub={lang === 'zh' ? '暴露 LLM · 隧道中繼 · 確認戰役' : 'Exposed LLM · relay · campaigns'}
           status={
-            rep?.modules?.ai_endpoint_patrol?.status === 'ALERT' ||
+            !rep ? 'NO DATA' : rep?.modules?.ai_endpoint_patrol?.status === 'ALERT' ||
             rep?.modules?.swarm_campaign_patrol?.status === 'ALERT'
               ? 'ALERT'
               : 'CLEAN'
@@ -224,7 +226,7 @@ export const BlueTeamTab: React.FC<Props> = ({
         <ModuleCard
           title={lang === 'zh' ? '高風險會話與 SOAR' : 'Agent Sessions & SOAR'}
           sub={`Patrol #${status?.patrol_count ?? 0} · every ${status?.interval_seconds ?? 30}s`}
-          status={rep?.modules?.session_hunter?.status || 'CLEAN'}
+          status={rep?.modules?.session_hunter?.status || 'NO DATA'}
           metric={`${status?.containment_log?.length ?? 0} blocked`}
         />
       </div>
@@ -235,7 +237,7 @@ export const BlueTeamTab: React.FC<Props> = ({
         busy={busy}
         onAllow={onAllowAgent}
         onRevoke={onRevokeAgent}
-        responseMode={response?.mode || 'manual'}
+        responseMode={response?.mode || 'off'}
         onSuspend={onSuspendAgent}
         onKill={onKillAgent}
       />
@@ -304,9 +306,17 @@ export const BlueTeamTab: React.FC<Props> = ({
           </div>
 
           {!rep?.findings?.length ? (
-            <div className="py-10 text-center text-xs text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded-lg">
-              <ShieldCheck className="w-6 h-6 mx-auto mb-1.5" />
-              {lang === 'zh'
+            <div
+              className={`py-10 text-center text-xs border rounded-lg ${
+                rep
+                  ? 'text-emerald-300/90 bg-emerald-500/10 border-emerald-500/25'
+                  : 'text-slate-400 bg-slate-800/40 border-slate-700'
+              }`}
+            >
+              {rep && <ShieldCheck className="w-6 h-6 mx-auto mb-1.5" />}
+              {!rep
+                ? lang === 'zh' ? '尚未執行巡查，狀態未知。' : 'No patrol has run yet; status unknown.'
+                : lang === 'zh'
                 ? '本輪主動巡查未發現紅隊 AI 工具、任意埠口的隱匿隧道／中繼監聽／SSH 協議偽裝、持久化後門或蜜罐觸發。'
                 : 'Patrol clean: no Red-Team AI tools, covert tunnels, persistence backdoors, or tripped honeytokens.'}
             </div>
@@ -340,7 +350,16 @@ export const BlueTeamTab: React.FC<Props> = ({
                         if (!target) return null;
                         return (
                           <button
-                            onClick={() => void onContain(target.value, target.kind, f.title)}
+                            onClick={async () => {
+                              const ok = await askConfirm({
+                                title: lang === 'zh' ? `圍堵這個 ${target.kind}？` : `Contain this ${target.kind}?`,
+                                body: f.title,
+                                detail: target.value,
+                                confirmLabel: lang === 'zh' ? '立即圍堵' : 'Contain',
+                                danger: true,
+                              });
+                              if (ok) void onContain(target.value, target.kind, f.title);
+                            }}
                             disabled={busy}
                             className="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-500/40 transition disabled:opacity-50 cursor-pointer"
                           >
@@ -410,6 +429,7 @@ export const BlueTeamTab: React.FC<Props> = ({
           <form onSubmit={handleManualContain} className="space-y-2.5 bg-[#070b14] border border-slate-800 rounded-lg p-3">
             <div className="grid grid-cols-3 gap-2">
               <select
+                aria-label="Indicator type"
                 value={kind}
                 onChange={(e) => setKind(e.target.value as 'domain' | 'ip' | 'port' | 'session' | 'pid')}
                 className="bg-[#0d1322] border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200"
@@ -421,6 +441,7 @@ export const BlueTeamTab: React.FC<Props> = ({
                 <option value="pid">PID (Suspend)</option>
               </select>
               <input
+                aria-label="Indicator"
                 value={indicator}
                 onChange={(e) => setIndicator(e.target.value)}
                 placeholder="e.g. 198.51.100.22 or 4444"
@@ -428,7 +449,8 @@ export const BlueTeamTab: React.FC<Props> = ({
               />
             </div>
             <input
-              value={reason}
+              aria-label="Reason"
+                value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="Containment reason"
               className="w-full bg-[#0d1322] border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-300"
@@ -503,12 +525,12 @@ const ModuleCard: React.FC<{ title: string; sub: string; status: string; metric:
     <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl p-3.5 space-y-1.5">
       <div className="flex items-center justify-between gap-1">
         <span className="text-xs font-semibold text-white truncate">{title}</span>
-        <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border ${badgeColor}`}>
+        <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border whitespace-nowrap ${badgeColor}`}>
           {status}
         </span>
       </div>
       <div className="text-[10px] font-mono text-slate-400 truncate">{sub}</div>
-      <div className="text-xs font-mono text-cyan-300 font-semibold">{metric}</div>
+      <div className="text-xs font-mono text-cyan-300 font-semibold">{status === 'NO DATA' ? '—' : metric}</div>
     </div>
   );
 };
