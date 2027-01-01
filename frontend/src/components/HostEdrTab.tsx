@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { HookSnippetResponse, HostEdrStatus } from '../types';
 import type { Lang } from '../i18n';
+import { runAction } from '../feedback';
 
 interface Props {
   lang: Lang;
@@ -40,9 +41,11 @@ export const HostEdrTab: React.FC<Props> = ({
 
   const copySnippet = () => {
     if (!snippetText) return;
-    navigator.clipboard.writeText(snippetText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    void runAction(lang, lang === 'zh' ? '複製設定' : 'Copy snippet', async () => {
+      await navigator.clipboard.writeText(snippetText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    });
   };
 
   return (
@@ -67,6 +70,8 @@ export const HostEdrTab: React.FC<Props> = ({
           <div className="inline-flex rounded-lg border border-slate-700 bg-[#070b14] p-0.5 text-xs">
             <button
               onClick={() => onChangeMode('monitor')}
+              disabled={busy}
+              aria-pressed={edr?.mode === 'monitor'}
               className={`px-3 py-1.5 rounded-md font-mono transition cursor-pointer ${
                 edr?.mode === 'monitor'
                   ? 'bg-cyan-500/20 text-cyan-300 font-semibold'
@@ -77,6 +82,8 @@ export const HostEdrTab: React.FC<Props> = ({
             </button>
             <button
               onClick={() => onChangeMode('enforce')}
+              disabled={busy}
+              aria-pressed={edr?.mode === 'enforce'}
               className={`px-3 py-1.5 rounded-md font-mono transition cursor-pointer ${
                 edr?.mode === 'enforce'
                   ? 'bg-rose-500/25 text-rose-200 font-semibold'
@@ -114,8 +121,8 @@ export const HostEdrTab: React.FC<Props> = ({
             <span>{lang === 'zh' ? '哨兵運作狀態' : 'Sentinel Status'}</span>
             <Cpu className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-xl font-bold font-mono text-emerald-400 mt-1">
-            {edr?.running ? 'RUNNING' : 'READY'}
+          <div className={`text-xl font-bold font-mono mt-1 ${edr?.running ? 'text-emerald-400' : 'text-amber-400'}`}>
+            {edr?.running ? 'RUNNING' : 'STOPPED'}
           </div>
           <div className="text-[11px] font-mono text-slate-500 mt-1">
             Scans: {edr?.scan_count ?? 0} · every {edr?.interval_seconds ?? 5}s
@@ -216,9 +223,17 @@ export const HostEdrTab: React.FC<Props> = ({
             </h3>
           </div>
           {!edr?.suspicious_processes.length ? (
-            <div className="py-8 text-center text-xs text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded-lg">
-              <ShieldCheck className="w-6 h-6 mx-auto mb-1.5" />
-              {lang === 'zh'
+            <div
+              className={`py-8 text-center text-xs border rounded-lg ${
+                edr?.scan_count
+                  ? 'text-emerald-300/90 bg-emerald-500/10 border-emerald-500/25'
+                  : 'text-slate-400 bg-slate-800/40 border-slate-700'
+              }`}
+            >
+              {!!edr?.scan_count && <ShieldCheck className="w-6 h-6 mx-auto mb-1.5" />}
+              {!edr?.scan_count
+                ? lang === 'zh' ? '尚未掃描，狀態未知。' : 'No scan has run yet; status unknown.'
+                : lang === 'zh'
                 ? '目前本機未發現反向 SSH 隧道、反向 Shell、橫向移動或容器逃逸程序。'
                 : 'No malicious shell, reverse tunnel, or container escape processes detected on host.'}
             </div>

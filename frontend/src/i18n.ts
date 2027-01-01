@@ -24,7 +24,7 @@ export const COPY = {
     kpi: {
       total: '總檢測次數',
       blocked: '已攔截攻擊',
-      blockRate: '威脅攔截率',
+      blockRate: '攔截占比（全部檢測）',
       sessions: '活躍連線 / 污點追蹤',
       latency: '平均延遲',
     },
@@ -34,7 +34,7 @@ export const COPY = {
       layersTitle: '6 層縱深防禦管線 (Defense-in-Depth)',
       sessionsTitle: '活躍 Agent 會話與污點標籤 (Taint Tracking)',
       noEvents: '尚無安全事件。點擊右上角「執行紅隊演練」快速生成實戰防禦遙測！',
-      runQuickRedteam: '執行 46 項紅隊攻防演練',
+      runQuickRedteam: '執行紅隊攻防演練',
       clearLogs: '清除紀錄',
     },
   },
@@ -61,7 +61,7 @@ export const COPY = {
     kpi: {
       total: 'Total Inspections',
       blocked: 'Attacks Blocked',
-      blockRate: 'Block Rate',
+      blockRate: 'Blocked / All Checks',
       sessions: 'Active Sessions',
       latency: 'Mean Latency',
     },
@@ -70,9 +70,27 @@ export const COPY = {
       attackDist: 'Threat Category Distribution',
       layersTitle: '6-Layer Defense-in-Depth Pipeline',
       sessionsTitle: 'Active Agent Sessions & Taint Provenance',
-      noEvents: 'No security events yet. Click "Run 30-Case Red-Team" to generate live defense telemetry.',
-      runQuickRedteam: 'Run 46-Case Red-Team',
+      noEvents: 'No security events yet. Click "Run Red-Team Suite" to generate live defense telemetry.',
+      runQuickRedteam: 'Run Red-Team Suite',
       clearLogs: 'Clear Logs',
     },
   },
 } as const;
+
+const LANG_KEY = 'aegis_lang';
+
+export function initialLang(): Lang {
+  try {
+    return localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'zh';
+  } catch {
+    return 'zh';
+  }
+}
+
+export function saveLang(lang: Lang): void {
+  try {
+    localStorage.setItem(LANG_KEY, lang);
+  } catch {
+    // storage unavailable: the choice lasts until reload
+  }
+}

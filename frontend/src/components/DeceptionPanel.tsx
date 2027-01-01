@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bot, FileWarning, Play, Radio, Square, Target, Trash2 } from 'lucide-react';
 import type { DeceptionHit, DeceptionStatus } from '../types';
 import type { Lang } from '../i18n';
+import { askConfirm } from '../feedback';
 
 interface Props {
   lang: Lang;
@@ -117,6 +118,7 @@ export const DeceptionPanel: React.FC<Props> = ({ lang, deception, busy, onDeplo
             <input
               value={dir}
               onChange={(e) => setDir(e.target.value)}
+              aria-label={zh ? '誘餌部署目錄' : 'Lure folder'}
               placeholder="~/.config/prod-deploy"
               className="flex-1 min-w-[180px] bg-[#0d1322] border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-slate-200 outline-none focus:border-amber-400"
             />
@@ -127,12 +129,18 @@ export const DeceptionPanel: React.FC<Props> = ({ lang, deception, busy, onDeplo
             <button
               type="button"
               disabled={busy || fileLures.length === 0}
-              onClick={() => {
+              onClick={async () => {
                 const target = dir.trim();
-                const msg = zh
-                  ? `移除${target ? `「${target}」中的` : '全部'}誘餌檔案與對應的假憑證規則？\n內容被改過的檔案會保留，交由你檢查；命中紀錄會保留。`
-                  : `Remove ${target ? `lures in "${target}"` : 'all lure files'} and their honeytoken rules?\nFiles changed since deployment are kept for review; hit history is kept.`;
-                if (window.confirm(msg)) onRemove(target || undefined);
+                const ok = await askConfirm({
+                  title: zh ? '移除誘餌檔案與對應的假憑證規則？' : 'Remove lure files and their honeytoken rules?',
+                  body: zh
+                    ? '內容被改過的檔案會保留，交由你檢查；命中紀錄會保留。'
+                    : 'Files changed since deployment are kept for review; hit history is kept.',
+                  detail: target || fileLures.map((l) => l.path).join('\n'),
+                  confirmLabel: zh ? (target ? '移除此目錄的誘餌' : '移除全部誘餌') : target ? 'Remove from this folder' : 'Remove all lures',
+                  danger: true,
+                });
+                if (ok) onRemove(target || undefined);
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer disabled:opacity-50"
             >

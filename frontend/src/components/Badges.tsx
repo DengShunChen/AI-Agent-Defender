@@ -73,7 +73,7 @@ export const RiskMeter: React.FC<{ score: number }> = ({ score }) => {
       : 'bg-emerald-500';
   return (
     <div className="flex items-center gap-2">
-      <div className="w-16 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+      <div className="hidden sm:block w-16 h-1.5 bg-slate-800 rounded-full overflow-hidden">
         <div className={`h-full ${color} transition-all duration-300`} style={{ width: `${pct}%` }} />
       </div>
       <span className="text-xs font-mono text-slate-300 w-9 text-right">{score.toFixed(2)}</span>

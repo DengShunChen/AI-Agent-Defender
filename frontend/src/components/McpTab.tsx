@@ -43,11 +43,11 @@ export const McpTab: React.FC<Props> = ({ lang, baselines, onDeleteBaseline }) =
             <table className="w-full text-left text-xs">
               <thead className="bg-[#070b14] text-[11px] uppercase text-slate-400 border-b border-slate-800">
                 <tr>
-                  <th className="py-3 px-4">MCP Server</th>
-                  <th className="py-3 px-4">Tool Name</th>
-                  <th className="py-3 px-4">SHA-256 Fingerprint</th>
-                  <th className="py-3 px-4">Registered At</th>
-                  <th className="py-3 px-4 text-right">Action</th>
+                  <th scope="col" className="py-3 px-4">MCP Server</th>
+                  <th scope="col" className="py-3 px-4">Tool Name</th>
+                  <th scope="col" className="py-3 px-4">SHA-256 Fingerprint</th>
+                  <th scope="col" className="py-3 px-4">Registered At</th>
+                  <th scope="col" className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -55,7 +55,7 @@ export const McpTab: React.FC<Props> = ({ lang, baselines, onDeleteBaseline }) =
                   <tr key={`${b.server_name}:${b.tool_name}`} className="hover:bg-slate-800/30">
                     <td className="py-3 px-4 font-mono text-cyan-300">{b.server_name}</td>
                     <td className="py-3 px-4 font-mono font-semibold text-white">{b.tool_name}</td>
-                    <td className="py-3 px-4 font-mono text-emerald-300/90 text-[11px]">
+                    <td className="py-3 px-4 font-mono text-emerald-300/90 text-[11px]" title={b.schema_hash}>
                       {b.schema_hash.slice(0, 28)}...
                     </td>
                     <td className="py-3 px-4 text-slate-400 font-mono text-[11px]">
@@ -64,10 +64,11 @@ export const McpTab: React.FC<Props> = ({ lang, baselines, onDeleteBaseline }) =
                     <td className="py-3 px-4 text-right">
                       <button
                         onClick={() => onDeleteBaseline(b.server_name, b.tool_name)}
+                        aria-label={`${lang === 'zh' ? '撤銷' : 'Revoke'} ${b.server_name}/${b.tool_name}`}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 text-[11px] cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
-                        Revoke
+                        {lang === 'zh' ? '撤銷' : 'Revoke'}
                       </button>
                     </td>
                   </tr>

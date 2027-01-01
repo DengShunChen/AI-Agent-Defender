@@ -29,12 +29,15 @@ interface Props {
   lang: Lang;
   metrics: MetricsResponse | null;
   policy: PolicyConfig | null;
-  sessions: SessionState[];
+  sessions: SessionState[] | null;
   runningRedteam: boolean;
   onRunRedteam: () => void;
   onClearEvents: () => void;
   onResetSession: (sessionId: string) => void;
 }
+
+/** A value the server has not sent yet is unknown, not zero. */
+const num = (n: number | undefined) => (n === undefined ? '—' : String(n));
 
 export const OverviewTab: React.FC<Props> = ({
   lang,
@@ -54,42 +57,44 @@ export const OverviewTab: React.FC<Props> = ({
       num: 'L0',
       name: lang === 'zh' ? '去混淆引擎 (De-obfuscator)' : 'De-obfuscator',
       desc: 'Unicode Tags / Homoglyph / Base64 / Hex / BiDi',
-      active: prof?.enable_deobfuscation ?? true,
+      active: prof?.enable_deobfuscation,
     },
     {
       num: 'L1',
       name: lang === 'zh' ? '提示注入與語意偵測' : 'Prompt & Semantic Guard',
       desc: 'Direct + Indirect IPI + Offline TF-IDF Similarity',
-      active: prof?.enable_semantic_detector ?? true,
+      active: prof?.enable_semantic_detector,
     },
     {
       num: 'L2',
       name: lang === 'zh' ? '工具調用防火牆 (Tool Firewall)' : 'Tool-Call Firewall',
       desc: 'Shell RCE / Path Traversal / SSRF / SQLi / HITL',
-      active: true,
+      active: prof ? true : undefined,
     },
     {
       num: 'L3',
       name: lang === 'zh' ? '污點追蹤與行為異常' : 'Taint & Lethal Trifecta',
       desc: 'Information Flow / Crescendo / Loop Guard',
-      active: prof?.enable_taint_tracking ?? true,
+      active: prof?.enable_taint_tracking,
     },
     {
       num: 'L4',
       name: lang === 'zh' ? 'MCP 工具投毒與 Rug-Pull 防護' : 'MCP Integrity Guard',
       desc: 'Schema SHA-256 Pinning & Shadowing Detection',
-      active: prof?.enable_mcp_guard ?? true,
+      active: prof?.enable_mcp_guard,
     },
     {
       num: 'L5',
       name: lang === 'zh' ? '輸出 DLP / 金絲雀 / 聚光燈隔離' : 'Output DLP & Spotlighting',
       desc: 'API Keys / PII / Canary Leak / Context Quarantine',
-      active: prof?.enable_dlp_redaction ?? true,
+      active: prof?.enable_dlp_redaction,
     },
   ];
 
+  const unknown = lang === 'zh' ? '尚未取得資料' : 'No data received yet';
   const timelineData = (metrics?.recent_timeline || []).map((pt, i) => ({
-    idx: `#${i + 1}`,
+    idx: i,
+    time: new Date(pt.timestamp).toLocaleTimeString([], { hour12: false }),
     risk: Number((pt.risk_score * 100).toFixed(0)),
     verdict: pt.verdict,
     type: pt.event_type,
@@ -137,33 +142,33 @@ export const OverviewTab: React.FC<Props> = ({
         <KpiCard
           icon={<Activity className="w-4 h-4 text-cyan-400" />}
           label={t.kpi.total}
-          value={String(metrics?.total_inspections ?? 0)}
-          sub={`${metrics?.allowed_count ?? 0} ALLOW / ${metrics?.warned_or_sanitized_count ?? 0} SANITIZE`}
+          value={num(metrics?.total_inspections)}
+          sub={`${num(metrics?.allowed_count)} ALLOW / ${num(metrics?.warned_or_sanitized_count)} WARN+SANITIZE`}
         />
         <KpiCard
           icon={<ShieldAlert className="w-4 h-4 text-rose-400" />}
           label={t.kpi.blocked}
-          value={String(metrics?.blocked_count ?? 0)}
+          value={num(metrics?.blocked_count)}
           accent="text-rose-400"
-          sub={`${metrics?.pending_approvals_queue ?? 0} HITL Pending`}
+          sub={lang === 'zh' ? `${num(metrics?.pending_approvals_queue)} 件待人工審核` : `${num(metrics?.pending_approvals_queue)} HITL Pending`}
         />
         <KpiCard
           icon={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
           label={t.kpi.blockRate}
-          value={`${metrics?.block_rate_pct ?? 0}%`}
+          value={`${num(metrics?.block_rate_pct)}%`}
           accent="text-emerald-400"
-          sub={`Profile: ${metrics?.active_profile ?? 'balanced'}`}
+          sub={`Profile: ${metrics?.active_profile ?? '—'}`}
         />
         <KpiCard
           icon={<Users className="w-4 h-4 text-amber-400" />}
           label={t.kpi.sessions}
-          value={String(metrics?.active_sessions ?? 0)}
-          sub={`${metrics?.mcp_registered_tools ?? 0} MCP Baselines`}
+          value={num(metrics?.active_sessions)}
+          sub={`${num(metrics?.mcp_registered_tools)} MCP Baselines`}
         />
         <KpiCard
           icon={<Clock className="w-4 h-4 text-sky-400" />}
           label={t.kpi.latency}
-          value={`${metrics?.avg_latency_ms ?? 0} ms`}
+          value={`${num(metrics?.avg_latency_ms)} ms`}
           sub="Local Offline Engine"
         />
       </div>
@@ -174,12 +179,12 @@ export const OverviewTab: React.FC<Props> = ({
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold text-slate-200">{t.overview.riskTimeline}</h3>
             <span className="text-[11px] font-mono text-slate-400">
-              {timelineData.length} recent events
+              {lang === 'zh' ? `最近 ${timelineData.length} 筆` : `${timelineData.length} recent events`}
             </span>
           </div>
           {timelineData.length === 0 ? (
             <div className="h-56 flex items-center justify-center text-xs text-slate-500 text-center px-6">
-              {t.overview.noEvents}
+              {metrics ? t.overview.noEvents : unknown}
             </div>
           ) : (
             <div className="h-56">
@@ -192,9 +197,13 @@ export const OverviewTab: React.FC<Props> = ({
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                  <XAxis dataKey="idx" stroke="#64748b" fontSize={11} />
+                  <XAxis dataKey="idx" tickFormatter={(i: number) => timelineData[i]?.time ?? ''} minTickGap={40} stroke="#64748b" fontSize={11} />
                   <YAxis domain={[0, 100]} stroke="#64748b" fontSize={11} unit="%" />
                   <Tooltip
+                    labelFormatter={(i: number) => {
+                      const pt = timelineData[i];
+                      return pt ? `${pt.time} · ${pt.verdict} · ${pt.type}` : '';
+                    }}
                     contentStyle={{
                       backgroundColor: '#0f172a',
                       border: '1px solid #334155',
@@ -203,9 +212,10 @@ export const OverviewTab: React.FC<Props> = ({
                     }}
                   />
                   <Area
+                    isAnimationActive={false}
                     type="monotone"
                     dataKey="risk"
-                    name="Risk %"
+                    name={lang === 'zh' ? '風險 %' : 'Risk %'}
                     stroke="#f43f5e"
                     strokeWidth={2}
                     fill="url(#riskGrad)"
@@ -220,7 +230,7 @@ export const OverviewTab: React.FC<Props> = ({
           <h3 className="text-sm font-semibold text-slate-200 mb-3">{t.overview.attackDist}</h3>
           {!metrics?.by_category?.length ? (
             <div className="h-56 flex items-center justify-center text-xs text-slate-500">
-              {lang === 'zh' ? '尚無威脅分類資料' : 'No threat categories recorded yet'}
+              {!metrics ? unknown : lang === 'zh' ? '尚無威脅分類資料' : 'No threat categories recorded yet'}
             </div>
           ) : (
             <div className="h-56">
@@ -243,7 +253,7 @@ export const OverviewTab: React.FC<Props> = ({
                       fontSize: '12px',
                     }}
                   />
-                  <Bar dataKey="count" fill="#06b6d4" radius={[0, 4, 4, 0]} />
+                  <Bar isAnimationActive={false} dataKey="count" name={lang === 'zh' ? '次數' : 'Count'} fill="#06b6d4" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -276,7 +286,7 @@ export const OverviewTab: React.FC<Props> = ({
                       : 'bg-slate-700/50 text-slate-400'
                   }`}
                 >
-                  {layer.active ? 'ACTIVE' : 'DISABLED'}
+                  {layer.active === undefined ? 'UNKNOWN' : layer.active ? 'ACTIVE' : 'DISABLED'}
                 </span>
               </div>
               <div className="text-xs font-semibold text-slate-100">{layer.name}</div>
@@ -289,21 +299,21 @@ export const OverviewTab: React.FC<Props> = ({
       {/* Active Sessions & Taint Provenance */}
       <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl p-4">
         <h3 className="text-sm font-semibold text-slate-200 mb-3">{t.overview.sessionsTitle}</h3>
-        {sessions.length === 0 ? (
+        {!sessions?.length ? (
           <p className="text-xs text-slate-500 py-4 text-center">
-            {lang === 'zh' ? '目前無活躍會話。' : 'No active sessions recorded.'}
+            {!sessions ? unknown : lang === 'zh' ? '目前無活躍會話。' : 'No active sessions recorded.'}
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="text-[11px] uppercase text-slate-400 border-b border-slate-800">
                 <tr>
-                  <th className="py-2 pr-3">Session ID</th>
-                  <th className="py-2 pr-3">Agent</th>
-                  <th className="py-2 pr-3">Taints (污點標籤)</th>
-                  <th className="py-2 pr-3">Cumulative Risk</th>
-                  <th className="py-2 pr-3">Blocked</th>
-                  <th className="py-2 text-right">Action</th>
+                  <th scope="col" className="py-2 pr-3">Session ID</th>
+                  <th scope="col" className="py-2 pr-3">Agent</th>
+                  <th scope="col" className="py-2 pr-3">Taints (污點標籤)</th>
+                  <th scope="col" className="py-2 pr-3">Cumulative Risk</th>
+                  <th scope="col" className="py-2 pr-3">Blocked</th>
+                  <th scope="col" className="py-2 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -328,7 +338,7 @@ export const OverviewTab: React.FC<Props> = ({
                       <button
                         onClick={() => onResetSession(s.session_id)}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
-                        title="Reset session taints"
+                        aria-label={`Reset ${s.session_id}`}
                       >
                         <RotateCcw className="w-3 h-3" />
                         Reset

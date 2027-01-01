@@ -3,6 +3,7 @@ import { Download, Network, RefreshCw, ShieldCheck, Unlock } from 'lucide-react'
 import { api } from '../api';
 import type { SwarmCampaign, SwarmStatus } from '../types';
 import type { Lang } from '../i18n';
+import { askText, describeError, runAction } from '../feedback';
 
 const STAGE_ZH: Record<string, string> = {
   recon: '偵察',
@@ -34,9 +35,9 @@ export const SwarmPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
       setStatus(await api.getSwarm());
       setErr(null);
     } catch (e) {
-      setErr(String(e));
+      setErr(describeError(e, lang));
     }
-  }, []);
+  }, [lang]);
 
   useEffect(() => {
     load();
@@ -45,24 +46,28 @@ export const SwarmPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
   }, [load]);
 
   const release = async (c: SwarmCampaign) => {
-    const note = window.prompt(
-      zh ? `解除 ${c.campaign_id} 的隔離？請輸入原因（將寫入稽核紀錄）：` : `Release ${c.campaign_id}? Reason (audited):`,
-      ''
-    );
+    const note = await askText({
+      title: zh ? `解除 ${c.campaign_id} 的隔離？` : `Release ${c.campaign_id}?`,
+      body: zh ? '被隔離的 Agent 會恢復執行、寫入與外連能力。' : 'Quarantined agents regain exec, write and egress.',
+      inputLabel: zh ? '原因（將寫入稽核紀錄）' : 'Reason (written to the audit log)',
+      confirmLabel: zh ? '解除隔離' : 'Release',
+      danger: true,
+    });
     if (note === null) return;
-    await api.releaseSwarmCampaign(c.campaign_id, note);
+    await runAction(lang, zh ? '解除隔離' : 'Release campaign', () => api.releaseSwarmCampaign(c.campaign_id, note));
     load();
   };
 
-  const exportReport = async (c: SwarmCampaign) => {
-    const rep = await api.getSwarmReport(c.campaign_id);
-    const blob = new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${c.campaign_id}-evidence.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
+  const exportReport = (c: SwarmCampaign) =>
+    runAction(lang, zh ? '匯出證據' : 'Export evidence', async () => {
+      const rep = await api.getSwarmReport(c.campaign_id);
+      const blob = new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${c.campaign_id}-evidence.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
 
   const stage = (s: string) => (zh ? STAGE_ZH[s] || s : s);
   const active = (status?.campaigns || []).filter((c) => c.level !== 'RELEASED');
@@ -92,12 +97,12 @@ export const SwarmPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
 
       <div className="space-y-2">
         <div className="text-xs text-slate-400">
-          {zh ? '進行中的攻擊行動' : 'Active campaigns'}: <span className="text-white font-semibold">{active.length}</span>
+          {zh ? '進行中的攻擊行動' : 'Active campaigns'}: <span className="text-white font-semibold">{status ? active.length : '—'}</span>
           {status && !status.enabled && (
             <span className="ml-2 text-amber-300">{zh ? '（SwarmGuard 已停用）' : '(SwarmGuard disabled)'}</span>
           )}
         </div>
-        {(status?.campaigns || []).length === 0 && (
+        {status?.campaigns.length === 0 && (
           <div className="text-xs text-slate-500">{zh ? '目前沒有偵測到跨 Agent 攻擊行動。' : 'No cross-agent campaign detected.'}</div>
         )}
         {(status?.campaigns || []).map((c) => (

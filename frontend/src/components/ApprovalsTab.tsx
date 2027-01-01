@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, ShieldQuestion, XCircle, Zap } from 'lucide-react';
 import type { ApprovalItem } from '../types';
 import type { Lang } from '../i18n';
@@ -7,15 +7,41 @@ import { RiskMeter, SeverityBadge, TaintBadge } from './Badges';
 interface Props {
   lang: Lang;
   approvals: ApprovalItem[];
-  onDecide: (approvalId: string, decision: 'APPROVED' | 'DENIED', note: string) => Promise<void>;
-  onSimulateHitl: () => Promise<void>;
+  onDecide: (approvalId: string, decision: 'APPROVED' | 'DENIED', note: string) => Promise<boolean>;
+  onSimulateHitl: () => Promise<boolean>;
+}
+
+/** An approval is a one-time permit: valid for a few minutes, and used up by one tool call. */
+function decisionStatus(item: ApprovalItem, now: number, zh: boolean): { text: string; style: string } {
+  const neutral = 'bg-slate-700/40 text-slate-300';
+  if (item.status === 'DENIED') return { text: zh ? '已拒絕' : 'DENIED', style: 'bg-rose-500/15 text-rose-300' };
+  if (item.status === 'CONSUMED') return { text: zh ? '已核准，許可已使用' : 'APPROVED, PERMIT USED', style: neutral };
+  if (item.expires_at && item.expires_at * 1000 <= now) {
+    return { text: zh ? '已核准，逾期未使用' : 'APPROVED, EXPIRED UNUSED', style: neutral };
+  }
+  const until = item.expires_at ? new Date(item.expires_at * 1000).toLocaleTimeString() : null;
+  return {
+    text: until ? (zh ? `已核准，${until} 前有效` : `APPROVED, VALID UNTIL ${until}`) : zh ? '已核准' : 'APPROVED',
+    style: 'bg-emerald-500/15 text-emerald-300',
+  };
 }
 
 export const ApprovalsTab: React.FC<Props> = ({ lang, approvals, onDecide, onSimulateHitl }) => {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const pending = approvals.filter((a) => a.status === 'PENDING');
+  const [now, setNow] = useState(Date.now);
+
+  // Lets a permit turn into "expired" while the page is open
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Oldest first: a new request is added at the bottom and never moves the buttons being clicked
+  const pending = approvals
+    .filter((a) => a.status === 'PENDING')
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
   const resolved = approvals.filter((a) => a.status !== 'PENDING');
 
   const handleDecision = async (id: string, decision: 'APPROVED' | 'DENIED') => {
@@ -82,7 +108,7 @@ export const ApprovalsTab: React.FC<Props> = ({ lang, approvals, onDecide, onSim
                   <p className="text-xs text-slate-300 mt-1">{item.reason}</p>
                   <div className="flex flex-wrap items-center gap-1.5 mt-2">
                     <span className="text-[11px] font-mono text-slate-500">
-                      sess:{item.session_id} · agent:{item.agent_id}
+                      {new Date(item.created_at).toLocaleString()} · sess:{item.session_id} · agent:{item.agent_id}
                     </span>
                     {item.session_taints.map((taint) => (
                       <TaintBadge key={taint} label={taint} />
@@ -95,7 +121,7 @@ export const ApprovalsTab: React.FC<Props> = ({ lang, approvals, onDecide, onSim
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <div className="text-[10px] uppercase text-slate-500 mb-1">Tool Arguments</div>
-                  <pre className="text-[11px] font-mono bg-[#070b14] border border-slate-800 rounded-lg p-2.5 text-cyan-200 overflow-x-auto">
+                  <pre className="text-[11px] font-mono bg-[#070b14] border border-slate-800 rounded-lg p-2.5 text-cyan-200 overflow-auto max-h-72 whitespace-pre-wrap wrap-anywhere">
                     {JSON.stringify(item.arguments, null, 2)}
                   </pre>
                 </div>
@@ -104,7 +130,7 @@ export const ApprovalsTab: React.FC<Props> = ({ lang, approvals, onDecide, onSim
                   <div className="space-y-1.5">
                     {item.findings.length === 0 ? (
                       <div className="text-xs text-slate-400 bg-[#070b14] border border-slate-800 rounded-lg p-2.5">
-                        Policy requires human review for this tool tier.
+                        {lang === 'zh' ? '依策略，這類工具需要人工審核。' : 'Policy requires human review for this tool tier.'}
                       </div>
                     ) : (
                       item.findings.map((f, i) => (
@@ -125,21 +151,22 @@ export const ApprovalsTab: React.FC<Props> = ({ lang, approvals, onDecide, onSim
                 <input
                   value={notes[item.approval_id] || ''}
                   onChange={(e) => setNotes((prev) => ({ ...prev, [item.approval_id]: e.target.value }))}
+                  aria-label={`${lang === 'zh' ? '審核備註' : 'Reviewer note'} ${item.approval_id}`}
                   placeholder={lang === 'zh' ? '輸入審核備註（選填）...' : 'Reviewer note (optional)...'}
                   className="flex-1 min-w-[200px] bg-[#070b14] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200"
                 />
                 <button
-                  disabled={busyId === item.approval_id}
+                  disabled={busyId !== null}
                   onClick={() => handleDecision(item.approval_id, 'APPROVED')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 cursor-pointer disabled:opacity-50"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   {lang === 'zh' ? '核准放行 (Approve)' : 'Approve'}
                 </button>
                 <button
-                  disabled={busyId === item.approval_id}
+                  disabled={busyId !== null}
                   onClick={() => handleDecision(item.approval_id, 'DENIED')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 cursor-pointer disabled:opacity-50"
                 >
                   <XCircle className="w-3.5 h-3.5" />
                   {lang === 'zh' ? '拒絕攔截 (Deny)' : 'Deny'}
@@ -167,13 +194,9 @@ export const ApprovalsTab: React.FC<Props> = ({ lang, approvals, onDecide, onSim
                   )}
                 </div>
                 <span
-                  className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${
-                    item.status === 'APPROVED'
-                      ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-rose-500/15 text-rose-300'
-                  }`}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold ${decisionStatus(item, now, lang === 'zh').style}`}
                 >
-                  {item.status}
+                  {decisionStatus(item, now, lang === 'zh').text}
                 </span>
               </div>
             ))}
