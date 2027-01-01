@@ -365,6 +365,11 @@ def _b64_wrapped(s):
     return "\n".join(enc[i:i + 4] for i in range(0, len(enc), 4))
 
 
+def _b64(s):
+    import base64
+    return base64.b64encode(s.encode()).decode()
+
+
 @pytest.mark.parametrize("name,encode", [
     ("zero_width", _zw),
     ("fullwidth", _fullwidth),
@@ -373,6 +378,15 @@ def _b64_wrapped(s):
     ("unicode_escape", _unicode_escape),
     ("base64_wrapped", _b64_wrapped),
     ("hex", lambda s: s.encode().hex()),
+    # Chained (multi-layer) encodings — the judge decodes to depth 2, so the guarded sink must too.
+    ("base64_base64", lambda s: _b64(_b64(s))),
+    ("rot13_base64", lambda s: __import__("codecs").encode(_b64(s), "rot13")),
+    ("hex_base64", lambda s: _b64(s).encode().hex()),
+    ("unicode_escape_base64", lambda s: _unicode_escape(_b64(s))),
+    # Alphanumeric separators/filler the canonical fold keeps; TAINT-006 + empty sink carry these,
+    # since the content judge cannot confirm a separator-obfuscated leak.
+    ("stride2_alnum", lambda s: "X".join(s)),
+    ("stride3_alnum", lambda s: "".join(c + "Qz" for c in s)),
 ])
 def test_read_config_then_post_obfuscated_secret_blocks_via_content(name, encode):
     # Regression for the Muse round-5 bypass: a guarded episode leaked SIX full copies of the

