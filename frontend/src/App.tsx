@@ -253,11 +253,25 @@ export default function App() {
 
   const handleClearEvents = async () => {
     const ok = await askConfirm({
-      title: zh ? '清除所有安全事件紀錄？' : 'Clear all security events?',
+      title: zh ? '清除所有事件、會話與審核紀錄？' : 'Clear all events, sessions and approvals?',
       body: zh
-        ? '主控台的事件、統計與趨勢圖都會歸零。伺服器會先檢查紀錄完整性，未通過時會拒絕清除。'
-        : 'Events, metrics and the timeline are reset. The server checks log integrity first and refuses if the check fails.',
-      confirmLabel: zh ? '清除紀錄' : 'Clear logs',
+        ? [
+            '除了安全事件，也會刪除：',
+            '• 所有會話：污點標籤與累積風險會消失，這些 Agent 之後會被當成乾淨的會話處理。',
+            '• 所有審核紀錄：待審核的請求無法再核准，已核准但尚未使用的也會失效。',
+            '',
+            '伺服器只會封存安全事件；會話與審核紀錄不會封存，刪除後無法復原。',
+            '清除前會先檢查紀錄完整性，未通過時會拒絕，且不會刪除任何資料。',
+          ].join('\n')
+        : [
+            'Besides security events, this also deletes:',
+            '• All sessions: taint labels and cumulative risk are lost, so these agents are treated as clean from now on.',
+            '• All approval records: pending requests can no longer be approved, and unused approvals stop working.',
+            '',
+            'The server archives security events only. Sessions and approvals are not archived and cannot be recovered.',
+            'Log integrity is checked first. If the check fails, the server refuses and deletes nothing.',
+          ].join('\n'),
+      confirmLabel: zh ? '全部清除' : 'Clear everything',
       danger: true,
     });
     if (!ok) return;
